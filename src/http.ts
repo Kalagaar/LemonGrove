@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Refused, type Settings } from './settings.ts';
+import { createEncrypted, type Tls } from './tls.ts';
 
 const web = new URL('../web/', import.meta.url);
 const FILES: Record<string, [file: string, type: string]> = {
@@ -41,7 +42,7 @@ class Denied extends Error {
 const COOKIE = 'fleet_session';
 const token = (req: IncomingMessage): string | undefined => (req.headers.cookie ?? '').split(/; */).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
 function giveCookie(req: IncomingMessage, res: ServerResponse, value: string | null): void {
-  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const secure = 'encrypted' in req.socket || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   res.setHeader('set-cookie', `${COOKIE}=${value ?? ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? SESSION_DAYS * 86_400 : 0}${secure}`);
 }
 
@@ -59,7 +60,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>;
 }
 
-export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access): Server {
+export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access, tls?: Tls): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
@@ -119,7 +120,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     return settings.view();
   };
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const handler = (req: IncomingMessage, res: ServerResponse): void => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
@@ -179,7 +180,8 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       if (!res.headersSent) json(res, { error: 'Internal error' }, 500);
       else res.end();
     }
-  });
+  };
+  const server = tls ? createEncrypted(tls, (host) => hostAllowed(host, allowedHosts), handler) : createServer(handler);
   server.on('close', off);
   return server;
 }

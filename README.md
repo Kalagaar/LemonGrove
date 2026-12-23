@@ -31,13 +31,14 @@ Then open http://127.0.0.1:13400 and log in as `demo`, password `lemonade-demo`.
     node src/main.ts
 
 Add, test, change and remove servers in the page, under **Settings**. The file fills the settings at the first start;
-after that they live in the database, and only `listen`, `allowedHosts` and `database` are still read from the file.
+after that they live in the database, and only `listen`, `tls`, `allowedHosts` and `database` are still read from the file.
 
 With Docker, start from `compose.example.yaml`.
 
 | Setting | Meaning | Default |
 |---|---|---|
 | `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |
+| `tls.cert`, `tls.key` | The files (PEM) with the certificate and its key: the console then speaks HTTPS | none |
 | `allowedHosts` | Names, besides `localhost` and IP addresses, by which browsers may reach it | none |
 | `database` | The file with the history, the settings and the users, API keys included: only its owner can read it | `data/fleet.db` |
 | `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
@@ -62,8 +63,23 @@ An administrator can give a new password to who lost theirs. If the only adminis
     node src/recover.ts fleet.json <name>
     docker compose exec lemonade-fleet node src/recover.ts /config/fleet.json <name>    # with Docker
 
-**Over plain HTTP, passwords cross the network in the clear.** Outside a network you trust, put the console behind a
-reverse proxy with HTTPS, on a name of its own (add it to `allowedHosts`), and let the proxy set `X-Forwarded-Proto`.
+### HTTPS
+
+**Over plain HTTP, passwords cross the network in the clear.** Give the console a certificate, and it speaks HTTPS on the
+same port; who still types `http://` is sent to `https://`. Without a certificate authority, make one for its address:
+
+    mkdir -m 700 tls
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 800 -keyout tls/fleet.key -out tls/fleet.crt \
+      -subj "/CN=Lemonade Fleet" -addext "subjectAltName=IP:192.0.2.5" -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "extendedKeyUsage=serverAuth"
+
+Then write `"tls": { "cert": "tls/fleet.crt", "key": "tls/fleet.key" }` in the configuration. With Docker, mount the folder and
+write the paths inside the container; its user (id 1000) must be able to read the key. Browsers warn about such a
+certificate until you add `fleet.crt` to the trusted ones on your computer. Never give the key to anyone.
+
+A reverse proxy works too: give it a name of its own, add that to `allowedHosts`, and let it set `X-Forwarded-Proto`.
+Behind a proxy all visitors share one address, and so the wait after wrong passwords.
+
 Browsers send a site's cookies to every port of the same host: do not share the host name with programs you do not trust.
 
 ## Good to know

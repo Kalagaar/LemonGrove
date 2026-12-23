@@ -24,6 +24,8 @@ export interface Config {
   host: string;
   port: number;
   allowedHosts: string[];
+  /** The files with the certificate and its key: with them the console speaks HTTPS. */
+  tls?: { cert: string; key: string };
   database: string;
   pollSeconds: number;
   historyDays: number;
@@ -61,12 +63,17 @@ export function serverUrl(raw: string): string {
 
 export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
   if (!isObj(raw)) throw new Error('The configuration must be a JSON object');
-  known('configuration', raw, ['listen', 'allowedHosts', 'database', 'pollSeconds', 'servers']);
+  known('configuration', raw, ['listen', 'tls', 'allowedHosts', 'database', 'pollSeconds', 'servers']);
   const listen = raw['listen'] ?? {};
   if (!isObj(listen)) throw new Error('listen must be an object');
   known('listen', listen, ['host', 'port']);
   const port = listen['port'] ?? 13400;
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65535) throw new Error('listen.port must be a port number');
+  const tls = raw['tls'];
+  if (tls !== undefined) {
+    if (!isObj(tls)) throw new Error('tls must be an object');
+    known('tls', tls, ['cert', 'key']);
+  }
   const pollSeconds = raw['pollSeconds'] ?? 2;
   if (typeof pollSeconds !== 'number' || !(pollSeconds >= 1 && pollSeconds <= 60)) throw new Error('pollSeconds must be between 1 and 60');
   const hosts = raw['allowedHosts'] ?? [];
@@ -100,6 +107,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   return {
     host: listen['host'] === undefined ? '127.0.0.1' : text('listen.host', listen['host']),
     port,
+    ...(tls && { tls: { cert: text('tls.cert', tls['cert']), key: text('tls.key', tls['key']) } }),
     allowedHosts: hosts.map((h, i) => text(`allowedHosts[${i}]`, h).toLowerCase()),
     database: raw['database'] === undefined ? 'data/fleet.db' : text('database', raw['database']),
     pollSeconds,
