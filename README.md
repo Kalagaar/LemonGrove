@@ -57,8 +57,11 @@ With Docker, start from `compose.example.yaml`.
   configuration (`bare-metal`, `vm`, `lxc` or `container`). Names are cleaned up, because each system words them differently.
 - A server's page also shows the work done: tokens read and written per second, and the requests now running or waiting.
   Only llama.cpp reports the tokens it reads and its queue.
+- The speed of a model is the one it really reached on that server: the median over the answers of the last 30 days, as
+  Lemonade measured them. Answers shorter than 16 tokens do not count. When several end between two readings, only the
+  last one is measured. Embedding and reranking models write no tokens, so they have no speed.
 - Some Lemonade versions find an NPU but cannot measure its use. The console then says so, and shows no meter for it.
-  It does the same for an NPU that none of the server's backends can run on.
+  An NPU that none of the server's backends can run on has no meter at all.
 - RAM is what the Lemonade process sees. In a container, that is the container's memory.
 - The time to the idle unload is known only after the console has seen the model used once.
 

@@ -13,6 +13,7 @@ let fleet = null;
 let history = null;
 let catalog = [];
 let requests = [];
+let speeds = [];
 let paused = false;
 let drawn = '';
 const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
@@ -21,7 +22,7 @@ const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
 const kinds = (n, full) => [
   ['cpu', 'CPU', 100, '%'],
   ['gpu', 'GPU', 100, '%'],
-  ['npu', 'NPU', 100, '%'],
+  ...(n.hasNpu && n.npuUsable ? [['npu', 'NPU', 100, '%']] : []),
   ['gpuMem', 'GPU memory', n.gpuMemTotal, 'GB'],
   ['ram', 'Server RAM', n.ramTotal, 'GB'],
   ...(full ? [['read', 'Tokens read', null, 'tokens/s'], ['tps', 'Tokens written', null, 'tokens/s'], ['requests', 'Requests now', null, '']] : []),
@@ -80,6 +81,8 @@ function activity(m) {
 }
 const TYPE = { llm: 'LLM' };
 const facts = (m, full) => esc([full && (TYPE[m.type] ?? m.type), m.engine ? `${m.engine.name}${full && m.engine.version ? ` ${m.engine.version}` : ''} on ${m.engine.on}` : m.device.toUpperCase(), m.memoryGb === null ? null : `${m.memoryGb.toFixed(1)} GB`].filter(Boolean).join(' · ')) + (m.pinned ? icon('pinned', 'pinned') : icon('unpinned', 'not pinned'));
+const speedOf = (node, model) => speeds.find((s) => s.node === node && s.model === model);
+const rate = (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)} tokens/s`;
 const typeIcon = (m) => icon(m.type, esc(TYPE[m.type] ?? m.type));
 const gb = (bytes) => { const v = bytes / 1e9; return v < 1000 ? `${Math.round(v)} GB` : `${(v / 1000).toFixed(1)} TB`; };
 const join = (...parts) => parts.filter(Boolean).join(' · ');
@@ -155,7 +158,7 @@ function paintFleet() {
     $('[data-about]', card).innerHTML = n.specs || n.version ? about(n) : '';
     if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
     paintMeters(card, n, (el) => el.lastElementChild);
-    $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
+    $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${speedOf(n.id, m.name) ? `${icon('speed', 'Typical speed reached')}<span class="num"> ${rate(speedOf(n.id, m.name).typical)}</span> · ` : ''}${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
   }
 }
 function paintMeters(root, n, target, full) {
@@ -165,7 +168,7 @@ function paintMeters(root, n, target, full) {
     else $('.gauge i', el).style.width = `${Math.min(100, ((n.meters[k] ?? 0) / max) * 100).toFixed(1)}%`;
     if (full) $('[data-part]', el).textContent = part(n, k, full) || '';
     // Many Lemonade versions find the NPU but cannot measure it: "not reported" alone would read as a missing NPU.
-    const note = k !== 'npu' ? null : !n.hasNpu || !n.npuUsable ? '–' : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'use not measured') : null;
+    const note = k !== 'npu' ? null : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'use not measured') : null;
     el.classList.toggle('none', note !== null);
     const waiting = k === 'requests' ? n.models.reduce((a, m) => a + (m.waiting ?? 0), 0) : 0;
     target(el).textContent = note ?? value(n.meters[k], max, unit) + (waiting ? ` · ${int(waiting)} waiting` : '');
@@ -196,9 +199,10 @@ function nodeView(n) {
   $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
     <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
     <div class="card about full" data-about></div>
-    ${n.online ? `<div class="big">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
+    ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
     <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's. Tokens read are averaged between two readings, and only llama.cpp reports them.</p>
     <section><div class="sh"><h2>Loaded models</h2></div><div class="card">${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
+    <section><div class="sh"><h2>Speed reached</h2><span class="sub">Tokens written per second, measured on real answers of the last 30 days</span></div><div class="card" id="speeds"></div></section>
     <section><div class="sh"><h2>Installed engines</h2></div><div class="card scroll"><table><thead><tr><th>Engine</th><th>Runs on</th><th>Version</th><th>State</th></tr></thead><tbody id="engines"></tbody></table></div></section>
     <section><div class="sh"><h2>Latest requests</h2><span class="sub">Chat and completions only: Lemonade does not count embeddings and reranking</span></div><div class="card scroll"><table><thead><tr><th>Model</th><th>Finished</th><th>Requests</th><th>Prompt tokens</th><th>Written</th><th>Speed</th><th>First token</th></tr></thead><tbody id="requests"></tbody></table></div></section>`;
   for (const plot of document.querySelectorAll('.plot')) {
@@ -224,6 +228,9 @@ function paintNode(n) {
   setPill($('.head .pill'), n);
   $('[data-about]').innerHTML = about(n, true);
   $('#engines').innerHTML = engineTable(n);
+  const own = speeds.filter((s) => s.node === n.id).sort((a, b) => b.typical - a.typical);
+  const top = Math.max(...own.map((s) => s.best));
+  $('#speeds').innerHTML = own.length ? `<div class="speed">${own.map((s) => `<span>${esc(s.model)}</span>${bar(s.typical / top)}<span class="num">${rate(s.typical)}<br><span class="sub">best ${rate(s.best)}, ${plural(s.answers, 'answer')}</span></span>`).join('')}</div>` : '<p class="sub">No answer measured yet. Models that write text appear here after an answer of at least 16 tokens; embedding and reranking models write none.</p>';
   if (n.online) {
     paintMeters($('#main'), n, (el) => $('.v', el), true);
     const rows = [...document.querySelectorAll('[data-model]')];
@@ -236,13 +243,15 @@ function paintNode(n) {
 }
 
 function modelsView() {
-  $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, and where they are loaded now.</p></div></div>
+  $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, where they are loaded now, and the typical speed each one really reached.</p></div></div>
     <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th>${esc(n.name)}${n.online ? '' : ' (offline)'}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
 }
 function paintModels() {
+  const top = Math.max(...speeds.map((s) => s.typical));
   $('#matrix').innerHTML = catalog.map((m) => `<tr><td>${esc(m.name)}</td><td>${icon(m.type)}${esc(TYPE[m.type] ?? m.type)}</td><td class="num">${m.sizeGb == null ? NONE : `${m.sizeGb.toFixed(1)} GB`}</td>${fleet.nodes.map((n) => {
     const x = n.models.find((y) => y.name === m.name);
-    return `<td>${x ? `<span class="ok">● Loaded</span>${x.pinned ? icon('pinned', 'pinned') : ''}` : m.nodes.includes(n.id) ? 'On disk' : '<span class="off">–</span>'}</td>`;
+    const s = speedOf(n.id, m.name);
+    return `<td>${x ? `<span class="ok">● Loaded</span>${x.pinned ? icon('pinned', 'pinned') : ''}` : m.nodes.includes(n.id) ? 'On disk' : '<span class="off">–</span>'}${s ? `<div class="num" title="Best ${rate(s.best)}, ${plural(s.answers, 'answer')}">${rate(s.typical)}${bar(s.typical / top)}</div>` : ''}</td>`;
   }).join('')}</tr>`).join('') || '<tr><td colspan="3" class="sub">No list read yet.</td></tr>';
 }
 
@@ -251,7 +260,7 @@ const current = () => { const h = location.hash.slice(1); return { models: h ===
 function render() {
   if (!fleet) return;
   const { models, node } = current();
-  const shape = models ? `models ${fleet.nodes.map((n) => n.online)}` : node ? `node ${node.id} ${node.online} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.online, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const shape = models ? `models ${fleet.nodes.map((n) => n.online)}` : node ? `node ${node.id} ${node.online} ${node.hasNpu && node.npuUsable} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (models) modelsView(); else if (node) nodeView(node); else fleetView();
     for (const a of document.querySelectorAll('nav a')) { if (a.hash === (models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
@@ -266,6 +275,7 @@ async function refresh() {
   if (!fleet || paused) return;
   const { models, node } = current();
   try {
+    speeds = await get('api/speeds');
     if (models) catalog = await get('api/models');
     else if (node) requests = await get(`api/requests?node=${encodeURIComponent(node.id)}`);
     else { history = await get('api/history'); paintTimeline(); }

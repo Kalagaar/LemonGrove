@@ -96,6 +96,15 @@ export interface CatalogModel {
   sizeGb: number | null;
   nodes: string[];
 }
+/** Speeds a model really reached while writing its answers on one server, in tokens per second. */
+export interface Speed {
+  node: string;
+  model: string;
+  /** The median, which one odd answer does not move. */
+  typical: number;
+  best: number;
+  answers: number;
+}
 export interface RequestRecord {
   t: number;
   node: string;

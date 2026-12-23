@@ -62,6 +62,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[]): Server {
           return json(res, { since, now, spans: fleet.store.spans(since), events: fleet.store.events(now - DAY), idleUnloads: fleet.store.countEvents('unloaded-idle', now - DAY) });
         }
         case '/api/meters': return json(res, Object.fromEntries(fleet.nodes.map((n) => [n.state.id, fleet.store.meters(n.state.id, now - 120_000)])));
+        case '/api/speeds': return json(res, fleet.store.speeds());
         case '/api/requests': {
           const node = url.searchParams.get('node') ?? '';
           if (!fleet.nodes.some((n) => n.state.id === node)) return json(res, { error: 'Unknown node' }, 404);

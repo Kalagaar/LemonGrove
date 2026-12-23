@@ -3,13 +3,15 @@ import type { AddressInfo } from 'node:net';
 
 export interface FakeModel {
   name: string; type: string; pinned: boolean; busy: boolean; lastUse: number;
-  promptTokens: number; requests: number; outputTokens: number; running?: number; waiting?: number; device?: string; recipe?: string; ctx?: number; options?: Record<string, unknown>; launch?: string[];
+  promptTokens: number; requests: number; outputTokens: number; tps?: number; running?: number; waiting?: number; device?: string; recipe?: string; ctx?: number; options?: Record<string, unknown>; launch?: string[];
 }
 export const model = (name: string, over: Partial<FakeModel> = {}): FakeModel => ({ name, type: 'llm', pinned: false, busy: false, lastUse: 1000, promptTokens: 0, requests: 0, outputTokens: 0, ...over });
 
 /** A stand-in for one Lemonade server. It answers the read routes the console uses and records every call. */
 export class FakeLemonade {
   models: FakeModel[] = [];
+  /** Models no longer loaded, whose counters the server still reports. */
+  past: FakeModel[] = [];
   onDisk: { id: string; size: number; labels: string[]; downloaded?: boolean }[] = [];
   autoEvict = true;
   version = '2026.47.1';
@@ -50,11 +52,11 @@ export class FakeLemonade {
   });
 
   #metrics(): string {
-    return this.models.flatMap((m) => {
+    return ['lemonade_server_up 1', ...[...this.models, ...this.past].flatMap((m) => {
       const l = `{model_name="${m.name}",type="${m.type}"}`;
       const llamacpp = [`lemonade_llamacpp_prompt_tokens_total${l} ${m.promptTokens}`, `lemonade_llamacpp_requests_processing${l} ${m.running ?? (m.busy ? 1 : 0)}`, `lemonade_llamacpp_requests_deferred${l} ${m.waiting ?? 0}`];
-      return [`lemonade_model_requests_total${l} ${m.requests}`, `lemonade_model_prompt_tokens${l} ${m.promptTokens}`, `lemonade_model_output_tokens${l} ${m.outputTokens}`, `lemonade_model_tokens_per_second${l} 40.5`, ...((m.recipe ?? 'llamacpp') === 'llamacpp' ? llamacpp : [])];
-    }).join('\n');
+      return [`lemonade_model_requests_total${l} ${m.requests}`, `lemonade_model_prompt_tokens${l} ${m.promptTokens}`, `lemonade_model_output_tokens${l} ${m.outputTokens}`, `lemonade_model_tokens_per_second${l} ${m.tps ?? 40.5}`, ...((m.recipe ?? 'llamacpp') === 'llamacpp' ? llamacpp : [])];
+    })].join('\n');
   }
 
   async start(port = 0): Promise<string> {

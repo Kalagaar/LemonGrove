@@ -27,3 +27,16 @@ test('opens a database made before the work meters, keeps its history and averag
     rmSync(dir, { recursive: true });
   }
 });
+
+test('the speed of a model is the median of its real answers on one server', () => {
+  const store = new Store(':memory:');
+  const answer = (node: string, model: string, tps: number | null, outputTokens: number | null): void => store.addRequest({ t: 1, node, model, count: 1, promptTokens: 5, outputTokens, tps, ttft: null });
+  for (const tps of [50, 40, 90]) answer('a', 'chat', tps, 100);
+  answer('a', 'chat', 500, 3);
+  answer('a', 'chat', null, 100);
+  answer('a', 'emb', null, null);
+  answer('b', 'chat', 10, 16);
+  answer('b', 'chat', 20, 100);
+  assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 50, best: 90, answers: 3 }, { node: 'b', model: 'chat', typical: 15, best: 20, answers: 2 }]);
+  store.close();
+});

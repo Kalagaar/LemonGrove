@@ -44,7 +44,7 @@ export function readProgress(slots: unknown): Progress | null {
   return { phase: written > 0 ? 'writing' : 'reading', promptTokens, promptDone, written };
 }
 
-interface Seen { lastUse: number | null; usedAt: number | null; promptTokens: number | null; requests: number | null }
+interface Seen { lastUse: number | null; usedAt: number | null; promptTokens: number | null }
 
 export class NodeCollector {
   readonly state: NodeState;
@@ -54,6 +54,8 @@ export class NodeCollector {
   #pollMs: number;
   #now: () => number;
   #seen = new Map<string, Seen>();
+  /** Requests finished so far, by model as the server counts them; null until the first reading. */
+  #counted: Map<string, number> | null = null;
   #failures = 0;
   #slowAt = 0;
   #generation: number | null = null;
@@ -170,27 +172,48 @@ export class NodeCollector {
       .map((m) => ({ name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']) }));
   }
 
+  /** Records the requests finished since the previous poll, also by models that came and went in between. */
+  #readRequests(t: number, samples: Sample[]): Map<string, number> {
+    const finished = new Map<string, number>();
+    const counters = samples.filter((x) => x.name === 'lemonade_model_requests_total' && x.labels['model_name']);
+    if (!samples.length) return finished;
+    const before = this.#counted;
+    this.#counted = new Map(before);
+    for (const c of counters) {
+      const key = JSON.stringify(c.labels);
+      this.#counted.set(key, c.value);
+      const count = before ? growth(before.get(key) ?? 0, c.value) : 0;
+      if (count === 0) continue;
+      const model = c.labels['model_name']!;
+      const last = (name: string): number | null => samples.find((x) => x.name === name && JSON.stringify(x.labels) === key)?.value ?? null;
+      finished.set(model, (finished.get(model) ?? 0) + count);
+      this.#store.addRequest({ t, node: this.state.id, model, count, promptTokens: last('lemonade_model_prompt_tokens'), outputTokens: last('lemonade_model_output_tokens'), tps: last('lemonade_model_tokens_per_second'), ttft: last('lemonade_model_time_to_first_token_seconds') });
+    }
+    return finished;
+  }
+
   #readModels(t: number, loaded: Obj[], samples: Sample[], recent: Obj | undefined, progress: Progress | null): void {
     const s = this.state;
     const metric = (model: string, name: string): number | null => samples.find((x) => x.name === name && x.labels['model_name'] === model)?.value ?? null;
     const before = new Map(s.models.map((m) => [m.name, m]));
     const from = this.#lastPoll ?? t;
     const gap = this.#pollMs * 3;
+    const finishedBy = this.#readRequests(t, samples);
+    for (const name of finishedBy.keys()) if (!loaded.some((m) => m['model_name'] === name)) this.#store.touchSpan(s.id, name, 'busy', from, t, 0);
 
     const models = loaded.filter((m) => str(m['model_name'])).map((m): LoadedModel => {
       const name: string = m['model_name'];
       const opts = obj(m['recipe_options']);
       const lastUse = num(m['last_use']);
       const promptTokens = metric(name, 'lemonade_llamacpp_prompt_tokens_total');
-      const requests = metric(name, 'lemonade_model_requests_total');
       const old = this.#seen.get(name);
       const read = old?.promptTokens != null && promptTokens != null ? growth(old.promptTokens, promptTokens) : 0;
-      const finished = old?.requests != null && requests != null ? growth(old.requests, requests) : 0;
+      const finished = finishedBy.get(name) ?? 0;
       const used = old !== undefined && old.lastUse !== lastUse;
       const busy = m['is_busy'] === true;
       // `last_use` runs on the server's own clock, whose present is not told: the idle time is known once we see it move.
       const usedAt = used || busy || (old === undefined && this.#lastPoll !== null) ? t : (old?.usedAt ?? null);
-      this.#seen.set(name, { lastUse, usedAt, promptTokens, requests });
+      this.#seen.set(name, { lastUse, usedAt, promptTokens });
 
       const pinned = m['pinned'] === true;
       const unloadsWhenIdle = !pinned && (typeof opts['auto_evict'] === 'boolean' ? opts['auto_evict'] : this.#autoUnload);
@@ -202,9 +225,6 @@ export class NodeCollector {
       this.#store.touchSpan(s.id, name, 'loaded', old ? from : t, t, gap);
       // Embedding requests are often shorter than one poll: the counters show the ones that health missed.
       if (busy || read > 0 || finished > 0) this.#store.touchSpan(s.id, name, 'busy', old ? from : t, t, 0);
-      if (finished > 0) {
-        this.#store.addRequest({ t, node: s.id, model: name, count: finished, promptTokens: metric(name, 'lemonade_model_prompt_tokens'), outputTokens: metric(name, 'lemonade_model_output_tokens'), tps: metric(name, 'lemonade_model_tokens_per_second'), ttft: metric(name, 'lemonade_model_time_to_first_token_seconds') });
-      }
       return {
         name, type: str(m['type']) ?? 'unknown', device: str(m['device']) ?? 'unknown', recipe, engine: engineOf(s.specs?.engines ?? [], recipe, launch, opts[`${recipe}_backend`]), status: str(m['status']) ?? 'unknown',
         pinned, busy, contextTokens: num(opts['ctx_size']) ?? num(m['max_context_window']), memoryGb: bytes === null ? null : bytes / 2 ** 30,

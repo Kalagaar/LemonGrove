@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Meters, RequestRecord } from './types.ts';
+import type { Meters, RequestRecord, Speed } from './types.ts';
 
 export type SpanKind = 'loaded' | 'busy';
 export interface Span { node: string; model: string; kind: SpanKind; start: number; end: number }
@@ -10,6 +10,8 @@ export type MeterRow = Meters & { t: number };
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+/** Over two or three tokens a speed means nothing: shorter answers do not count for it. */
+const MIN_TOKENS_FOR_SPEED = 16;
 const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
 const COLS = METERS.join(', ');
 
@@ -78,6 +80,15 @@ export class Store {
 
   requests(node: string, limit: number): RequestRecord[] {
     return this.#db.prepare(`SELECT t, node, model, count, promptTokens, outputTokens, tps, ttft FROM request WHERE node = ? ORDER BY t DESC, id DESC LIMIT ?`).all(node, limit) as unknown as RequestRecord[];
+  }
+
+  speeds(): Speed[] {
+    const rows = this.#db.prepare(`SELECT node, model, tps FROM request WHERE tps > 0 AND outputTokens >= ? ORDER BY node, model, tps`).all(MIN_TOKENS_FOR_SPEED) as unknown as { node: string; model: string; tps: number }[];
+    const groups = Map.groupBy(rows, (r) => JSON.stringify([r.node, r.model]));
+    return [...groups.values()].map((g) => {
+      const mid = g.length >> 1;
+      return { node: g[0]!.node, model: g[0]!.model, typical: g.length % 2 ? g[mid]!.tps : (g[mid - 1]!.tps + g[mid]!.tps) / 2, best: g.at(-1)!.tps, answers: g.length };
+    });
   }
 
   /** Averages finished minutes, then drops what is past its keeping time. */

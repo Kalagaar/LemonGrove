@@ -196,6 +196,26 @@ test('adds up the work of all models, and does not call zero what a backend does
   assert.deepEqual([node.state.meters.read, node.state.meters.requests], [0, 0]);
 });
 
+test('records an answer of a model that came and went between two readings', async () => {
+  fake.past = [model('before', { requests: 7 })];
+  await node.poll();
+  wait(2);
+  await node.poll();
+  assert.deepEqual(store.requests('n', 9), [], 'what was counted before the console started is not new');
+  fake.past.push(model('quick', { requests: 1, outputTokens: 20, tps: 87.6 }));
+  wait(2);
+  await node.poll();
+  wait(2);
+  await node.poll();
+  assert.deepEqual(store.requests('n', 9).map((r) => [r.model, r.count, r.outputTokens, r.tps]), [['quick', 1, 20, 87.6]]);
+  assert.ok(store.spans(0).some((x) => x.model === 'quick' && x.kind === 'busy'));
+  // The server restarts and counts from zero: one more answer is one, not a negative or a repeated number.
+  fake.past = [model('before', { requests: 1, tps: 5 })];
+  wait(2);
+  await node.poll();
+  assert.deepEqual(store.requests('n', 9).map((r) => [r.model, r.count]), [['before', 1], ['quick', 1]]);
+});
+
 test('describes the server and the engine of each model, and keeps the description when one reading fails', async () => {
   const info = (version: string): Record<string, unknown> => ({
     Processor: 'AMD Ryzen AI 9 HX 470 w/ Radeon 890M', model_storage: { free_bytes: 40, total_bytes: 100, path: '/private' },
