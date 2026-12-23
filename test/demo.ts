@@ -49,7 +49,7 @@ setInterval(() => {
 const names = ['Alfa', 'Bravo', 'Charlie', 'Delta'];
 const config = parseConfig({
   listen: { port: Number(process.env['PORT'] ?? 13400) }, database: ':memory:',
-  servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), ...(i === 1 ? { production: 'Search service' } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
+  servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), machine: ['lxc', 'container', 'vm', 'bare-metal'][i], ...(i === 1 ? { production: 'Search service' } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
 });
 const fleet = new Fleet(config, new Store(config.database));
 createApp(fleet, []).listen(config.port, config.host, () => { fleet.start(); console.log(`Demo with simulated servers: http://${config.host}:${config.port}`); });

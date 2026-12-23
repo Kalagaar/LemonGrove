@@ -1,3 +1,5 @@
+import type { Machine } from './config.ts';
+
 /** `null` always means "the server did not say", never zero. */
 export interface Meters {
   cpu: number | null;
@@ -73,6 +75,8 @@ export interface NodeState {
   id: string;
   name: string;
   production: string | null;
+  /** From the configuration; null when it is not written there. */
+  machine: Machine | null;
   online: boolean;
   /** Epoch ms of the last good answer. */
   lastSeen: number | null;

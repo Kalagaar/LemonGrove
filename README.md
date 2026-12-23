@@ -52,8 +52,9 @@ With Docker, start from `compose.example.yaml`.
   that they are answering.
 - Lemonade does not count embedding and reranking requests. The console notices them through the token counters of
   llama.cpp, so they appear in the timeline but not in the list of requests.
-- Every server is described with the same lines: CPU, GPU, NPU, system, Lemonade version and the engine running now, with
-  its version. Names are cleaned up, because each system words them differently.
+- Every server is described the same way: machine, system, Lemonade version, the engine running now with its version, and
+  the CPU, GPU and NPU beside their meters. Lemonade does not tell what it runs in: write it as `machine` in the
+  configuration (`bare-metal`, `vm`, `lxc` or `container`). Names are cleaned up, because each system words them differently.
 - A server's page also shows the work done: tokens read and written per second, and the requests now running or waiting.
   Only llama.cpp reports the tokens it reads and its queue.
 - Some Lemonade versions find an NPU but cannot measure its use. The console then says so, and shows no meter for it.

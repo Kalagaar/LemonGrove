@@ -67,7 +67,7 @@ export class NodeCollector {
     this.#pollMs = pollSeconds * 1000;
     this.#now = now;
     this.state = {
-      id: server.id, name: server.name, production: server.production ?? null, online: false, lastSeen: null, error: 'Not read yet',
+      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, online: false, lastSeen: null, error: 'Not read yet',
       version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
     };
   }

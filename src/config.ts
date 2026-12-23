@@ -1,11 +1,15 @@
 import { readFileSync } from 'node:fs';
 
+/** What a Lemonade server runs in. Lemonade does not tell, so it is written in the configuration. */
+export const MACHINES = ['bare-metal', 'vm', 'lxc', 'container'] as const;
+export type Machine = (typeof MACHINES)[number];
 export interface ServerConfig {
   id: string;
   name: string;
   url: string;
   /** What depends on this server; shown as a warning. */
   production?: string;
+  machine?: Machine;
   apiKey?: string;
 }
 export interface Config {
@@ -46,7 +50,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   const servers = raw['servers'].map((s: unknown, i): ServerConfig => {
     const where = `servers[${i}]`;
     if (!isObj(s)) throw new Error(`${where} must be an object`);
-    known(where, s, ['id', 'name', 'url', 'production', 'apiKeyEnv']);
+    known(where, s, ['id', 'name', 'url', 'production', 'machine', 'apiKeyEnv']);
     const id = text(`${where}.id`, s['id']);
     if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`${where}.id may hold only a-z, 0-9 and "-"`);
     if (seen.has(id)) throw new Error(`${where}.id "${id}" is used twice`);
@@ -56,6 +60,11 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
     if (url.username || url.password) throw new Error(`${where}.url must not hold credentials: use apiKeyEnv`);
     const out: ServerConfig = { id, name: s['name'] === undefined ? id : text(`${where}.name`, s['name']), url: url.href.replace(/\/+$/, '') };
     if (s['production'] !== undefined) out.production = text(`${where}.production`, s['production']);
+    if (s['machine'] !== undefined) {
+      const machine = MACHINES.find((m) => m === s['machine']);
+      if (!machine) throw new Error(`${where}.machine must be one of: ${MACHINES.join(', ')}`);
+      out.machine = machine;
+    }
     if (s['apiKeyEnv'] !== undefined) {
       const name = text(`${where}.apiKeyEnv`, s['apiKeyEnv']);
       const key = env[name];

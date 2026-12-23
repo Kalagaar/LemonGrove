@@ -76,3 +76,25 @@ test('the service answers, streams, and refuses to write', async (t) => {
   const status = await new Promise((done) => request({ port, path: '/api/fleet', headers: { host: 'evil.example' } }, (r) => { r.resume(); done(r.statusCode); }).end());
   assert.equal(status, 403);
 });
+
+test('the machine type comes from the configuration, and a wrong one is refused', () => {
+  const server = { id: 'a', url: 'http://192.0.2.1:13305' };
+  const read = (machine?: unknown) => new Fleet(parseConfig({ servers: [{ ...server, ...(machine === undefined ? {} : { machine }) }] }), new Store(':memory:')).snapshot().nodes[0]!.machine;
+  assert.equal(read('lxc'), 'lxc');
+  assert.equal(read(), null, 'not written is not guessed');
+  assert.throws(() => read('LXC'), /machine must be one of: bare-metal, vm, lxc, container/);
+});
+
+test('every file the page asks for is served', async (t) => {
+  const app = createApp(new Fleet(parseConfig({ servers: [{ id: 'a', url: 'http://192.0.2.1:1' }] }), new Store(':memory:')), []);
+  await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
+  t.after(() => { app.closeAllConnections(); app.close(); });
+  const get = async (path: string): Promise<string> => {
+    const r = await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/${path}`);
+    assert.equal(r.status, 200, path);
+    return r.text();
+  };
+  const asked = [...(await get('')).matchAll(/(?:src|href)="([^"#]+)"/g), ...(await get('app.js')).matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]!);
+  assert.ok(asked.includes('icons.js') && asked.includes('theme.js'));
+  for (const path of asked) await get(path);
+});
