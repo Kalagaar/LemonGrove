@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { gate } from './login.js';
 import { paintSettings, settingsView } from './settings.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -16,6 +17,7 @@ let catalog = [];
 let requests = [];
 let speeds = [];
 let paused = false;
+let session = null; // who is looking
 let drawn = '';
 const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
 
@@ -269,7 +271,7 @@ function render() {
   const { models, node, settings } = current();
   const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
-    if (settings) void settingsView($('#main'), settings, () => fleet); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
+    if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
     for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     drawn = shape;
     if (!settings && !models && !node) paintTimeline();
@@ -312,11 +314,47 @@ function paintTheme() {
 }
 system.onchange = paintTheme;
 paintTheme();
-$('#pause').onclick = (e) => { paused = !paused; e.target.textContent = paused ? 'Resume' : 'Pause'; e.target.setAttribute('aria-pressed', paused); };
-addEventListener('hashchange', () => { requests = []; render(); void refresh(); scrollTo(0, 0); });
-try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
-const stream = new EventSource('api/stream');
-stream.onopen = () => { $('#lost').hidden = true; };
-stream.onerror = () => { $('#lost').hidden = false; };
-stream.onmessage = (e) => { const first = !fleet; take(JSON.parse(e.data)); if (first) void refresh(); };
-setInterval(refresh, 5000);
+function paintPause() {
+  const b = $('#pause');
+  b.innerHTML = icon(paused ? 'play' : 'pause');
+  b.title = paused ? 'Resume the figures' : 'Pause the figures';
+  b.setAttribute('aria-label', b.title);
+  b.onclick = () => { paused = !paused; paintPause(); };
+}
+paintPause();
+
+/** The screen that stands before the console for this visitor, if any. */
+function barrier() {
+  const { user, setup, openView } = session;
+  if (setup) return 'setup';
+  if (user?.mustChange) return 'change';
+  return user || (openView && !/^#(login|settings)/.test(location.hash)) ? null : 'login';
+}
+async function start() {
+  session = await get('api/session');
+  const closed = barrier();
+  addEventListener('hashchange', () => {
+    if (barrier() !== closed) { location.reload(); return; }
+    if (closed) return;
+    requests = [];
+    render();
+    void refresh();
+    scrollTo(0, 0);
+  });
+  if (closed) { gate(closed, closed === 'login' && session.openView); return; }
+  const me = $('#me');
+  me.hidden = false;
+  me.innerHTML = icon('user');
+  me.href = session.user ? '#settings-account' : '#login';
+  me.title = session.user ? `${session.user.name}: your account` : 'Log in';
+  me.setAttribute('aria-label', me.title);
+  $('#tosettings').hidden = !session.user;
+  try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
+  const stream = new EventSource('api/stream');
+  stream.onopen = () => { $('#lost').hidden = true; };
+  // The browser gives up only when it is refused: the session ended, so the login comes back.
+  stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), 2000); $('#lost').hidden = false; };
+  stream.onmessage = (e) => { const first = !fleet; take(JSON.parse(e.data)); if (first) void refresh(); };
+  setInterval(refresh, 5000);
+}
+start().catch((e) => { console.warn(e); $('#main').innerHTML = '<p class="bad">The console does not answer. Trying again…</p>'; setTimeout(() => location.reload(), 5000); });

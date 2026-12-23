@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
+import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Refused, type Settings } from './settings.ts';
 
@@ -9,6 +10,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
+  '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -30,6 +32,19 @@ function sameOrigin(req: IncomingMessage): boolean {
   try { return new URL(origin).host === req.headers.host?.toLowerCase(); } catch { return false; }
 }
 
+/** An answer other than "done": the request cannot be served to this visitor, or does not exist. */
+class Denied extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+const COOKIE = 'fleet_session';
+const token = (req: IncomingMessage): string | undefined => (req.headers.cookie ?? '').split(/; */).find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+function giveCookie(req: IncomingMessage, res: ServerResponse, value: string | null): void {
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  res.setHeader('set-cookie', `${COOKIE}=${value ?? ''}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? SESSION_DAYS * 86_400 : 0}${secure}`);
+}
+
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('Send JSON');
   const parts: Buffer[] = [];
@@ -44,9 +59,10 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>;
 }
 
-export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings): Server {
+export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
-  const streams = new Set<ServerResponse>();
+  const streams = new Map<ServerResponse, string | undefined>();
+  const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
   let queued = false;
   const off = fleet.onChange(() => {
     if (queued) return;
@@ -55,7 +71,8 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       queued = false;
       const data = `data: ${JSON.stringify(fleet.snapshot())}\n\n`;
       // A browser that stopped reading must not make us keep its messages in memory.
-      for (const s of streams) if (s.writableLength < 1_000_000) s.write(data);
+      // One whose session ended meanwhile gets no more figures.
+      for (const [s, t] of streams) if (!mayLook(access.visitor(t))) s.end(); else if (s.writableLength < 1_000_000) s.write(data);
     }, 250).unref();
   });
 
@@ -64,16 +81,40 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   };
 
   /** The only requests that change something, and only in the console's own settings. Never on a Lemonade server. */
-  const change = async (method: string, path: string, req: IncomingMessage): Promise<unknown> => {
+  const change = async (req: IncomingMessage, res: ServerResponse): Promise<unknown> => {
+    const { method = '', url: path = '' } = req;
+    const address = req.socket.remoteAddress ?? '';
+    const agent = req.headers['user-agent'] ?? '';
+    const ok = { ok: true };
+    switch (`${method} ${path}`) {
+      case 'POST /api/setup': giveCookie(req, res, await access.setup(await body(req), address, agent)); return ok;
+      case 'POST /api/login': giveCookie(req, res, await access.login(await body(req), address, agent)); return ok;
+    }
+    const v = access.visitor(token(req));
+    if (!v) throw new Denied(401, 'Log in first');
+    switch (`${method} ${path}`) {
+      case 'POST /api/logout': access.logout(v); giveCookie(req, res, null); return ok;
+      case 'PUT /api/account/password': await access.changePassword(v, await body(req), address); return ok;
+      case 'DELETE /api/account/sessions': access.logoutOthers(v); return access.account(v);
+    }
+    if (v.mustChange) throw new Denied(403, 'Choose your own password first');
+    if (v.role !== 'admin') throw new Denied(403, 'Only an administrator can do this');
+    const user = /^\/api\/users\/([0-9a-f-]{36})$/.exec(path)?.[1];
+    switch (user ? `${method} user` : `${method} ${path}`) {
+      case 'POST /api/users': await access.add(await body(req), v); return access.view();
+      case 'PUT user': await access.update(user!, await body(req), v); return access.view();
+      case 'DELETE user': access.remove(user!, v); return access.view();
+      case 'PUT /api/access': access.setOpenView((await body(req))['openView'], v); return access.view();
+    }
     const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
     switch (id ? `${method} server` : `${method} ${path}`) {
-      case 'POST /api/settings/servers': settings.add(await body(req)); break;
-      case 'PUT server': settings.update(id!, await body(req)); break;
-      case 'DELETE server': settings.remove(id!); break;
-      case 'PUT /api/settings/order': settings.order((await body(req))['ids']); break;
-      case 'PUT /api/settings/console': settings.console(await body(req)); break;
+      case 'POST /api/settings/servers': settings.add(await body(req), v.name); break;
+      case 'PUT server': settings.update(id!, await body(req), v.name); break;
+      case 'DELETE server': settings.remove(id!, v.name); break;
+      case 'PUT /api/settings/order': settings.order((await body(req))['ids'], v.name); break;
+      case 'PUT /api/settings/console': settings.console(await body(req), v.name); break;
       case 'POST /api/settings/test': return settings.probe(await body(req));
-      default: return undefined;
+      default: throw new Denied(405, 'Nothing to change here');
     }
     return settings.view();
   };
@@ -85,9 +126,14 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (!hostAllowed(req.headers.host, allowedHosts)) return json(res, { error: 'Host not allowed: add it to allowedHosts' }, 403);
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (!sameOrigin(req)) return json(res, { error: 'This request comes from another site' }, 403);
-      change(req.method ?? '', req.url ?? '', req).then(
-        (done) => (done === undefined ? json(res, { error: 'Nothing to change here' }, 405) : json(res, done)),
-        (e: unknown) => { if (e instanceof Refused) return json(res, { error: e.message }, 400); console.error('A change failed:', e); return json(res, { error: 'Internal error' }, 500); });
+      change(req, res).then(
+        (done) => json(res, done),
+        (e: unknown) => {
+          const status = e instanceof Denied ? e.status : e instanceof TooMany ? 429 : e instanceof Refused ? 400 : 0;
+          if (status) return json(res, { error: (e as Error).message }, status); 
+          console.error('A change failed:', e);
+          return json(res, { error: 'Internal error' }, 500);
+        });
       return;
     }
     let url: URL;
@@ -97,8 +143,15 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
 
     const now = Date.now();
     try {
+      if (url.pathname === '/live') return json(res, { status: 'ok' });
+      const v = access.visitor(token(req));
+      if (url.pathname === '/api/session') return json(res, { setup: access.setupCode !== null, openView: access.openView, user: v && { name: v.name, role: v.role, mustChange: v.mustChange } });
+      if (url.pathname.startsWith('/api/') && !mayLook(v)) return json(res, { error: v ? 'Choose your own password first' : 'Log in first' }, v ? 403 : 401);
       switch (url.pathname) {
-        case '/live': return json(res, { status: 'ok' });
+        case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
+        case '/api/settings': case '/api/users':
+          if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can see this' }, v ? 403 : 401);
+          return json(res, url.pathname === '/api/users' ? access.view() : settings.view());
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/models': return json(res, fleet.catalog());
         case '/api/history': {
@@ -106,7 +159,6 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
           return json(res, { since, now, spans: fleet.store.spans(since), events: fleet.store.events(now - DAY), idleUnloads: fleet.store.countEvents('unloaded-idle', now - DAY) });
         }
         case '/api/meters': return json(res, Object.fromEntries(fleet.nodes.map((n) => [n.state.id, fleet.store.meters(n.state.id, now - 120_000)])));
-        case '/api/settings': return json(res, settings.view());
         case '/api/speeds': return json(res, fleet.store.speeds());
         case '/api/requests': {
           const node = url.searchParams.get('node') ?? '';
@@ -117,7 +169,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
           if (req.method === 'HEAD') { res.end(); return; }
           res.write(`data: ${JSON.stringify(fleet.snapshot())}\n\n`);
-          streams.add(res);
+          streams.set(res, token(req));
           res.on('close', () => streams.delete(res));
           return;
         default: return json(res, { error: 'Not found' }, 404);

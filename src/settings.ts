@@ -8,7 +8,7 @@ type Obj = Record<string, unknown>;
 const MAX_SERVERS = 50;
 
 export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
-export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; changes: { t: number; what: string }[] }
+export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; changes: { t: number; what: string; who: string | null }[] }
 
 /** What can be changed from the page. It lives in the console's database: the file only fills it the first time. */
 export class Settings {
@@ -40,17 +40,17 @@ export class Settings {
     };
   }
 
-  add(input: Obj): void {
+  add(input: Obj, who?: string): void {
     if (this.#servers.length >= MAX_SERVERS) throw new Refused(`No more than ${MAX_SERVERS} servers`);
     const s = this.#read(input);
     const stem = s.name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'server';
     let id = stem;
     for (let i = 2; this.#servers.some((x) => x.id === id); i++) id = `${stem}-${i}`;
     this.#servers = [...this.#servers, { ...s, id }];
-    this.#save([`Added ${s.name} (${s.url})`]);
+    this.#save([`Added ${s.name} (${s.url})`], who);
   }
 
-  update(id: string, input: Obj): void {
+  update(id: string, input: Obj, who?: string): void {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
     const show = (v: unknown): string => (Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
@@ -58,22 +58,22 @@ export class Settings {
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
     if (!what.length) return;
     this.#servers = this.#servers.map((s) => (s.id === id ? now : s));
-    this.#save([`Changed ${old.name}: ${what.join('; ')}`]);
+    this.#save([`Changed ${old.name}: ${what.join('; ')}`], who);
   }
 
-  remove(id: string): void {
+  remove(id: string, who?: string): void {
     const old = this.#find(id);
     this.#servers = this.#servers.filter((s) => s.id !== id);
-    this.#save([`Removed ${old.name} (${old.url})`]);
+    this.#save([`Removed ${old.name} (${old.url})`], who);
   }
 
-  order(ids: unknown): void {
+  order(ids: unknown, who?: string): void {
     if (!Array.isArray(ids) || ids.length !== this.#servers.length || new Set(ids).size !== ids.length) throw new Refused('The order must name every server once');
     this.#servers = ids.map((id) => this.#find(String(id)));
-    this.#save(['Changed the order of the servers']);
+    this.#save(['Changed the order of the servers'], who);
   }
 
-  console(input: Obj): void {
+  console(input: Obj, who?: string): void {
     const what: string[] = [];
     const read = (key: 'pollSeconds' | 'historyDays', old: number): number => {
       const v = input[key];
@@ -88,7 +88,7 @@ export class Settings {
     if (!what.length) return;
     this.#pollSeconds = poll;
     this.#historyDays = days;
-    this.#save([`Changed ${what.join('; ')}`]);
+    this.#save([`Changed ${what.join('; ')}`], who);
   }
 
   /** Reads a server that may not be saved yet. A key kept here goes only to the address it was saved for. */
@@ -152,8 +152,8 @@ export class Settings {
 
   #key(s: Pick<ServerConfig, 'apiKey' | 'apiKeyEnv'>): string | undefined { return s.apiKeyEnv ? this.#env[s.apiKeyEnv] : s.apiKey; }
 
-  #save(what: string[]): void {
-    this.#store.saveSettings({ servers: this.#servers, pollSeconds: this.#pollSeconds, historyDays: this.#historyDays }, Date.now(), what);
+  #save(what: string[], who?: string): void {
+    this.#store.saveSettings({ servers: this.#servers, pollSeconds: this.#pollSeconds, historyDays: this.#historyDays }, Date.now(), what, who);
     this.#apply();
   }
 

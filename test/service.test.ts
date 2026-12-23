@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { Access } from '../src/access.ts';
 import { Fleet } from '../src/collector.ts';
 import { parseConfig, serverUrl } from '../src/config.ts';
 import { createApp, hostAllowed } from '../src/http.ts';
@@ -58,7 +59,9 @@ test('the service answers, streams, and refuses to write', async (t) => {
   const store = new Store(':memory:');
   const config = parseConfig({ servers: [{ id: 'a', url: await fake.start() }] });
   const fleet = new Fleet(config, store);
-  const app = createApp(fleet, [], new Settings(store, fleet, config));
+  const access = new Access(store);
+  store.saveSettings({ openView: true }, 0, []);
+  const app = createApp(fleet, [], new Settings(store, fleet, config), access);
   await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
   const port = (app.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
@@ -78,7 +81,7 @@ test('the service answers, streams, and refuses to write', async (t) => {
   for (const path of ['/api/fleet', '/api/models', '/api/history', '/api/meters', '/api/requests?node=a', '/app.js', '/style.css']) assert.equal((await fetch(base + path)).status, 200, path);
   assert.equal((await fetch(`${base}/api/requests?node=zz`)).status, 404);
   assert.equal((await fetch(`${base}/../src/main.ts`)).status, 404);
-  assert.equal((await fetch(`${base}/api/fleet`, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(`${base}/api/fleet`, { method: 'POST' })).status, 401);
   const status = await new Promise((done) => request({ port, path: '/api/fleet', headers: { host: 'evil.example' } }, (r) => { r.resume(); done(r.statusCode); }).end());
   assert.equal(status, 403);
 });
@@ -95,7 +98,9 @@ test('every file the page asks for is served', async (t) => {
   const config = parseConfig({});
   const store = new Store(':memory:');
   const fleet = new Fleet(config, store);
-  const app = createApp(fleet, [], new Settings(store, fleet, config));
+  const access = new Access(store);
+  store.saveSettings({ openView: true }, 0, []);
+  const app = createApp(fleet, [], new Settings(store, fleet, config), access);
   await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
   t.after(() => { app.closeAllConnections(); app.close(); });
   const get = async (path: string): Promise<string> => {

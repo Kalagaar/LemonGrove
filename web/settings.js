@@ -1,23 +1,19 @@
 import { icon } from './icons.js';
+import { send } from './login.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['alerts', 'Alerts', 'alert'], ['console', 'Console', 'engine']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['alerts', 'Alerts', 'alert'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
 
 let data = null;
 let section = 'servers';
+let me = null;
+let people = null;
+let sessions = [];
 
-async function send(method, path, body) {
-  let r;
-  try {
-    r = await fetch(path, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) });
-  } catch { throw new Error('The console does not answer'); }
-  const answer = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(answer.error ?? `The console answered ${r.status}`);
-  return answer;
-}
 let timer;
 function say(text, bad = false) {
   const el = $('#said');
@@ -60,12 +56,92 @@ const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">Wh
 const consoleSection = () => `<div class="sh"><h2>Console</h2></div>
   <form class="card fields" id="console"><label>Seconds between readings<input name="pollSeconds" type="number" min="1" max="60" step="1" required value="${data.pollSeconds}"><span class="sub">Each reading asks a server a few questions. Two seconds make the meters move smoothly.</span></label>
   <label>Days of history<input name="historyDays" type="number" min="1" max="365" step="1" required value="${data.historyDays}"><span class="sub">Requests, speeds and events older than this are deleted.</span></label><div><button class="btn main">Save</button></div></form>
-  <div class="sh later"><h2>Latest changes</h2></div><div class="card">${data.changes.length ? `<ul class="log">${data.changes.map((c) => `<li><span class="sub num">${new Date(c.t).toLocaleString('en-GB')}</span><span>${esc(c.what)}</span></li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}</div>`;
+  <div class="sh later"><h2>Latest changes</h2></div><div class="card">${data.changes.length ? `<ul class="log">${data.changes.map((c) => `<li><span class="sub num">${new Date(c.t).toLocaleString('en-GB')}</span><span>${esc(c.what)}${c.who ? ` <span class="sub">by ${esc(c.who)}</span>` : ''}</span></li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}</div>`;
+
+const when = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+/** "Firefox on Windows": enough to recognise one's own device. */
+function device(agent) {
+  const find = (list) => list.find(([re]) => re.test(agent))?.[1];
+  const app = find([[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/Firefox\//, 'Firefox'], [/Chrome\//, 'Chrome'], [/Safari\//, 'Safari']]);
+  const os = find([[/Android/, 'Android'], [/iPhone|iPad/, 'iOS'], [/Windows/, 'Windows'], [/Mac OS X/, 'macOS'], [/Linux/, 'Linux']]);
+  return app ? `${app}${os ? ` on ${os}` : ''}` : 'Another program';
+}
+const usersSection = () => `<div class="sh"><h2>Users</h2><button class="btn main" id="adduser">Add a user</button></div>
+  <div class="card"><ol class="servers users">${people.users.map((u) => {
+    const [, label, ic] = ROLES.find(([k]) => k === u.role);
+    const self = u.name === me.name;
+    return `<li data-id="${u.id}">${icon(ic, label)}<div class="who"><b>${esc(u.name)}${self ? ' <small class="sub">(you)</small>' : ''}</b><span class="sub">${label}</span></div>
+      <div class="sub tags"><span>${u.seen ? `Last seen ${when(u.seen)}` : 'Not logged in'}</span>${u.mustChange ? '<span>Must choose a password</span>' : ''}</div>
+      <div class="acts">${self ? '<a class="btn" href="#settings-account">Account</a>' : '<button class="btn" data-edituser>Edit</button><button class="btn" data-removeuser>Remove</button>'}</div></li>`;
+  }).join('')}</ol></div>
+  <div class="sh later"><h2>Without logging in</h2></div>
+  <div class="card"><label class="line"><input type="checkbox" id="openview"${people.openView ? ' checked' : ''}> Let anyone who reaches this page look at the servers</label><p class="sub">They see what a viewer sees. Changing anything always needs an administrator.</p></div>`;
+const accountSection = () => `<div class="sh"><h2>${esc(me.name)} <span class="sub">${ROLES.find(([k]) => k === me.role)[1]}</span></h2><button class="btn" id="logout">Log out</button></div>
+  <form class="card fields" id="password"><h3>Change your password</h3><input name="name" autocomplete="username" value="${esc(me.name)}" hidden>
+  <label>Current password<input name="current" type="password" required maxlength="200" autocomplete="current-password"></label>
+  <label>New password<input name="password" type="password" required minlength="10" maxlength="200" autocomplete="new-password"><span class="sub">At least 10 characters. Your other devices are logged out.</span></label>
+  <label>Repeat it<input name="again" type="password" required maxlength="200" autocomplete="new-password"></label><div><button class="btn main">Change password</button></div></form>
+  <div class="sh later"><h2>Where you are logged in</h2>${sessions.length > 1 ? '<button class="btn" id="others">Log out the others</button>' : ''}</div>
+  <div class="card"><ul class="log">${sessions.map((s) => `<li><span>${esc(device(s.agent))}${s.current ? ' <b class="ok">this one</b>' : ''}</span><span class="sub">${esc(s.address.replace(/^::ffff:/, ''))}, since ${when(s.created)}, last seen ${when(s.seen)}</span></li>`).join('')}</ul></div>`;
+
+/** Like `save`, for the lists that are not the settings. */
+async function act(work, done) {
+  try { await work(); draw(); say(done); } catch (e) { draw(); say(e.message, true); }
+}
+function drawUsers(box) {
+  const user = (el) => people.users.find((u) => u.id === el.closest('[data-id]').dataset.id);
+  $('#adduser').onclick = () => editUser(null);
+  for (const b of box.querySelectorAll('[data-edituser]')) b.onclick = () => editUser(user(b));
+  for (const b of box.querySelectorAll('[data-removeuser]')) b.onclick = () => {
+    const u = user(b);
+    ask(`Remove ${u.name}?`, 'They are logged out at once and cannot come back in.', 'Remove', () => act(async () => { people = await send('DELETE', `api/users/${u.id}`); }, `${u.name} removed`));
+  };
+  $('#openview').onchange = (e) => { const openView = e.target.checked; void act(async () => { people = await send('PUT', 'api/access', { openView }); }, 'Saved'); };
+}
+function drawAccount() {
+  $('#logout').onclick = () => act(async () => { await send('POST', 'api/logout'); location.hash = ''; location.reload(); }, '');
+  const others = $('#others');
+  if (others) others.onclick = () => act(async () => { sessions = await send('DELETE', 'api/account/sessions'); }, 'The others are logged out');
+  const form = $('#password');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const { current, password, again } = Object.fromEntries(new FormData(form));
+    if (password !== again) { say('The two passwords are different', true); return; }
+    try {
+      await send('PUT', 'api/account/password', { current, password });
+      sessions = await send('GET', 'api/account');
+      draw();
+      say('Password changed');
+    } catch (err) { say(err.message, true); }
+  };
+}
+function editUser(u) {
+  const d = dialog(`<form class="fields" autocomplete="off"><h2>${u ? `Edit ${esc(u.name)}` : 'Add a user'}</h2>
+    ${u ? '' : '<label>Name<input name="name" required maxlength="40" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'}
+    <fieldset><legend>What they can do</legend><div class="pick tall">${ROLES.map(([k, label, ic, long]) => `<label><input type="radio" name="role" value="${k}"${(u?.role ?? 'viewer') === k ? ' checked' : ''}><span>${icon(ic)}<span><b>${label}</b><small class="sub">${long}</small></span></span></label>`).join('')}</div></fieldset>
+    <label>${u ? 'New password' : 'First password'}<span class="with"><input name="password" ${u ? 'placeholder="Leave empty to keep theirs"' : 'required'} minlength="10" maxlength="200" autocomplete="off" autocapitalize="none" spellcheck="false"><button class="btn" type="button" data-make>Generate</button></span><span class="sub">Tell it to them yourself: they must replace it at the next login.</span></label>
+    <p class="said bad" role="alert"></p>
+    <div class="acts"><span class="gap"></span><button class="btn" type="button" data-cancel>Cancel</button><button class="btn main">Save</button></div></form>`);
+  const form = $('form', d);
+  $('[data-make]', d).onclick = () => {
+    const letters = 'abcdefghjkmnpqrstuvwxyz23456789-'; // 32, so that every byte falls evenly
+    form.elements.password.value = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => letters[b % 32]).join('');
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try { people = await send(u ? 'PUT' : 'POST', `api/users${u ? `/${u.id}` : ''}`, Object.fromEntries(new FormData(form))); } catch (err) { $('.said', d).textContent = `▲ ${err.message}`; return; }
+    d.close();
+    draw();
+    say('Saved');
+  };
+}
 
 let fleetNow = () => ({ nodes: [] });
 function draw() {
   const box = $('#section');
-  if (!box || !data) return;
+  if (!box) return;
+  if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
+  if (section === 'account') { box.innerHTML = accountSection(); drawAccount(); return; }
   box.innerHTML = section === 'alerts' ? alertsSection() : section === 'console' ? consoleSection() : serversSection(fleetNow);
   const server = (el) => data.servers.find((s) => s.id === el.closest('[data-id]').dataset.id);
   for (const b of box.querySelectorAll('[data-edit]')) b.onclick = () => edit(server(b));
@@ -149,17 +225,24 @@ function edit(s) {
 }
 
 /** Builds the page once: what is being typed must survive the figures that arrive every few seconds. */
-export async function settingsView(root, name, fleet) {
-  section = SECTIONS.some(([k]) => k === name) ? name : 'servers';
+export async function settingsView(root, name, fleet, user) {
+  me = user;
+  const mine = SECTIONS.filter(([k]) => k === 'account' || me.role === 'admin');
+  section = mine.some(([k]) => k === name) ? name : mine[0][0];
+  const asked = section;
   fleetNow = fleet;
   root.innerHTML = `<div class="head"><div><h1>Settings</h1><p class="sub">Changes apply at once. They concern this console only, never the Lemonade servers.</p></div><p id="said" role="status"></p></div>
-    <div class="settings"><nav class="side" aria-label="Settings">${SECTIONS.map(([k, label, ic]) => `<a href="#settings-${k}"${k === section ? ' aria-current="page"' : ''}>${icon(ic)}${label}</a>`).join('')}</nav><div id="section"><p class="sub">Reading the settings…</p></div></div>`;
-  try { data = await send('GET', 'api/settings'); draw(); } catch (e) { $('#section').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+    <div class="settings"><nav class="side" aria-label="Settings">${mine.map(([k, label, ic]) => `<a href="#settings-${k}"${k === section ? ' aria-current="page"' : ''}>${icon(ic)}${label}</a>`).join('')}</nav><div id="section"><p class="sub">Reading the settings…</p></div></div>`;
+  try {
+    const answer = await send('GET', section === 'users' ? 'api/users' : section === 'account' ? 'api/account' : 'api/settings');
+    if (asked !== section || !$('#section')) return; // another section was opened meanwhile
+    if (section === 'users') people = answer; else if (section === 'account') sessions = answer; else data = answer;
+    draw();
+  } catch (e) { $('#section').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 export function paintSettings(fleet) {
-  for (const li of document.querySelectorAll('.servers [data-id]')) {
-    const on = fleet.nodes.find((n) => n.id === li.dataset.id)?.online;
-    const pill = $('[data-live]', li);
+  for (const pill of document.querySelectorAll('.servers [data-live]')) {
+    const on = fleet.nodes.find((n) => n.id === pill.closest('[data-id]').dataset.id)?.online;
     pill.className = `pill ${on ? 'ok' : 'off'}`;
     pill.textContent = on ? '● Online' : '○ Offline';
   }

@@ -1,4 +1,5 @@
 // Runs the console on four simulated servers: no Lemonade needed.
+import { Access } from '../src/access.ts';
 import { Fleet } from '../src/collector.ts';
 import { parseConfig } from '../src/config.ts';
 import { createApp } from '../src/http.ts';
@@ -54,4 +55,6 @@ const config = parseConfig({
 });
 const store = new Store(config.database);
 const fleet = new Fleet(config, store);
-createApp(fleet, [], new Settings(store, fleet, config)).listen(config.port, config.host, () => { fleet.start(); console.log(`Demo with simulated servers: http://${config.host}:${config.port}`); });
+const access = new Access(store);
+if (!process.env['DEMO_SETUP']) await access.setup({ code: access.setupCode, name: 'demo', password: 'lemonade-demo' }, '', '');
+createApp(fleet, [], new Settings(store, fleet, config), access).listen(config.port, config.host, () => { fleet.start(); console.log(`Demo with simulated servers: http://${config.host}:${config.port} (${access.setupCode ? `code ${access.setupCode}` : 'user demo, password lemonade-demo'})`); });

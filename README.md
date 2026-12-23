@@ -23,7 +23,7 @@ You need Node.js 24 or later. There is nothing to install.
 
     node test/demo.ts
 
-Then open http://127.0.0.1:13400.
+Then open http://127.0.0.1:13400 and log in as `demo`, password `lemonade-demo`.
 
 ## Run it on your servers
 
@@ -39,14 +39,32 @@ With Docker, start from `compose.example.yaml`.
 |---|---|---|
 | `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |
 | `allowedHosts` | Names, besides `localhost` and IP addresses, by which browsers may reach it | none |
-| `database` | The file with the history and the settings, API keys included: only its owner can read it | `data/fleet.db` |
+| `database` | The file with the history, the settings and the users, API keys included: only its owner can read it | `data/fleet.db` |
 | `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
 
-**The console has no login yet:** whoever can open the page can change its settings. Keep it on your own machine or on a
-network you trust.
+## Users and login
+
+The first time, the console writes a code in its log (`docker compose logs`). Open the page and use it to create the first
+user, an administrator. Then add the others in **Settings, Users**:
+
+| Role | Can |
+|---|---|
+| Administrator | change the settings and the users |
+| Viewer | look at everything, and change their own password |
+
+An administrator can also let anyone look without logging in. Changing anything always needs an administrator.
+
+An administrator can give a new password to who lost theirs. If the only administrator lost it, run this on the machine:
+
+    node src/recover.ts fleet.json <name>
+    docker compose exec lemonade-fleet node src/recover.ts /config/fleet.json <name>    # with Docker
+
+**Over plain HTTP, passwords cross the network in the clear.** Outside a network you trust, put the console behind a
+reverse proxy with HTTPS, on a name of its own (add it to `allowedHosts`), and let the proxy set `X-Forwarded-Proto`.
+Browsers send a site's cookies to every port of the same host: do not share the host name with programs you do not trust.
 
 ## Good to know
 

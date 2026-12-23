@@ -6,6 +6,7 @@ import type { Meters, RequestRecord, Speed } from './types.ts';
 export type SpanKind = 'loaded' | 'busy';
 export interface Span { node: string; model: string; kind: SpanKind; start: number; end: number }
 export interface FleetEvent { t: number; node: string; kind: string; model: string | null }
+export interface Session { id: string; user: string; created: number; seen: number; address: string; agent: string }
 export type MeterRow = Meters & { t: number };
 
 const HOUR = 3_600_000;
@@ -21,8 +22,8 @@ export class Store {
   historyDays = 30;
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-    this.#db = new DatabaseSync(path);
-    // It can hold API keys. The files SQLite puts beside it take the same permissions.
+    this.#db = new DatabaseSync(path, { timeout: 3_000 });
+    // It holds passwords' hashes and can hold API keys. The files SQLite puts beside it take the same permissions.
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.#db.exec(`
       PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
@@ -35,11 +36,14 @@ export class Store {
       CREATE INDEX IF NOT EXISTS event_t ON event (t);
       CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS change (id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
+      CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, user TEXT, created INTEGER, seen INTEGER, address TEXT, agent TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
       CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
     // A meter added after this database was made gets its column now; its past stays empty.
+    const columns = (table: string): Set<string> => new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+    if (!columns('change').has('who')) this.#db.exec('ALTER TABLE change ADD COLUMN who TEXT');
     for (const table of ['sample', 'minute']) {
-      const have = new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+      const have = columns(table);
       for (const m of METERS) if (!have.has(m)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${m} REAL`);
     }
   }
@@ -92,15 +96,34 @@ export class Store {
     return row ? JSON.parse(row.value) as T : null;
   }
 
-  saveSettings(values: Record<string, unknown>, t: number, what: string[]): void {
+  saveSettings(values: Record<string, unknown>, t: number, what: string[], who: string | null = null): void {
     this.#together(() => {
       for (const [k, v] of Object.entries(values)) this.#db.prepare('INSERT OR REPLACE INTO setting VALUES (?,?)').run(k, JSON.stringify(v));
-      for (const w of what) this.#db.prepare('INSERT INTO change (t, what) VALUES (?,?)').run(t, w);
+      for (const w of what) this.#db.prepare('INSERT INTO change (t, what, who) VALUES (?,?,?)').run(t, w, who);
     });
   }
 
-  changes(limit: number): { t: number; what: string }[] {
-    return this.#db.prepare('SELECT t, what FROM change ORDER BY id DESC LIMIT ?').all(limit) as never;
+  changes(limit: number): { t: number; what: string; who: string | null }[] {
+    return this.#db.prepare('SELECT t, what, who FROM change ORDER BY id DESC LIMIT ?').all(limit) as never;
+  }
+
+  session(id: string): Session | undefined {
+    return this.#db.prepare('SELECT * FROM session WHERE id = ?').get(id) as Session | undefined;
+  }
+
+  sessions(since: number): Session[] {
+    return this.#db.prepare('SELECT * FROM session WHERE created >= ? ORDER BY seen DESC').all(since) as unknown as Session[];
+  }
+
+  addSession(s: Session, expired: number): void {
+    this.#db.prepare('DELETE FROM session WHERE created < ?').run(expired);
+    this.#db.prepare('INSERT INTO session (id, user, created, seen, address, agent) VALUES (?,?,?,?,?,?)').run(s.id, s.user, s.created, s.seen, s.address, s.agent);
+  }
+
+  touchSession(id: string, t: number): void { this.#db.prepare('UPDATE session SET seen = ? WHERE id = ?').run(t, id); }
+
+  endSessions(user: string, which: { only?: string; except?: string } = {}): void {
+    this.#db.prepare('DELETE FROM session WHERE user = ? AND id = coalesce(?, id) AND id IS NOT ?').run(user, which.only ?? null, which.except ?? null);
   }
 
   #together(work: () => void): void {

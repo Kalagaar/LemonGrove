@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
+import { Access } from '../src/access.ts';
 import { Fleet } from '../src/collector.ts';
 import { parseConfig } from '../src/config.ts';
 import { createApp } from '../src/http.ts';
@@ -147,11 +148,13 @@ test('history follows the days chosen', () => {
 
 test('changes over HTTP: accepted from the page, refused from another site', async () => {
   const { store, settings, fleet } = open();
-  const app = createApp(fleet, [], settings);
+  const access = new Access(store);
+  const cookie = `fleet_session=${await access.setup({ code: access.setupCode, name: 'Ada', password: 'correct horse' }, '', '')}`;
+  const app = createApp(fleet, [], settings, access);
   await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
   stop.push(() => store.close(), () => { app.closeAllConnections(); app.close(); });
   const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
-  const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', origin: base, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', cookie, origin: base, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const add = { name: 'Charlie', url: '192.0.2.3' };
   for (const headers of [{ origin: 'http://evil.example' }, { origin: 'null' }]) assert.equal((await send('POST', '/api/settings/servers', add, headers)).status, 403);
   assert.equal((await send('POST', '/api/settings/servers', add, { 'content-type': 'text/plain' })).status, 400);
@@ -164,5 +167,5 @@ test('changes over HTTP: accepted from the page, refused from another site', asy
   assert.equal((await send('DELETE', '/api/settings/servers/alfa', undefined)).status, 200);
   assert.equal((await send('PUT', '/api/settings/console', { historyDays: 0 })).status, 400);
   assert.equal((await send('POST', '/api/settings/unknown', {})).status, 405);
-  assert.deepEqual((await (await fetch(`${base}/api/settings`)).json() as { servers: { id: string; name: string }[] }).servers.map((s) => [s.id, s.name]), [['charlie', 'C'], ['bravo', 'Bravo']]);
+  assert.deepEqual((await (await fetch(`${base}/api/settings`, { headers: { cookie } })).json() as { servers: { id: string; name: string }[] }).servers.map((s) => [s.id, s.name]), [['charlie', 'C'], ['bravo', 'Bravo']]);
 });
