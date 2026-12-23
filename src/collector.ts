@@ -69,10 +69,22 @@ export class NodeCollector {
     this.#pollMs = pollSeconds * 1000;
     this.#now = now;
     this.state = {
-      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, online: false, lastSeen: null, error: 'Not read yet',
+      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, online: false, lastSeen: null, error: 'Not read yet',
       version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
     };
   }
+
+  /** False when the server must be read afresh, as it is another one or needs another key. */
+  reconfigure(server: ServerConfig, pollSeconds: number): boolean {
+    if (server.url !== this.#server.url || server.apiKey !== this.#server.apiKey) return false;
+    this.#server = server;
+    this.#pollMs = pollSeconds * 1000;
+    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts });
+    return true;
+  }
+
+  /** Set when the server left the list: a reading still under way must not write anything. */
+  retired = false;
 
   /** The only way this program talks to a Lemonade server: always GET. */
   async #get(path: string): Promise<Response> {
@@ -93,10 +105,10 @@ export class NodeCollector {
     try {
       health = obj(await this.#json('/v1/health'));
     } catch (e) {
-      return this.#failed(e);
+      return this.retired ? OFFLINE_RETRY_MS : this.#failed(e);
     }
     const t = this.#now();
-    if (!this.state.online && this.#everPolled) this.#store.addEvent(t, this.state.id, 'online');
+    if (!this.state.online && this.#everPolled && !this.retired) this.#store.addEvent(t, this.state.id, 'online');
     this.#failures = 0;
 
     const loaded = list(health['all_models_loaded']).map(obj);
@@ -117,6 +129,7 @@ export class NodeCollector {
     const recent = loaded.find((m) => m['model_name'] === health['model_loaded']);
     const progress = recent?.['is_busy'] === true && HAS_SLOTS.has(recent['recipe']) ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
 
+    if (this.retired) return OFFLINE_RETRY_MS;
     const gpu = obj(list(stats['gpus'])[0]);
     const s = this.state;
     s.version = str(health['version']);
@@ -255,40 +268,57 @@ function catalogType(labels: string[]): string {
 }
 
 export class Fleet {
-  readonly nodes: NodeCollector[];
+  nodes: NodeCollector[] = [];
   readonly store: Store;
   #listeners = new Set<() => void>();
-  #timers = new Set<NodeJS.Timeout>();
-  #stopped = false;
+  #timers = new Map<NodeCollector, NodeJS.Timeout>();
+  #compact: NodeJS.Timeout | undefined;
+  #running = false;
 
   constructor(config: Config, store: Store) {
     this.store = store;
-    this.nodes = config.servers.map((s) => new NodeCollector(s, store, config.pollSeconds));
+    this.configure(config.servers, config.pollSeconds);
   }
 
+  /** Takes a new list of servers at once. The ones that did not change go on without losing what they have seen. */
+  configure(servers: ServerConfig[], pollSeconds: number): void {
+    const old = new Map(this.nodes.map((n) => [n.state.id, n]));
+    this.nodes = servers.map((s) => {
+      const n = old.get(s.id);
+      if (n?.reconfigure(s, pollSeconds)) { old.delete(s.id); return n; }
+      return new NodeCollector(s, this.store, pollSeconds);
+    });
+    for (const n of old.values()) { n.retired = true; clearTimeout(this.#timers.get(n)); this.#timers.delete(n); }
+    if (this.#running) for (const n of this.nodes) if (!this.#timers.has(n) && !this.#reading.has(n)) void this.#loop(n);
+    this.#changed();
+  }
+  #reading = new Set<NodeCollector>();
+  #changed(): void { for (const f of this.#listeners) f(); }
+
   start(): void {
+    this.#running = true;
     for (const n of this.nodes) void this.#loop(n);
     const compact = (): void => { try { this.store.compact(Date.now()); } catch (e) { console.error('History clean-up failed:', e); } };
     compact();
-    const timer = setInterval(compact, 60_000);
-    this.#timers.add(timer);
+    this.#compact = setInterval(compact, 60_000);
   }
 
   async #loop(node: NodeCollector): Promise<void> {
     let wait = OFFLINE_RETRY_MS;
+    this.#reading.add(node);
     try {
       wait = await node.poll();
     } catch (e) {
       console.error(`Reading ${node.state.id} failed:`, e);
     }
-    if (this.#stopped) return;
-    for (const f of this.#listeners) f();
-    const timer = setTimeout(() => { this.#timers.delete(timer); void this.#loop(node); }, wait);
-    this.#timers.add(timer);
+    this.#reading.delete(node);
+    if (!this.#running || node.retired) return;
+    this.#changed();
+    this.#timers.set(node, setTimeout(() => { this.#timers.delete(node); void this.#loop(node); }, wait));
   }
 
   onChange(f: () => void): () => void { this.#listeners.add(f); return () => this.#listeners.delete(f); }
-  snapshot(): { t: number; nodes: NodeState[] } { return { t: Date.now(), nodes: this.nodes.map((n) => n.state) }; }
+  snapshot(): { t: number; historyDays: number; nodes: NodeState[] } { return { t: Date.now(), historyDays: this.store.historyDays, nodes: this.nodes.map((n) => n.state) }; }
 
   catalog(): CatalogModel[] {
     const all = new Map<string, CatalogModel>();
@@ -301,7 +331,8 @@ export class Fleet {
   }
 
   stop(): void {
-    this.#stopped = true;
-    for (const t of this.#timers) clearTimeout(t);
+    this.#running = false;
+    clearInterval(this.#compact);
+    for (const t of this.#timers.values()) clearTimeout(t);
   }
 }

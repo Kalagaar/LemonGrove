@@ -28,6 +28,10 @@ const paths = {
   model: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8"/>',
   pinned: '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/>',
   unpinned: '<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7M4 4l16 16"/>',
+  alert: '<path d="M12 4l9 16H3zM12 10v4.5M12 17.3v.1"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M5.3 18.7L7 17M17 7l1.7-1.7"/>',
   moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
 };

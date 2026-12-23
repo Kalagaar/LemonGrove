@@ -1,4 +1,4 @@
-import type { Machine } from './config.ts';
+import type { Alert, Machine } from './config.ts';
 
 /** `null` always means "the server did not say", never zero. */
 export interface Meters {
@@ -76,6 +76,8 @@ export interface NodeState {
   production: string | null;
   /** From the configuration; null when it is not written there. */
   machine: Machine | null;
+  /** Conditions the page warns about on this server. */
+  alerts: Alert[];
   online: boolean;
   /** Epoch ms of the last good answer. */
   lastSeen: number | null;

@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Meters, RequestRecord, Speed } from './types.ts';
@@ -15,12 +15,15 @@ const MIN_TOKENS_FOR_SPEED = 16;
 const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
 const COLS = METERS.join(', ');
 
-/** History on disk: raw meters for two hours, one-minute averages and everything else for 30 days. */
+/** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
   #db: DatabaseSync;
+  historyDays = 30;
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path);
+    // It can hold API keys. The files SQLite puts beside it take the same permissions.
+    if (path !== ':memory:') chmodSync(path, 0o600);
     this.#db.exec(`
       PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS sample (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
@@ -30,6 +33,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS span_end ON span ("end");
       CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, kind TEXT, model TEXT);
       CREATE INDEX IF NOT EXISTS event_t ON event (t);
+      CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS change (id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
       CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
     // A meter added after this database was made gets its column now; its past stays empty.
@@ -82,6 +87,27 @@ export class Store {
     return this.#db.prepare(`SELECT t, node, model, count, promptTokens, outputTokens, tps, ttft FROM request WHERE node = ? ORDER BY t DESC, id DESC LIMIT ?`).all(node, limit) as unknown as RequestRecord[];
   }
 
+  setting<T>(key: string): T | null {
+    const row = this.#db.prepare('SELECT value FROM setting WHERE key = ?').get(key) as { value: string } | undefined;
+    return row ? JSON.parse(row.value) as T : null;
+  }
+
+  saveSettings(values: Record<string, unknown>, t: number, what: string[]): void {
+    this.#together(() => {
+      for (const [k, v] of Object.entries(values)) this.#db.prepare('INSERT OR REPLACE INTO setting VALUES (?,?)').run(k, JSON.stringify(v));
+      for (const w of what) this.#db.prepare('INSERT INTO change (t, what) VALUES (?,?)').run(t, w);
+    });
+  }
+
+  changes(limit: number): { t: number; what: string }[] {
+    return this.#db.prepare('SELECT t, what FROM change ORDER BY id DESC LIMIT ?').all(limit) as never;
+  }
+
+  #together(work: () => void): void {
+    this.#db.exec('BEGIN');
+    try { work(); this.#db.exec('COMMIT'); } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
+  }
+
   speeds(): Speed[] {
     const rows = this.#db.prepare(`SELECT node, model, tps FROM request WHERE tps > 0 AND outputTokens >= ? ORDER BY node, model, tps`).all(MIN_TOKENS_FOR_SPEED) as unknown as { node: string; model: string; tps: number }[];
     const groups = Map.groupBy(rows, (r) => JSON.stringify([r.node, r.model]));
@@ -94,19 +120,15 @@ export class Store {
   /** Averages finished minutes, then drops what is past its keeping time. */
   compact(now: number): void {
     const minute = Math.floor(now / 60_000) * 60_000;
-    this.#db.exec('BEGIN');
-    try {
+    const end = now - this.historyDays * DAY;
+    this.#together(() => {
       this.#db.prepare(`INSERT OR IGNORE INTO minute (node, t, ${COLS}) SELECT node, t / 60000 * 60000 AS m, ${METERS.map((k) => `avg(${k})`).join(', ')} FROM sample WHERE t < ? GROUP BY node, m`).run(minute);
       this.#db.prepare('DELETE FROM sample WHERE t < ?').run(now - 2 * HOUR);
-      this.#db.prepare('DELETE FROM minute WHERE t < ?').run(now - 30 * DAY);
-      this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(now - 30 * DAY);
-      this.#db.prepare('DELETE FROM event WHERE t < ?').run(now - 30 * DAY);
-      this.#db.prepare('DELETE FROM request WHERE t < ?').run(now - 30 * DAY);
-      this.#db.exec('COMMIT');
-    } catch (e) {
-      this.#db.exec('ROLLBACK');
-      throw e;
-    }
+      this.#db.prepare('DELETE FROM minute WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
+      this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM request WHERE t < ?').run(end);
+    });
   }
 
   close(): void { this.#db.close(); }

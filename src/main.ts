@@ -1,6 +1,7 @@
 import { Fleet } from './collector.ts';
 import { loadConfig } from './config.ts';
 import { createApp } from './http.ts';
+import { Settings } from './settings.ts';
 import { Store } from './store.ts';
 
 const path = process.argv[2] ?? process.env['FLEET_CONFIG'] ?? 'fleet.json';
@@ -13,9 +14,11 @@ try {
 }
 const store = new Store(config.database);
 const fleet = new Fleet(config, store);
-const app = createApp(fleet, config.allowedHosts);
+const settings = new Settings(store, fleet, config);
+const app = createApp(fleet, config.allowedHosts, settings);
 app.listen(config.port, config.host, () => {
-  console.log(`Lemonade Fleet reads ${config.servers.length} server(s): http://${config.host}:${config.port}`);
+  console.log(`Lemonade Fleet reads ${fleet.nodes.length} server(s): http://${config.host}:${config.port}`);
+  if (!settings.fromFile && config.servers.length) console.log(`The servers come from the settings in ${config.database}; the ones in ${path} are no longer read.`);
   fleet.start();
 });
 const stop = (): void => {

@@ -16,7 +16,7 @@ beforeEach(async () => {
   fake = new FakeLemonade();
   store = new Store(':memory:');
   url = await fake.start();
-  node = new NodeCollector({ id: 'n', name: 'N', url }, store, 2, () => now);
+  node = new NodeCollector({ id: 'n', name: 'N', url, alerts: [] }, store, 2, () => now);
 });
 afterEach(async () => { await fake.stop(); store.close(); });
 
@@ -145,7 +145,7 @@ test('sends the API key, says when it is refused, and keeps the server settings 
   fake.apiKey = 'k';
   await node.poll();
   assert.match(node.state.error!, /API key/);
-  const other = new NodeCollector({ id: 'm', name: 'M', url, apiKey: 'k' }, store, 2, () => now);
+  const other = new NodeCollector({ id: 'm', name: 'M', url, alerts: [], apiKey: 'k' }, store, 2, () => now);
   await other.poll();
   assert.equal(other.state.online, true);
   assert.ok(!JSON.stringify(other.state).includes('must-not-leak'));
@@ -167,7 +167,7 @@ test('tells an NPU that no backend can use from one that some backend can', asyn
   const read = async (npuBackends: Record<string, string>): Promise<boolean> => {
     fake.npu = true;
     fake.npuBackends = npuBackends;
-    const n = new NodeCollector({ id: 'x', name: 'X', url }, store, 2, () => now);
+    const n = new NodeCollector({ id: 'x', name: 'X', url, alerts: [] }, store, 2, () => now);
     await n.poll();
     assert.equal(n.state.hasNpu, true);
     return n.state.npuUsable;

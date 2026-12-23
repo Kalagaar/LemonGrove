@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { paintSettings, settingsView } from './settings.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -62,10 +63,14 @@ function status(n) {
   return n.models.some((m) => m.busy) ? ['ok', '● Working'] : ['ok', '○ Ready'];
 }
 function warnings(n) {
-  if (!n.production) return [];
-  if (!n.online) return [`This production server does not answer: ${n.error ?? 'no reason given'}.`];
-  const out = n.models.filter((m) => m.unloadsWhenIdle).map((m) => `${m.name} is not pinned and ${m.unloadsIn === null ? 'unloads after a pause' : `unloads in ${mmss(m.unloadsIn)}`}.`);
-  if (!n.models.length) out.push('No model is loaded. The next request will wait while one loads.');
+  const on = (alert) => n.alerts.includes(alert);
+  if (!n.online) return on('offline') ? [`This server does not answer: ${n.error ?? 'no reason given'}.`] : [];
+  const out = n.models.filter((m) => on('unpinned') && m.unloadsWhenIdle).map((m) => `${m.name} is not pinned and ${m.unloadsIn === null ? 'unloads after a pause' : `unloads in ${mmss(m.unloadsIn)}`}.`);
+  if (on('empty') && !n.models.length) out.push('No model is loaded. The next request will wait while one loads.');
+  const newest = newestVersion();
+  if (on('outdated') && n.version && byVersion(n.version, newest) < 0) out.push(`Lemonade ${n.version} is older than ${newest} on another server.`);
+  const { diskFree, diskTotal } = n.specs ?? {};
+  if (on('disk') && diskFree != null && diskTotal && diskFree / diskTotal < 0.1) out.push(`Only ${gb(diskFree)} of ${gb(diskTotal)} are free on the model disk.`);
   return out;
 }
 
@@ -87,6 +92,7 @@ const typeIcon = (m) => icon(m.type, esc(TYPE[m.type] ?? m.type));
 const gb = (bytes) => { const v = bytes / 1e9; return v < 1000 ? `${Math.round(v)} GB` : `${(v / 1000).toFixed(1)} TB`; };
 const join = (...parts) => parts.filter(Boolean).join(' · ');
 const byVersion = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+const newestVersion = () => fleet.nodes.map((x) => x.version).filter(Boolean).sort(byVersion).at(-1);
 /** The engines running now: one entry per program and version, with the hardware interfaces it runs on. */
 function running(n) {
   const all = new Map();
@@ -107,7 +113,7 @@ const bar = (share) => `<span class="gauge"><i style="width:${(Math.min(1, Math.
 /** What the server is, as icons: the same ones in the same places for every server. */
 function about(n, full) {
   const s = n.specs;
-  const newest = fleet.nodes.map((x) => x.version).filter(Boolean).sort(byVersion).at(-1);
+  const newest = newestVersion();
   const old = n.version && byVersion(n.version, newest) < 0;
   // In a card the software is on the left and the hardware on the right; the server's page has the hardware on its meters.
   const hardware = (key, label) => (full ? [] : [[key, label, part(n, key)]]);
@@ -136,6 +142,7 @@ function fleetView() {
     <div id="alerts"></div>
     <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div class="nm"><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
       <div class="about" data-about></div>${n.online ? `${kinds(n).map(([k, label, max, unit]) => `<div class="m" data-meter="${k}">${icon(k)}<span>${label}</span>${unit === 'GB' && max ? bar(0) : chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
+    ${fleet.nodes.length ? '' : '<p>Add your first Lemonade server in <a href="#settings">Settings</a>.</p>'}
     <section><div class="sh"><h2>Which model was where, last hour</h2><span class="sub key"><i style="background:var(--idle)"></i>loaded<i style="background:var(--series)"></i>answering</span></div><div class="card" id="timeline"></div></section>`;
 }
 function paintFleet() {
@@ -143,7 +150,7 @@ function paintFleet() {
   const models = online.flatMap((n) => n.models);
   const busy = models.filter((m) => m.busy).length;
   const on = online.filter((n) => n.models.some((m) => m.busy)).length;
-  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? 'All servers are waiting' : 'No server answers';
+  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? 'All servers are waiting' : fleet.nodes.length ? 'No server answers' : 'No server yet';
   const rates = online.map((n) => n.meters.tps).filter((v) => v != null);
   $('[data-k=tps]').textContent = rates.length ? int(rates.reduce((a, b) => a + b, 0)) : '–';
   $('[data-k=loaded]').textContent = models.length;
@@ -202,7 +209,7 @@ function nodeView(n) {
     ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
     <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's. Tokens read are averaged between two readings, and only llama.cpp reports them.</p>
     <section><div class="sh"><h2>Loaded models</h2></div><div class="card">${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
-    <section><div class="sh"><h2>Speed reached</h2><span class="sub">Tokens written per second, measured on real answers of the last 30 days</span></div><div class="card" id="speeds"></div></section>
+    <section><div class="sh"><h2>Speed reached</h2><span class="sub">Tokens written per second, measured on real answers of the last ${plural(fleet.historyDays, 'day')}</span></div><div class="card" id="speeds"></div></section>
     <section><div class="sh"><h2>Installed engines</h2></div><div class="card scroll"><table><thead><tr><th>Engine</th><th>Runs on</th><th>Version</th><th>State</th></tr></thead><tbody id="engines"></tbody></table></div></section>
     <section><div class="sh"><h2>Latest requests</h2><span class="sub">Chat and completions only: Lemonade does not count embeddings and reranking</span></div><div class="card scroll"><table><thead><tr><th>Model</th><th>Finished</th><th>Requests</th><th>Prompt tokens</th><th>Written</th><th>Speed</th><th>First token</th></tr></thead><tbody id="requests"></tbody></table></div></section>`;
   for (const plot of document.querySelectorAll('.plot')) {
@@ -255,25 +262,26 @@ function paintModels() {
   }).join('')}</tr>`).join('') || '<tr><td colspan="3" class="sub">No list read yet.</td></tr>';
 }
 
-const current = () => { const h = location.hash.slice(1); return { models: h === 'models', node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
+const current = () => { const h = location.hash.slice(1); return { models: h === 'models', settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined, node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
 /** Rebuilds the page only when its structure changes; the figures are then updated in place. */
 function render() {
   if (!fleet) return;
-  const { models, node } = current();
-  const shape = models ? `models ${fleet.nodes.map((n) => n.online)}` : node ? `node ${node.id} ${node.online} ${node.hasNpu && node.npuUsable} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const { models, node, settings } = current();
+  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
-    if (models) modelsView(); else if (node) nodeView(node); else fleetView();
-    for (const a of document.querySelectorAll('nav a')) { if (a.hash === (models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    if (settings) void settingsView($('#main'), settings, () => fleet); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
+    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     drawn = shape;
-    if (!models && !node) paintTimeline();
+    if (!settings && !models && !node) paintTimeline();
   }
-  if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
+  if (settings) paintSettings(fleet); else if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
 }
 
 const get = async (path) => { const r = await fetch(path); if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); };
 async function refresh() {
   if (!fleet || paused) return;
-  const { models, node } = current();
+  const { models, node, settings } = current();
+  if (settings) return;
   try {
     speeds = await get('api/speeds');
     if (models) catalog = await get('api/models');

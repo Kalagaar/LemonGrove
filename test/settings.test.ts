@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
+import { Fleet } from '../src/collector.ts';
+import { parseConfig } from '../src/config.ts';
+import { createApp } from '../src/http.ts';
+import { Settings } from '../src/settings.ts';
+import { Store } from '../src/store.ts';
+import { FakeLemonade, model } from './fake-lemonade.ts';
+
+const env = { ALFA_KEY: 'from-env' };
+let dir: string;
+let stop: (() => void)[];
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'fleet-')); stop = []; });
+afterEach(async () => { for (const f of stop.reverse()) await f(); rmSync(dir, { recursive: true }); });
+
+const file = { servers: [{ id: 'alfa', name: 'Alfa', url: 'http://192.0.2.1:13305', production: 'Search', apiKeyEnv: 'ALFA_KEY' }, { id: 'bravo', name: 'Bravo', url: 'http://192.0.2.2:13305' }] };
+function open(raw: object = file): { store: Store; fleet: Fleet; settings: Settings } {
+  const config = parseConfig(raw, env);
+  const store = new Store(join(dir, 'fleet.db'));
+  const fleet = new Fleet(config, store);
+  return { store, fleet, settings: new Settings(store, fleet, config, env) };
+}
+async function lemonade(): Promise<[FakeLemonade, string]> {
+  const f = new FakeLemonade();
+  const url = await f.start();
+  stop.push(() => f.stop());
+  return [f, url];
+}
+
+test('the file fills the settings once; after that they live in the database', () => {
+  const first = open();
+  assert.deepEqual(first.settings.view().servers.map((s) => [s.id, s.key, s.alerts]), [['alfa', 'environment', ['offline', 'unpinned', 'empty']], ['bravo', 'none', []]]);
+  first.settings.update('bravo', { name: 'Beta', url: '192.0.2.9', machine: 'vm' });
+  first.settings.console({ pollSeconds: 5, historyDays: 7 });
+  first.store.close();
+  assert.equal(statSync(join(dir, 'fleet.db')).mode & 0o777, 0o600, 'the database can hold keys');
+  const again = open();
+  const v = again.settings.view();
+  assert.deepEqual([v.servers[1]!.name, v.servers[1]!.url, v.servers[1]!.machine, v.pollSeconds, v.historyDays], ['Beta', 'http://192.0.2.9:13305', 'vm', 5, 7]);
+  assert.deepEqual(again.fleet.snapshot().nodes.map((n) => n.name), ['Alfa', 'Beta']);
+  assert.match(v.changes[1]!.what, /^Changed Bravo: name from Bravo to Beta; address from http:\/\/192\.0\.2\.2:13305 to http:\/\/192\.0\.2\.9:13305; machine from none to vm$/);
+  again.store.close();
+});
+
+test('a key is used but never shown, and never follows its server to another address', async () => {
+  const { store, settings, fleet } = open({});
+  stop.push(() => store.close());
+  const [one, url] = await lemonade();
+  const [other, otherUrl] = await lemonade();
+  one.apiKey = 'top-secret';
+  settings.add({ name: 'One', url, apiKey: 'top-secret' });
+  await fleet.nodes[0]!.poll();
+  assert.equal(fleet.nodes[0]!.state.online, true);
+  assert.equal((await settings.probe({ id: 'one', url })).version, '2026.47.1');
+  settings.update('one', { name: 'Uno', url });
+  assert.equal(settings.view().servers[0]!.key, 'saved', 'an empty field keeps it');
+  assert.ok(!JSON.stringify([settings.view(), fleet.snapshot()]).includes('top-secret'));
+
+  let sent: unknown = 'nothing';
+  const plain = globalThis.fetch;
+  globalThis.fetch = (u, o) => { sent = (o?.headers as Record<string, string>)['authorization']; return plain(u, o); };
+  try { await settings.probe({ id: 'one', url: otherUrl }); } finally { globalThis.fetch = plain; }
+  assert.equal(sent, undefined, 'a trial at another address does not carry it');
+  assert.ok(other.calls.length > 0);
+  settings.update('one', { name: 'Uno', url: otherUrl });
+  assert.equal(settings.view().servers[0]!.key, 'none');
+  assert.ok(!JSON.stringify(settings.view().changes).includes('top-secret'));
+});
+
+test('a change touches only its own server', async () => {
+  const { store, settings, fleet } = open({});
+  stop.push(() => store.close(), () => fleet.stop());
+  const [a, urlA] = await lemonade();
+  const [, urlB] = await lemonade();
+  a.models = [model('emb')];
+  settings.add({ name: 'A', url: urlA });
+  settings.add({ name: 'B', url: urlB });
+  settings.add({ name: 'b!', url: urlB });
+  assert.deepEqual(settings.view().servers.map((s) => s.id), ['a', 'b', 'b-2']);
+  const [first, second] = fleet.nodes;
+  await first!.poll();
+  settings.update('a', { name: 'Alfa', url: urlA, production: 'Search' });
+  assert.equal(fleet.nodes[0], first, 'a new name does not lose what was read');
+  assert.deepEqual([fleet.nodes[0]!.state.name, fleet.nodes[0]!.state.production, fleet.nodes[0]!.state.models.length], ['Alfa', 'Search', 1]);
+  settings.update('b', { name: 'B', url: urlA });
+  assert.notEqual(fleet.nodes[1], second, 'another address is another server');
+  settings.order(['b-2', 'a', 'b']);
+  assert.deepEqual(fleet.snapshot().nodes.map((n) => n.id), ['b-2', 'a', 'b']);
+  assert.throws(() => settings.order(['a', 'a', 'b']), /every server once/);
+
+  // Removed while a reading is under way: that reading writes nothing.
+  const before = store.meters('a', 0).length;
+  const reading = first!.poll();
+  settings.remove('a');
+  await reading;
+  assert.equal(store.meters('a', 0).length, before);
+  assert.deepEqual(fleet.snapshot().nodes.map((n) => n.id), ['b-2', 'b']);
+});
+
+test('a server added to a running console is read without a restart, and one removed is left alone', async () => {
+  const { store, settings, fleet } = open({});
+  stop.push(() => store.close(), () => fleet.stop());
+  const [fake, url] = await lemonade();
+  fleet.start();
+  const online = new Promise<void>((done) => fleet.onChange(() => { if (fleet.nodes[0]?.state.online) done(); }));
+  settings.console({ pollSeconds: 1 });
+  settings.add({ name: 'New', url });
+  await online;
+  settings.remove('new');
+  const calls = fake.calls.length;
+  await new Promise((done) => setTimeout(done, 1300));
+  assert.equal(fake.calls.length, calls);
+});
+
+test('refuses what cannot work, in words', async () => {
+  const { store, settings } = open();
+  stop.push(() => store.close());
+  const add = (over: object) => () => settings.add({ name: 'New', url: '192.0.2.3', ...over });
+  assert.throws(add({ name: ' ' }), /needs a name/);
+  assert.throws(add({ name: 'alfa' }), /already a server called alfa/);
+  assert.throws(add({ url: 'ftp://x' }), /http or https/);
+  assert.throws(add({ machine: 'cloud' }), /machine must be one of/);
+  assert.throws(add({ alerts: ['nope'] }), /Unknown alert/);
+  assert.throws(add({ apiKey: 'a b' }), /cannot be sent/);
+  assert.throws(() => settings.update('gone', { name: 'x', url: 'x' }), /no longer in the list/);
+  for (const v of [0, 1.5, 61, '2', null]) assert.throws(() => settings.console({ pollSeconds: v }), /whole number from 1 to 60/);
+  assert.equal(settings.view().servers.length, 2);
+  await assert.rejects(settings.probe({ url: 'http://127.0.0.1:9999' }), /Cannot reach it/);
+});
+
+test('history follows the days chosen', () => {
+  const { store, settings } = open();
+  stop.push(() => store.close());
+  const day = 86_400_000;
+  const now = 100 * day;
+  store.addEvent(now - 5 * day, 'alfa', 'online');
+  store.compact(now);
+  assert.equal(store.events(0).length, 1);
+  settings.console({ historyDays: 3 });
+  store.compact(now);
+  assert.equal(store.events(0).length, 0);
+});
+
+test('changes over HTTP: accepted from the page, refused from another site', async () => {
+  const { store, settings, fleet } = open();
+  const app = createApp(fleet, [], settings);
+  await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
+  stop.push(() => store.close(), () => { app.closeAllConnections(); app.close(); });
+  const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', origin: base, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const add = { name: 'Charlie', url: '192.0.2.3' };
+  for (const headers of [{ origin: 'http://evil.example' }, { origin: 'null' }]) assert.equal((await send('POST', '/api/settings/servers', add, headers)).status, 403);
+  assert.equal((await send('POST', '/api/settings/servers', add, { 'content-type': 'text/plain' })).status, 400);
+  assert.match(await (await send('POST', '/api/settings/servers', { ...add, production: 'x'.repeat(70_000) })).text(), /Too much data/);
+  assert.equal(settings.view().servers.length, 2);
+  const r = await send('POST', '/api/settings/servers', add);
+  assert.deepEqual([r.status, (await r.json() as { servers: unknown[] }).servers.length], [200, 3]);
+  assert.equal((await send('PUT', '/api/settings/servers/charlie', { ...add, name: 'C' })).status, 200);
+  assert.equal((await send('PUT', '/api/settings/order', { ids: ['charlie', 'alfa', 'bravo'] })).status, 200);
+  assert.equal((await send('DELETE', '/api/settings/servers/alfa', undefined)).status, 200);
+  assert.equal((await send('PUT', '/api/settings/console', { historyDays: 0 })).status, 400);
+  assert.equal((await send('POST', '/api/settings/unknown', {})).status, 405);
+  assert.deepEqual((await (await fetch(`${base}/api/settings`)).json() as { servers: { id: string; name: string }[] }).servers.map((s) => [s.id, s.name]), [['charlie', 'C'], ['bravo', 'Bravo']]);
+});

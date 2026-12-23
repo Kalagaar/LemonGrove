@@ -3,9 +3,10 @@ import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { Fleet } from '../src/collector.ts';
-import { parseConfig } from '../src/config.ts';
+import { parseConfig, serverUrl } from '../src/config.ts';
 import { createApp, hostAllowed } from '../src/http.ts';
 import { parsePrometheus } from '../src/prometheus.ts';
+import { Settings } from '../src/settings.ts';
 import { Store } from '../src/store.ts';
 import { FakeLemonade, model } from './fake-lemonade.ts';
 
@@ -14,12 +15,16 @@ const one = (over: object = {}): object => ({ servers: [{ id: 'a', url: 'http://
 test('configuration: defaults, and clear refusals', () => {
   const c = parseConfig(one());
   assert.deepEqual([c.host, c.port, c.servers[0]!.name, c.servers[0]!.url], ['127.0.0.1', 13400, 'a', 'http://192.0.2.1:13305']);
-  assert.equal(parseConfig(one({ apiKeyEnv: 'K' }), { K: 'v' }).servers[0]!.apiKey, 'v');
+  assert.equal(parseConfig(one({ apiKeyEnv: 'K' }), { K: 'v' }).servers[0]!.apiKeyEnv, 'K');
   assert.throws(() => parseConfig(one({ apiKeyEnv: 'K' }), {}), /K is not set/);
   assert.throws(() => parseConfig(one({ apikey: 'x' })), /unknown setting "apikey"/);
   assert.throws(() => parseConfig(one({ url: 'http://u:p@192.0.2.1' })), /credentials/);
   assert.throws(() => parseConfig(one({ id: 'A b' })), /only a-z/);
-  assert.throws(() => parseConfig({ servers: [] }), /at least one/);
+  assert.deepEqual(parseConfig({}).servers, [], 'they can be added from the page');
+  assert.equal(serverUrl('192.0.2.7'), 'http://192.0.2.7:13305');
+  assert.equal(serverUrl('192.0.2.7:9000'), 'http://192.0.2.7:9000');
+  assert.equal(serverUrl('https://lemonade.example/'), 'https://lemonade.example');
+  for (const bad of ['', 'ftp://192.0.2.7', 'http://u:p@192.0.2.7', 'a b']) assert.throws(() => serverUrl(bad), bad);
 });
 
 test('Prometheus text: labels, escapes, and unreadable lines', () => {
@@ -51,8 +56,9 @@ test('the service answers, streams, and refuses to write', async (t) => {
   const fake = new FakeLemonade();
   fake.models = [model('emb')];
   const store = new Store(':memory:');
-  const fleet = new Fleet(parseConfig({ servers: [{ id: 'a', url: await fake.start() }] }), store);
-  const app = createApp(fleet, []);
+  const config = parseConfig({ servers: [{ id: 'a', url: await fake.start() }] });
+  const fleet = new Fleet(config, store);
+  const app = createApp(fleet, [], new Settings(store, fleet, config));
   await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
   const port = (app.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
@@ -86,7 +92,10 @@ test('the machine type comes from the configuration, and a wrong one is refused'
 });
 
 test('every file the page asks for is served', async (t) => {
-  const app = createApp(new Fleet(parseConfig({ servers: [{ id: 'a', url: 'http://192.0.2.1:1' }] }), new Store(':memory:')), []);
+  const config = parseConfig({});
+  const store = new Store(':memory:');
+  const fleet = new Fleet(config, store);
+  const app = createApp(fleet, [], new Settings(store, fleet, config));
   await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
   t.after(() => { app.closeAllConnections(); app.close(); });
   const get = async (path: string): Promise<string> => {

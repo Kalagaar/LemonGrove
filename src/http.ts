@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
 import type { Fleet } from './collector.ts';
+import { Refused, type Settings } from './settings.ts';
 
 const web = new URL('../web/', import.meta.url);
 const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
+  '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -21,7 +23,28 @@ export function hostAllowed(header: string | undefined, allowed: string[]): bool
   return host === 'localhost' || isIP(host) !== 0 || allowed.includes(host);
 }
 
-export function createApp(fleet: Fleet, allowedHosts: string[]): Server {
+/** A page from elsewhere, open in the same browser, must not be able to change anything here. */
+function sameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return req.headers['sec-fetch-site'] === undefined || req.headers['sec-fetch-site'] === 'same-origin';
+  try { return new URL(origin).host === req.headers.host?.toLowerCase(); } catch { return false; }
+}
+
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('Send JSON');
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const part of req as AsyncIterable<Buffer>) {
+    if ((size += part.length) > 64_000) throw new Refused('Too much data');
+    parts.push(part);
+  }
+  let value: unknown;
+  try { value = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new Refused('This is not JSON'); }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Refused('Send a JSON object');
+  return value as Record<string, unknown>;
+}
+
+export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
   const streams = new Set<ServerResponse>();
   let queued = false;
@@ -40,12 +63,33 @@ export function createApp(fleet: Fleet, allowedHosts: string[]): Server {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(body));
   };
 
+  /** The only requests that change something, and only in the console's own settings. Never on a Lemonade server. */
+  const change = async (method: string, path: string, req: IncomingMessage): Promise<unknown> => {
+    const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
+    switch (id ? `${method} server` : `${method} ${path}`) {
+      case 'POST /api/settings/servers': settings.add(await body(req)); break;
+      case 'PUT server': settings.update(id!, await body(req)); break;
+      case 'DELETE server': settings.remove(id!); break;
+      case 'PUT /api/settings/order': settings.order((await body(req))['ids']); break;
+      case 'PUT /api/settings/console': settings.console(await body(req)); break;
+      case 'POST /api/settings/test': return settings.probe(await body(req));
+      default: return undefined;
+    }
+    return settings.view();
+  };
+
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     if (!hostAllowed(req.headers.host, allowedHosts)) return json(res, { error: 'Host not allowed: add it to allowedHosts' }, 403);
-    if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, { error: 'This version only reads' }, 405);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      if (!sameOrigin(req)) return json(res, { error: 'This request comes from another site' }, 403);
+      change(req.method ?? '', req.url ?? '', req).then(
+        (done) => (done === undefined ? json(res, { error: 'Nothing to change here' }, 405) : json(res, done)),
+        (e: unknown) => { if (e instanceof Refused) return json(res, { error: e.message }, 400); console.error('A change failed:', e); return json(res, { error: 'Internal error' }, 500); });
+      return;
+    }
     let url: URL;
     try { url = new URL(req.url ?? '/', 'http://localhost'); } catch { return json(res, { error: 'Bad address' }, 400); }
     const file = files.get(url.pathname);
@@ -62,6 +106,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[]): Server {
           return json(res, { since, now, spans: fleet.store.spans(since), events: fleet.store.events(now - DAY), idleUnloads: fleet.store.countEvents('unloaded-idle', now - DAY) });
         }
         case '/api/meters': return json(res, Object.fromEntries(fleet.nodes.map((n) => [n.state.id, fleet.store.meters(n.state.id, now - 120_000)])));
+        case '/api/settings': return json(res, settings.view());
         case '/api/speeds': return json(res, fleet.store.speeds());
         case '/api/requests': {
           const node = url.searchParams.get('node') ?? '';

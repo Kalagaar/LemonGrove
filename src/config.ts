@@ -3,14 +3,22 @@ import { readFileSync } from 'node:fs';
 /** What a Lemonade server runs in. Lemonade does not tell, so it is written in the configuration. */
 export const MACHINES = ['bare-metal', 'vm', 'lxc', 'container'] as const;
 export type Machine = (typeof MACHINES)[number];
+/** Conditions that can raise a warning on a server. */
+export const ALERTS = ['offline', 'unpinned', 'empty', 'outdated', 'disk'] as const;
+export type Alert = (typeof ALERTS)[number];
+export const defaultAlerts = (production: string | undefined): Alert[] => (production ? ['offline', 'unpinned', 'empty'] : []);
+export const limits = { pollSeconds: [1, 60], historyDays: [1, 365] } as const;
 export interface ServerConfig {
   id: string;
   name: string;
   url: string;
-  /** What depends on this server; shown as a warning. */
+  /** What depends on this server. */
   production?: string;
   machine?: Machine;
+  alerts: Alert[];
   apiKey?: string;
+  /** Name of the environment variable that holds the key instead. */
+  apiKeyEnv?: string;
 }
 export interface Config {
   host: string;
@@ -18,6 +26,7 @@ export interface Config {
   allowedHosts: string[];
   database: string;
   pollSeconds: number;
+  historyDays: number;
   servers: ServerConfig[];
 }
 
@@ -32,6 +41,24 @@ function text(where: string, v: unknown): string {
   return v;
 }
 
+export function parseMachine(v: unknown): Machine {
+  const machine = MACHINES.find((m) => m === v);
+  if (!machine) throw new Error(`machine must be one of: ${MACHINES.join(', ')}`);
+  return machine;
+}
+
+/** Accepts "192.0.2.10" as well as a full address: http and Lemonade's own port are understood. */
+export function serverUrl(raw: string): string {
+  const full = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  let url: URL;
+  try { url = new URL(full); } catch { throw new Error('The address is not valid. Example: 192.0.2.10 or http://192.0.2.10:13305'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('The address must be http or https');
+  if (url.username || url.password) throw new Error('The address must not hold credentials: use the API key');
+  if (url.search || url.hash) throw new Error('The address must not hold a query');
+  if (full !== raw && !url.port) url.port = '13305';
+  return url.href.replace(/\/+$/, '');
+}
+
 export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
   if (!isObj(raw)) throw new Error('The configuration must be a JSON object');
   known('configuration', raw, ['listen', 'allowedHosts', 'database', 'pollSeconds', 'servers']);
@@ -44,10 +71,11 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   if (typeof pollSeconds !== 'number' || !(pollSeconds >= 1 && pollSeconds <= 60)) throw new Error('pollSeconds must be between 1 and 60');
   const hosts = raw['allowedHosts'] ?? [];
   if (!Array.isArray(hosts)) throw new Error('allowedHosts must be a list');
-  if (!Array.isArray(raw['servers']) || raw['servers'].length === 0) throw new Error('servers must list at least one server');
+  const given = raw['servers'] ?? [];
+  if (!Array.isArray(given)) throw new Error('servers must be a list');
 
   const seen = new Set<string>();
-  const servers = raw['servers'].map((s: unknown, i): ServerConfig => {
+  const servers = given.map((s: unknown, i): ServerConfig => {
     const where = `servers[${i}]`;
     if (!isObj(s)) throw new Error(`${where} must be an object`);
     known(where, s, ['id', 'name', 'url', 'production', 'machine', 'apiKeyEnv']);
@@ -55,21 +83,17 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
     if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`${where}.id may hold only a-z, 0-9 and "-"`);
     if (seen.has(id)) throw new Error(`${where}.id "${id}" is used twice`);
     seen.add(id);
-    const url = new URL(text(`${where}.url`, s['url']));
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`${where}.url must be http or https`);
-    if (url.username || url.password) throw new Error(`${where}.url must not hold credentials: use apiKeyEnv`);
-    const out: ServerConfig = { id, name: s['name'] === undefined ? id : text(`${where}.name`, s['name']), url: url.href.replace(/\/+$/, '') };
+    const checked = <T>(read: () => T): T => { try { return read(); } catch (e) { throw new Error(`${where}: ${e instanceof Error ? e.message : e}`); } };
+    const url = checked(() => serverUrl(text('url', s['url'])));
+    const out: ServerConfig = { id, name: s['name'] === undefined ? id : text(`${where}.name`, s['name']), url, alerts: defaultAlerts(s['production'] as string | undefined) };
     if (s['production'] !== undefined) out.production = text(`${where}.production`, s['production']);
     if (s['machine'] !== undefined) {
-      const machine = MACHINES.find((m) => m === s['machine']);
-      if (!machine) throw new Error(`${where}.machine must be one of: ${MACHINES.join(', ')}`);
-      out.machine = machine;
+      out.machine = checked(() => parseMachine(s['machine']));
     }
     if (s['apiKeyEnv'] !== undefined) {
       const name = text(`${where}.apiKeyEnv`, s['apiKeyEnv']);
-      const key = env[name];
-      if (!key) throw new Error(`${where}: environment variable ${name} is not set`);
-      out.apiKey = key;
+      if (!env[name]) throw new Error(`${where}: environment variable ${name} is not set`);
+      out.apiKeyEnv = name;
     }
     return out;
   });
@@ -79,6 +103,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
     allowedHosts: hosts.map((h, i) => text(`allowedHosts[${i}]`, h).toLowerCase()),
     database: raw['database'] === undefined ? 'data/fleet.db' : text('database', raw['database']),
     pollSeconds,
+    historyDays: 30,
     servers,
   };
 }

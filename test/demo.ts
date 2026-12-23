@@ -2,6 +2,7 @@
 import { Fleet } from '../src/collector.ts';
 import { parseConfig } from '../src/config.ts';
 import { createApp } from '../src/http.ts';
+import { Settings } from '../src/settings.ts';
 import { Store } from '../src/store.ts';
 import { FakeLemonade, model, type FakeModel } from './fake-lemonade.ts';
 
@@ -51,5 +52,6 @@ const config = parseConfig({
   listen: { port: Number(process.env['PORT'] ?? 13400) }, database: ':memory:',
   servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), machine: ['lxc', 'container', 'vm', 'bare-metal'][i], ...(i === 1 ? { production: 'Search service' } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
 });
-const fleet = new Fleet(config, new Store(config.database));
-createApp(fleet, []).listen(config.port, config.host, () => { fleet.start(); console.log(`Demo with simulated servers: http://${config.host}:${config.port}`); });
+const store = new Store(config.database);
+const fleet = new Fleet(config, store);
+createApp(fleet, [], new Settings(store, fleet, config)).listen(config.port, config.host, () => { fleet.start(); console.log(`Demo with simulated servers: http://${config.host}:${config.port}`); });

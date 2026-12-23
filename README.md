@@ -3,15 +3,16 @@
 A web console that shows several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers in one place: what is
 running, where, and how. This is an independent project, not affiliated with Lemonade's authors.
 
-Early development: this version only reads. Loading, unloading and pinning models come next.
+Early development: this version only reads the servers. Loading, unloading and pinning models come next.
 
 ## What it shows
 
 - **A meter for each server:** CPU, GPU, NPU, GPU memory and RAM over the last two minutes.
 - **The loaded models:** device, context, pinned or not, how they were started, and the progress of the request being
   served.
-- **Warnings** for the servers you mark as production: a model that will unload after a pause, no model loaded, no answer.
-- **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days.
+- **Warnings** you choose for each server: no answer, a model that will unload after a pause, no model loaded, an older
+  Lemonade than elsewhere, a model disk filling up.
+- **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days, or as long as you set.
 - **Every model on every server:** on disk or loaded.
 
 A figure that a server does not report is shown as "not reported", never as zero.
@@ -26,8 +27,11 @@ Then open http://127.0.0.1:13400.
 
 ## Run it on your servers
 
-    cp fleet.example.json fleet.json    # then write your servers in it
+    cp fleet.example.json fleet.json    # then write your servers in it, or leave the list empty
     node src/main.ts
+
+Add, test, change and remove servers in the page, under **Settings**. The file fills the settings at the first start;
+after that they live in the database, and only `listen`, `allowedHosts` and `database` are still read from the file.
 
 With Docker, start from `compose.example.yaml`.
 
@@ -35,17 +39,18 @@ With Docker, start from `compose.example.yaml`.
 |---|---|---|
 | `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |
 | `allowedHosts` | Names, besides `localhost` and IP addresses, by which browsers may reach it | none |
-| `database` | The history file | `data/fleet.db` |
+| `database` | The file with the history and the settings, API keys included: only its owner can read it | `data/fleet.db` |
 | `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
-| `servers[].production` | What depends on this server; turns its warnings on | none |
+| `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
 
-**The console has no login yet.** Keep it on your own machine or on a network you trust.
+**The console has no login yet:** whoever can open the page can change its settings. Keep it on your own machine or on a
+network you trust.
 
 ## Good to know
 
-- It sends only `GET` requests, and it is not a proxy: if it stops, your models keep answering.
+- To the servers it sends only `GET` requests, and it is not a proxy: if it stops, your models keep answering.
 - Lemonade counts a read of `/v1/slots` as a use of the model, which would keep idle models loaded. The console asks for
   it only while that model is already answering.
 - `/v1/slots` describes only the model used last, so the progress of a request is shown for that one. The others show

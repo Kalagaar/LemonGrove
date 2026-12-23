@@ -1,0 +1,168 @@
+import type { Fleet } from './collector.ts';
+import { ALERTS, defaultAlerts, limits, parseMachine, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
+import type { Store } from './store.ts';
+
+/** A change the page asked for that cannot be made; its message is for the person who asked. */
+export class Refused extends Error {}
+type Obj = Record<string, unknown>;
+const MAX_SERVERS = 50;
+
+export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
+export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; changes: { t: number; what: string }[] }
+
+/** What can be changed from the page. It lives in the console's database: the file only fills it the first time. */
+export class Settings {
+  #store: Store;
+  #fleet: Fleet;
+  #env: NodeJS.ProcessEnv;
+  #servers: ServerConfig[];
+  #pollSeconds: number;
+  #historyDays: number;
+  readonly fromFile: boolean;
+
+  constructor(store: Store, fleet: Fleet, file: Config, env: NodeJS.ProcessEnv = process.env) {
+    this.#store = store;
+    this.#fleet = fleet;
+    this.#env = env;
+    const saved = store.setting<ServerConfig[]>('servers');
+    this.fromFile = saved === null;
+    this.#servers = saved ?? file.servers;
+    this.#pollSeconds = store.setting<number>('pollSeconds') ?? file.pollSeconds;
+    this.#historyDays = store.setting<number>('historyDays') ?? file.historyDays;
+    if (this.fromFile) this.#save(this.#servers.length ? [`Took ${this.#servers.length} server(s) from the configuration file`] : []);
+    else this.#apply();
+  }
+
+  view(): SettingsView {
+    return {
+      servers: this.#servers.map(({ apiKey, apiKeyEnv, ...s }) => ({ ...s, key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none' })),
+      pollSeconds: this.#pollSeconds, historyDays: this.#historyDays, changes: this.#store.changes(20),
+    };
+  }
+
+  add(input: Obj): void {
+    if (this.#servers.length >= MAX_SERVERS) throw new Refused(`No more than ${MAX_SERVERS} servers`);
+    const s = this.#read(input);
+    const stem = s.name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'server';
+    let id = stem;
+    for (let i = 2; this.#servers.some((x) => x.id === id); i++) id = `${stem}-${i}`;
+    this.#servers = [...this.#servers, { ...s, id }];
+    this.#save([`Added ${s.name} (${s.url})`]);
+  }
+
+  update(id: string, input: Obj): void {
+    const old = this.#find(id);
+    const now = { ...this.#read(input, old), id };
+    const show = (v: unknown): string => (Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
+    const what = (['name', 'url', 'machine', 'production', 'alerts'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
+    if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
+    if (!what.length) return;
+    this.#servers = this.#servers.map((s) => (s.id === id ? now : s));
+    this.#save([`Changed ${old.name}: ${what.join('; ')}`]);
+  }
+
+  remove(id: string): void {
+    const old = this.#find(id);
+    this.#servers = this.#servers.filter((s) => s.id !== id);
+    this.#save([`Removed ${old.name} (${old.url})`]);
+  }
+
+  order(ids: unknown): void {
+    if (!Array.isArray(ids) || ids.length !== this.#servers.length || new Set(ids).size !== ids.length) throw new Refused('The order must name every server once');
+    this.#servers = ids.map((id) => this.#find(String(id)));
+    this.#save(['Changed the order of the servers']);
+  }
+
+  console(input: Obj): void {
+    const what: string[] = [];
+    const read = (key: 'pollSeconds' | 'historyDays', old: number): number => {
+      const v = input[key];
+      if (v === undefined || v === old) return old;
+      const [min, max] = limits[key];
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new Refused(`${key === 'pollSeconds' ? 'Seconds between readings' : 'Days of history'} must be a whole number from ${min} to ${max}`);
+      what.push(`${key === 'pollSeconds' ? 'seconds between readings' : 'days of history'} from ${old} to ${v}`);
+      return v;
+    };
+    const poll = read('pollSeconds', this.#pollSeconds);
+    const days = read('historyDays', this.#historyDays);
+    if (!what.length) return;
+    this.#pollSeconds = poll;
+    this.#historyDays = days;
+    this.#save([`Changed ${what.join('; ')}`]);
+  }
+
+  /** Reads a server that may not be saved yet. A key kept here goes only to the address it was saved for. */
+  async probe(input: Obj): Promise<{ version: string | null; models: number }> {
+    const old = typeof input['id'] === 'string' ? this.#servers.find((s) => s.id === input['id']) : undefined;
+    const { url, apiKey, apiKeyEnv } = this.#read({ ...input, name: input['name'] || 'test' }, old);
+    const key = this.#key({ apiKey, apiKeyEnv });
+    try {
+      const res = await fetch(`${url}/v1/health`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(5_000), redirect: 'error' });
+      if (!res.ok) { await res.body?.cancel(); throw new Refused(res.status === 401 ? 'The server answers, but refuses the API key' : `The server answered ${res.status}: is it Lemonade?`); }
+      const health = await res.json().catch(() => null) as Obj | null;
+      if (typeof health?.['version'] !== 'string' || !Array.isArray(health['all_models_loaded'])) throw new Refused('Something answers at this address, but it is not Lemonade');
+      return { version: health['version'], models: health['all_models_loaded'].length };
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      const cause = e instanceof Error && e.cause instanceof Error ? e.cause.message : '';
+      throw new Refused(e instanceof Error && e.name === 'TimeoutError' ? 'No answer within 5 seconds' : `Cannot reach it${cause ? `: ${cause}` : ''}`);
+    }
+  }
+
+  #find(id: string): ServerConfig {
+    const s = this.#servers.find((x) => x.id === id);
+    if (!s) throw new Refused('This server is no longer in the list: reload the page');
+    return s;
+  }
+
+  #read(input: Obj, old?: ServerConfig): Omit<ServerConfig, 'id'> {
+    const text = (key: string, label: string, max: number): string => {
+      const v = input[key] ?? '';
+      if (typeof v !== 'string' || v.length > max) throw new Refused(`${label} must be a text of at most ${max} characters`);
+      return v.trim();
+    };
+    const name = text('name', 'Name', 60);
+    if (!name) throw new Refused('The server needs a name');
+    if (this.#servers.some((s) => s.name.toLowerCase() === name.toLowerCase() && s.id !== old?.id)) throw new Refused(`There is already a server called ${name}`);
+    let url: string;
+    let machine: ServerConfig['machine'];
+    try {
+      url = serverUrl(text('url', 'Address', 300));
+      machine = input['machine'] ? parseMachine(input['machine']) : undefined;
+    } catch (e) {
+      throw e instanceof Refused ? e : new Refused(e instanceof Error ? e.message : String(e));
+    }
+    const production = text('production', 'Production use', 80);
+    const given = input['alerts'] ?? old?.alerts ?? defaultAlerts(production);
+    if (!Array.isArray(given) || given.some((a) => !ALERTS.includes(a))) throw new Refused('Unknown alert');
+    const out: Omit<ServerConfig, 'id'> = { name, url, alerts: ALERTS.filter((a) => (given as Alert[]).includes(a)) };
+    if (machine) out.machine = machine;
+    if (production) out.production = production;
+    const key = text('apiKey', 'API key', 500);
+    if (key) {
+      if (!/^[\x21-\x7e]+$/.test(key)) throw new Refused('The API key holds characters that cannot be sent');
+      out.apiKey = key;
+    } else if (old && input['removeKey'] !== true && old.url === url) {
+      // Kept only for the same address: a new address must not be able to collect the key of the old one.
+      if (old.apiKey) out.apiKey = old.apiKey;
+      if (old.apiKeyEnv) out.apiKeyEnv = old.apiKeyEnv;
+    }
+    return out;
+  }
+
+  #key(s: Pick<ServerConfig, 'apiKey' | 'apiKeyEnv'>): string | undefined { return s.apiKeyEnv ? this.#env[s.apiKeyEnv] : s.apiKey; }
+
+  #save(what: string[]): void {
+    this.#store.saveSettings({ servers: this.#servers, pollSeconds: this.#pollSeconds, historyDays: this.#historyDays }, Date.now(), what);
+    this.#apply();
+  }
+
+  #apply(): void {
+    this.#store.historyDays = this.#historyDays;
+    this.#fleet.configure(this.#servers.map((s) => {
+      const apiKey = this.#key(s);
+      const { apiKey: _, ...rest } = s;
+      return apiKey ? { ...rest, apiKey } : rest;
+    }), this.#pollSeconds);
+  }
+}
