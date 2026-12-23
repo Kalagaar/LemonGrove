@@ -15,11 +15,38 @@ export interface Progress {
   promptDone: number;
   written: number;
 }
+/** An engine installed on a server: the program that runs the models, for one kind of hardware. */
+export interface Engine {
+  recipe: string;
+  backend: string;
+  /** Names to show: "llama.cpp" on "Vulkan". */
+  name: string;
+  on: string;
+  version: string | null;
+  updateNeeded: boolean;
+}
+/** What a server is made of, in the same words for every server. */
+export interface Specs {
+  cpu: string | null;
+  cores: number | null;
+  threads: number | null;
+  gpus: { name: string; family: string | null }[];
+  npuFamily: string | null;
+  npuTops: number | null;
+  os: string | null;
+  osDetail: string | null;
+  /** Bytes on the disk that holds the models. */
+  diskFree: number | null;
+  diskTotal: number | null;
+  engines: Engine[];
+}
 export interface LoadedModel {
   name: string;
   type: string;
   device: string;
   recipe: string;
+  /** Null when the server does not say which of its engines runs the model. */
+  engine: Engine | null;
   status: string;
   pinned: boolean;
   busy: boolean;
@@ -46,9 +73,7 @@ export interface NodeState {
   lastSeen: number | null;
   error: string | null;
   version: string | null;
-  os: string | null;
-  processor: string | null;
-  gpuName: string | null;
+  specs: Specs | null;
   gpuMemTotal: number | null;
   ramTotal: number | null;
   hasNpu: boolean;

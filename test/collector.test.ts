@@ -177,6 +177,30 @@ test('tells an NPU that no backend can use from one that some backend can', asyn
   assert.equal(await read({}), true, 'nothing said is not a no');
 });
 
+test('describes the server and the engine of each model, and keeps the description when one reading fails', async () => {
+  const info = (version: string): Record<string, unknown> => ({
+    Processor: 'AMD Ryzen AI 9 HX 470 w/ Radeon 890M', model_storage: { free_bytes: 40, total_bytes: 100, path: '/private' },
+    devices: { cpu: { cores: 12, threads: 24 }, amd_gpu: [{ available: true, integrated: true, name: 'AMD Radeon Graphics (gfx1150)', family: 'gfx1150' }], amd_npu: { available: true, family: 'XDNA2', tops_max_int: 58 } },
+    recipes: { llamacpp: { backends: { vulkan: { state: 'installed', version } } } },
+  });
+  fake.info = info('b1');
+  await node.poll();
+  const s = node.state.specs!;
+  assert.deepEqual([s.cpu, s.cores, s.gpus, s.npuFamily, s.npuTops, s.diskFree], ['AMD Ryzen AI 9 HX 470', 12, [{ name: 'AMD Radeon 890M', family: 'gfx1150' }], 'XDNA 2', 58, 40]);
+  assert.ok(!JSON.stringify(node.state).includes('/private'));
+  // The engine was updated, then a model was loaded on it: its version is the new one at once.
+  fake.info = info('b2');
+  fake.models = [model('emb')];
+  wait(2);
+  await node.poll();
+  assert.equal(node.state.models[0]!.engine?.version, 'b2');
+  fake.broken.add('/v1/system-info');
+  wait(600);
+  await node.poll();
+  assert.equal(node.state.specs?.cpu, 'AMD Ryzen AI 9 HX 470');
+  assert.equal(node.state.hasNpu, true);
+});
+
 test('helpers', () => {
   assert.equal(growth(10, 15), 5);
   assert.equal(growth(10, 3), 3);

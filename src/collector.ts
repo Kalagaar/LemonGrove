@@ -1,5 +1,6 @@
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
+import { engineOf, readSpecs } from './specs.ts';
 import type { Store } from './store.ts';
 import type { CatalogModel, LoadedModel, Meters, NodeState, Progress } from './types.ts';
 
@@ -65,7 +66,7 @@ export class NodeCollector {
     this.#now = now;
     this.state = {
       id: server.id, name: server.name, production: server.production ?? null, online: false, lastSeen: null, error: 'Not read yet',
-      version: null, os: null, processor: null, gpuName: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
+      version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
     };
   }
 
@@ -94,7 +95,10 @@ export class NodeCollector {
     if (!this.state.online && this.#everPolled) this.#store.addEvent(t, this.state.id, 'online');
     this.#failures = 0;
 
-    const slow = t - this.#slowAt >= SLOW_MS || !this.state.online || health['version'] !== this.state.version;
+    const loaded = list(health['all_models_loaded']).map(obj);
+    // A model that was not there may run on an engine installed or updated since the last slow reading.
+    const arrived = loaded.some((m) => !this.state.models.some((x) => x.name === m['model_name']));
+    const slow = arrived || t - this.#slowAt >= SLOW_MS || !this.state.online || health['version'] !== this.state.version;
     if (slow) await this.#readSlow(t);
     if (slow || num(health['models_generation']) !== this.#generation) await this.#readCatalog(num(health['models_generation']));
 
@@ -106,7 +110,6 @@ export class NodeCollector {
 
     // Lemonade counts a call to /v1/slots as a use of the model, which restarts its idle timer: polling it would keep
     // models in memory. So ask only while the model it answers for is already working, on a backend that has slots.
-    const loaded = list(health['all_models_loaded']).map(obj);
     const recent = loaded.find((m) => m['model_name'] === health['model_loaded']);
     const progress = recent?.['is_busy'] === true && HAS_SLOTS.has(recent['recipe']) ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
 
@@ -115,7 +118,6 @@ export class NodeCollector {
     s.version = str(health['version']);
     s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']) };
     s.gpuMemTotal = num(gpu['memory_total_gb']);
-    if (str(gpu['name'])) s.gpuName = str(gpu['name']);
     this.#readModels(t, loaded, samples, recent, progress);
     s.online = true;
     s.error = null;
@@ -144,17 +146,18 @@ export class NodeCollector {
 
   async #readSlow(t: number): Promise<void> {
     this.#slowAt = t;
-    const info = obj(await this.#optional(this.#json('/v1/system-info')));
+    // Only this setting is kept; the rest of the configuration is not our business and is not stored.
+    this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
+    const answer = await this.#optional(this.#json('/v1/system-info'));
+    if (answer === null) return;
+    const info = obj(answer);
     const s = this.state;
-    s.os = str(info['OS Version']) ?? s.os;
-    s.processor = str(info['Processor']) ?? s.processor;
+    s.specs = readSpecs(info);
     const ram = parseFloat(String(info['Physical Memory'] ?? ''));
     if (Number.isFinite(ram)) s.ramTotal = ram;
     s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;
     const npuBackends = Object.values(obj(info['recipes'])).map((r) => obj(obj(obj(r)['backends'])['npu'])['state']).filter((x) => x !== undefined);
     s.npuUsable = npuBackends.length === 0 || npuBackends.some((x) => x !== 'unsupported');
-    // Only this setting is kept; the rest of the configuration is not our business and is not stored.
-    this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
   }
 
   async #readCatalog(generation: number | null): Promise<void> {
@@ -191,6 +194,8 @@ export class NodeCollector {
       const unloadsWhenIdle = !pinned && (typeof opts['auto_evict'] === 'boolean' ? opts['auto_evict'] : this.#autoUnload);
       const idleSeconds = usedAt === null ? null : Math.round((t - usedAt) / 1000);
       const bytes = num(m['memory_used_bytes']);
+      const recipe = str(m['recipe']) ?? 'unknown';
+      const launch = list(m['launch_command']).map(String);
 
       this.#store.touchSpan(s.id, name, 'loaded', old ? from : t, t, gap);
       // Embedding requests are often shorter than one poll: the counters show the ones that health missed.
@@ -199,9 +204,9 @@ export class NodeCollector {
         this.#store.addRequest({ t, node: s.id, model: name, count: finished, promptTokens: metric(name, 'lemonade_model_prompt_tokens'), outputTokens: metric(name, 'lemonade_model_output_tokens'), tps: metric(name, 'lemonade_model_tokens_per_second'), ttft: metric(name, 'lemonade_model_time_to_first_token_seconds') });
       }
       return {
-        name, type: str(m['type']) ?? 'unknown', device: str(m['device']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', status: str(m['status']) ?? 'unknown',
+        name, type: str(m['type']) ?? 'unknown', device: str(m['device']) ?? 'unknown', recipe, engine: engineOf(s.specs?.engines ?? [], recipe, launch, opts[`${recipe}_backend`]), status: str(m['status']) ?? 'unknown',
         pinned, busy, contextTokens: num(opts['ctx_size']) ?? num(m['max_context_window']), memoryGb: bytes === null ? null : bytes / 2 ** 30,
-        launch: maskCommand(list(m['launch_command']).map(String)), idleSeconds, unloadsWhenIdle,
+        launch: maskCommand(launch), idleSeconds, unloadsWhenIdle,
         unloadsIn: unloadsWhenIdle && idleSeconds !== null && !busy ? Math.max(0, (num(opts['evict_idle_timeout']) ?? DEFAULT_IDLE_UNLOAD_S) - idleSeconds) : null,
         readRate: old?.promptTokens != null && promptTokens != null && t > from ? (read * 1000) / (t - from) : null,
         waiting: metric(name, 'lemonade_llamacpp_requests_deferred'),
