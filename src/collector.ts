@@ -15,6 +15,8 @@ const OFFLINE_RETRY_MS = 10_000;
 const TIMEOUT_MS = 5_000;
 /** Lemonade's own default for `evict_idle_timeout`. */
 const DEFAULT_IDLE_UNLOAD_S = 300;
+/** Lemonade answers /v1/slots for these backends only; for the others it logs an error. */
+const HAS_SLOTS = new Set(['llamacpp', 'strata']);
 const SECRET = /key|token|secret|password/i;
 
 /** Hides the value of command-line options whose name suggests a secret. */
@@ -103,10 +105,10 @@ export class NodeCollector {
     const samples = (await this.#optional(this.#get('/metrics').then((r) => r.text()).then(parsePrometheus))) ?? [];
 
     // Lemonade counts a call to /v1/slots as a use of the model, which restarts its idle timer: polling it would keep
-    // models in memory. So ask only while the model it answers for is already working.
+    // models in memory. So ask only while the model it answers for is already working, on a backend that has slots.
     const loaded = list(health['all_models_loaded']).map(obj);
     const recent = loaded.find((m) => m['model_name'] === health['model_loaded']);
-    const progress = recent?.['is_busy'] === true ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
+    const progress = recent?.['is_busy'] === true && HAS_SLOTS.has(recent['recipe']) ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
 
     const gpu = obj(list(stats['gpus'])[0]);
     const s = this.state;

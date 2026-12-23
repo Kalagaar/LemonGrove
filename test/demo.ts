@@ -13,7 +13,7 @@ function make(names: number[], models: FakeModel[], over: Partial<FakeLemonade> 
 const servers = [
   make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', pinned: true, ctx: 32768 }), model('bge-reranker-v2-m3', { type: 'reranking', pinned: true })], { gpuName: 'Radeon 780M', gpuTotal: 47, npu: true }),
   make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', ctx: 32768 })], { gpuName: 'Radeon 780M', gpuTotal: 70 }),
-  make([0, 2], [model('LFM2.5-1.2B-FLM', { device: 'npu', pinned: true })], { gpuName: 'Radeon 890M', gpuTotal: 70, npu: true, ramTotal: 32 }),
+  make([0, 2], [model('LFM2.5-1.2B-FLM', { device: 'npu', recipe: 'flm', pinned: true })], { gpuName: 'Radeon 890M', gpuTotal: 70, npu: true, ramTotal: 32 }),
   make([0, 1, 2, 3], [model('Gemma-4-26B-A4B', { pinned: true, ctx: 131072 })], { gpuName: 'Radeon 8060S', gpuTotal: 111, npu: true, ramTotal: 128, version: '2026.50.2' }),
 ];
 const jobs = new Map<FakeModel, { prompt: number; read: number; written: number; goal: number }>();

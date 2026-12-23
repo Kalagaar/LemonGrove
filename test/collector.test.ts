@@ -45,6 +45,13 @@ test('does not ask for slots when the busy model is not the one they describe', 
   assert.equal(fake.calls.filter((c) => c.path === '/v1/slots').length, 0);
 });
 
+test('does not ask for slots of a backend that has none', async () => {
+  fake.models = [model('npu-chat', { busy: true, recipe: 'flm', device: 'npu' })];
+  await node.poll();
+  assert.equal(node.state.models[0]!.busy, true);
+  assert.equal(fake.calls.filter((c) => c.path === '/v1/slots').length, 0);
+});
+
 test('shows the progress of a request being served', async () => {
   fake.models = [model('chat', { busy: true })];
   fake.slots = [{ is_processing: true, n_prompt_tokens: 100, n_prompt_tokens_processed: 30, n_prompt_tokens_cache: 20, next_token: [{ n_decoded: 0 }] }];

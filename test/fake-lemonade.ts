@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 
 export interface FakeModel {
   name: string; type: string; pinned: boolean; busy: boolean; lastUse: number;
-  promptTokens: number; requests: number; outputTokens: number; device?: string; ctx?: number; options?: Record<string, unknown>; launch?: string[];
+  promptTokens: number; requests: number; outputTokens: number; device?: string; recipe?: string; ctx?: number; options?: Record<string, unknown>; launch?: string[];
 }
 export const model = (name: string, over: Partial<FakeModel> = {}): FakeModel => ({ name, type: 'llm', pinned: false, busy: false, lastUse: 1000, promptTokens: 0, requests: 0, outputTokens: 0, ...over });
 
@@ -33,7 +33,7 @@ export class FakeLemonade {
     if (path === '/metrics') { res.writeHead(200, { 'content-type': 'text/plain' }).end(this.#metrics()); return; }
     const recent = this.models.toSorted((a, b) => b.lastUse - a.lastUse)[0];
     const routes: Record<string, () => unknown> = {
-      '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
+      '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
       '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
       '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } } }),
