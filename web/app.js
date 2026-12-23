@@ -96,7 +96,7 @@ function part(n, key, full) {
   const s = n.specs;
   if (key === 'cpu') return s && join(s.cpu, s.cores && `${s.cores} cores${full && s.threads ? `, ${s.threads} threads` : ''}`);
   if (key === 'gpu') return s && s.gpus.map((g) => join(g.name, full && g.family)).join(', ');
-  if (key === 'npu') return n.hasNpu && s ? join(s.npuFamily && `AMD ${s.npuFamily}`, s.npuTops && `${s.npuTops} TOPS`) : '';
+  if (key === 'npu') return s && (!n.hasNpu ? 'no NPU' : !n.npuUsable ? 'NPU not usable by Lemonade' : s.npuFamily ? `AMD ${s.npuFamily}` : 'NPU present');
   return '';
 }
 const MACHINE = { 'bare-metal': 'Bare metal', vm: 'VM', lxc: 'LXC', container: 'Container' };
@@ -106,10 +106,15 @@ function about(n, full) {
   const s = n.specs;
   const newest = fleet.nodes.map((x) => x.version).filter(Boolean).sort(byVersion).at(-1);
   const old = n.version && byVersion(n.version, newest) < 0;
+  // In a card the software is on the left and the hardware on the right; the server's page has the hardware on its meters.
+  const hardware = (key, label) => (full ? [] : [[key, label, part(n, key)]]);
   const facts = [
     [n.machine ?? 'unknown', 'Machine', MACHINE[n.machine] ?? 'not configured'],
+    ...hardware('cpu', 'CPU'),
     ['system', 'System', s && join(s.os, full && s.osDetail)],
+    ...hardware('gpu', 'GPU'),
     ['lemonade', 'Lemonade', n.version, old && `Older than ${newest} on another server`],
+    ...hardware('npu', 'NPU'),
     ['engine', 'Engine running', running(n)],
     ...(full ? [['disk', 'Model disk', s && s.diskFree != null && s.diskTotal && `${gb(s.diskFree)} free of ${gb(s.diskTotal)}`, null, s?.diskTotal && 1 - s.diskFree / s.diskTotal]] : []),
   ];
@@ -127,7 +132,7 @@ function fleetView() {
     <div class="kpi num"><b data-k="tps"></b><span class="sub">tokens/s written</span></div><div class="kpi num"><b data-k="loaded"></b><span class="sub">models loaded</span></div><div class="kpi num"><b data-k="online"></b><span class="sub">servers online</span></div></div>
     <div id="alerts"></div>
     <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div class="nm"><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
-      <div class="about" data-about></div>${n.online ? `${kinds(n).map(([k, label, max, unit]) => `<div class="m" data-meter="${k}">${icon(k)}<span class="what"><b>${label}</b><span class="sub" data-part></span></span>${unit === 'GB' && max ? bar(0) : chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
+      <div class="about" data-about></div>${n.online ? `${kinds(n).map(([k, label, max, unit]) => `<div class="m" data-meter="${k}">${icon(k)}<span>${label}</span>${unit === 'GB' && max ? bar(0) : chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
     <section><div class="sh"><h2>Which model was where, last hour</h2><span class="sub key"><i style="background:var(--idle)"></i>loaded<i style="background:var(--series)"></i>answering</span></div><div class="card" id="timeline"></div></section>`;
 }
 function paintFleet() {
@@ -147,7 +152,7 @@ function paintFleet() {
   for (const n of fleet.nodes) {
     const card = $(`[data-node="${n.id}"]`);
     setPill($('.pill', card), n);
-    $('[data-about]', card).innerHTML = about(n);
+    $('[data-about]', card).innerHTML = n.specs || n.version ? about(n) : '';
     if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
     paintMeters(card, n, (el) => el.lastElementChild);
     $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
@@ -158,9 +163,9 @@ function paintMeters(root, n, target, full) {
     const el = $(`[data-meter=${k}]`, root);
     if ($('.ln', el)) drawChart(el, n.id, k, max);
     else $('.gauge i', el).style.width = `${Math.min(100, ((n.meters[k] ?? 0) / max) * 100).toFixed(1)}%`;
-    $('[data-part]', el).textContent = part(n, k, full) ?? '';
+    if (full) $('[data-part]', el).textContent = part(n, k, full) || '';
     // Many Lemonade versions find the NPU but cannot measure it: "not reported" alone would read as a missing NPU.
-    const note = k !== 'npu' ? null : !n.hasNpu ? 'none' : !n.npuUsable ? 'not usable by Lemonade' : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'present, use not measured') : null;
+    const note = k !== 'npu' ? null : !n.hasNpu || !n.npuUsable ? '–' : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'use not measured') : null;
     el.classList.toggle('none', note !== null);
     const waiting = k === 'requests' ? n.models.reduce((a, m) => a + (m.waiting ?? 0), 0) : 0;
     target(el).textContent = note ?? value(n.meters[k], max, unit) + (waiting ? ` · ${int(waiting)} waiting` : '');

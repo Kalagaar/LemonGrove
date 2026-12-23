@@ -67,7 +67,7 @@ export function readSpecs(info: unknown): Specs {
   const system = str(i['OS Version']);
   return {
     cpu: processor === null ? null : cpuName(processor), cores: num(cpu['cores']), threads: num(cpu['threads']), gpus,
-    npuFamily: str(npu['family'])?.replace(/^XDNA(\d)/, 'XDNA $1') ?? null, npuTops: num(npu['tops_max_int']),
+    npuFamily: str(npu['family'])?.replace(/^XDNA(\d)/, 'XDNA $1') ?? null,
     ...(system === null ? { os: null, osDetail: null } : systemName(system)),
     diskFree: num(disk['free_bytes']), diskTotal: num(disk['total_bytes']), engines: readEngines(i['recipes']),
   };

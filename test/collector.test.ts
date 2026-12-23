@@ -205,8 +205,9 @@ test('describes the server and the engine of each model, and keeps the descripti
   fake.info = info('b1');
   await node.poll();
   const s = node.state.specs!;
-  assert.deepEqual([s.cpu, s.cores, s.gpus, s.npuFamily, s.npuTops, s.diskFree], ['AMD Ryzen AI 9 HX 470', 12, [{ name: 'AMD Radeon 890M', family: 'gfx1150' }], 'XDNA 2', 58, 40]);
+  assert.deepEqual([s.cpu, s.cores, s.gpus, s.npuFamily, s.diskFree], ['AMD Ryzen AI 9 HX 470', 12, [{ name: 'AMD Radeon 890M', family: 'gfx1150' }], 'XDNA 2', 40]);
   assert.ok(!JSON.stringify(node.state).includes('/private'));
+  assert.ok(!JSON.stringify(node.state).includes('58'), 'the TOPS are a theoretical figure of the driver, not a measure: not shown')
   // The engine was updated, then a model was loaded on it: its version is the new one at once.
   fake.info = info('b2');
   fake.models = [model('emb')];

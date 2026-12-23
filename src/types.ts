@@ -38,7 +38,6 @@ export interface Specs {
   threads: number | null;
   gpus: { name: string; family: string | null }[];
   npuFamily: string | null;
-  npuTops: number | null;
   os: string | null;
   osDetail: string | null;
   /** Bytes on the disk that holds the models. */
