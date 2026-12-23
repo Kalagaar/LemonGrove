@@ -15,15 +15,16 @@ let paused = false;
 let drawn = '';
 const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
 
-/** The meters of a node: key, label, scale and unit. The scale is null when the server does not tell the total. */
-const kinds = (n) => [
+/** The meters of a node: key, label, scale and unit. The scale is null when there is no total; `full` adds those of the server's page. */
+const kinds = (n, full) => [
   ['cpu', 'CPU', 100, '%'],
   ['gpu', 'GPU', 100, '%'],
-  ...(n.hasNpu ? [['npu', 'NPU', 100, '%']] : []),
+  ...(n.hasNpu || full ? [['npu', 'NPU', 100, '%']] : []),
   ['gpuMem', 'GPU memory', n.gpuMemTotal, 'GB'],
   ['ram', 'Server RAM', n.ramTotal, 'GB'],
+  ...(full ? [['read', 'Tokens read', null, 'tokens/s'], ['tps', 'Tokens written', null, 'tokens/s'], ['requests', 'Requests now', null, '']] : []),
 ];
-const value = (v, max, unit) => (v == null ? NONE : unit === '%' ? `${Math.round(v)}%` : max ? `${v.toFixed(1)} of ${Math.round(max)} GB` : `${v.toFixed(1)} GB`);
+const value = (v, max, unit) => (v == null ? NONE : unit !== 'GB' && unit !== '%' ? `${int(v)} ${unit}`.trim() : unit === '%' ? `${Math.round(v)}%` : max ? `${v.toFixed(1)} of ${Math.round(max)} GB` : `${v.toFixed(1)} GB`);
 
 const chart = '<svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" x2="100" y1="29.5" y2="29.5"/><path class="area"/><path class="ln"/></svg>';
 function drawChart(root, node, key, max) {
@@ -140,14 +141,17 @@ function paintFleet() {
     $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${esc(m.name)}</span><span class="sub">${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
   }
 }
-function paintMeters(root, n, target) {
-  for (const [k, , max, unit] of kinds(n)) {
+function paintMeters(root, n, target, full) {
+  for (const [k, , max, unit] of kinds(n, full)) {
     const el = $(`[data-meter=${k}]`, root);
     drawChart(el, n.id, k, max);
     // Many Lemonade versions find the NPU but cannot measure it: "not reported" alone would read as a missing NPU.
-    const note = k !== 'npu' ? null : !n.npuUsable ? 'not usable by Lemonade' : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'present, use not measured') : null;
+    const note = k !== 'npu' ? null : !n.hasNpu ? 'none' : !n.npuUsable ? 'not usable by Lemonade' : n.meters.npu == null ? (n.models.some((m) => m.busy && m.device === 'npu') ? 'in use, amount not measured' : 'present, use not measured') : null;
     el.classList.toggle('none', note !== null);
-    target(el).textContent = note ?? value(n.meters[k], max, unit);
+    const waiting = k === 'requests' ? n.models.reduce((a, m) => a + (m.waiting ?? 0), 0) : 0;
+    target(el).textContent = note ?? value(n.meters[k], max, unit) + (waiting ? ` · ${int(waiting)} waiting` : '');
+    const peak = $('[data-peak]', el);
+    if (peak) peak.textContent = `peak ${int(Math.max(0, ...(meters.get(n.id) ?? []).map((r) => r[k] ?? 0)))}`;
   }
 }
 
@@ -173,8 +177,8 @@ function nodeView(n) {
   $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1></div><span class="pill"></span></div>
     <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
     <div class="card about" data-specs></div>
-    ${n.online ? `<div class="big">${kinds(n).map(([k, label]) => `<div class="card" data-meter="${k}"><span class="sub">${label}</span><div class="v num"></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span><span>now</span></div></div>`).join('')}</div>
-    <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's.</p>
+    ${n.online ? `<div class="big">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><span class="sub">${label}</span><div class="v num"></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
+    <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's. Tokens read are averaged between two readings, and only llama.cpp reports them.</p>
     <section><div class="sh"><h2>Loaded models</h2></div><div class="card">${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
     <section><div class="sh"><h2>Installed engines</h2></div><div class="card scroll"><table><thead><tr><th>Engine</th><th>Runs on</th><th>Version</th><th>State</th></tr></thead><tbody id="engines"></tbody></table></div></section>
     <section><div class="sh"><h2>Latest requests</h2><span class="sub">Chat and completions only: Lemonade does not count embeddings and reranking</span></div><div class="card scroll"><table><thead><tr><th>Model</th><th>Finished</th><th>Requests</th><th>Prompt tokens</th><th>Written</th><th>Speed</th><th>First token</th></tr></thead><tbody id="requests"></tbody></table></div></section>`;
@@ -189,7 +193,7 @@ function nodeView(n) {
       if (!rows.length) return;
       const r = rows.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
       const x = 100 - ((fleet.t - r.t) / WINDOW) * 100;
-      const [, , max, unit] = kinds(n).find(([k]) => k === key);
+      const [, , max, unit] = kinds(n, true).find(([k]) => k === key);
       cur.style.cssText = `display:block;left:${x}%`;
       tip.style.cssText = `display:block;${x > 55 ? `right:${101 - x}%` : `left:${x + 1}%`}`;
       tip.textContent = `${value(r[key], max, unit)}, ${Math.round((fleet.t - r.t) / 1000)} s ago`;
@@ -202,7 +206,7 @@ function paintNode(n) {
   $('[data-specs]').innerHTML = specs(n, true);
   $('#engines').innerHTML = engineTable(n);
   if (n.online) {
-    paintMeters($('#main'), n, (el) => $('.v', el));
+    paintMeters($('#main'), n, (el) => $('.v', el), true);
     const rows = [...document.querySelectorAll('[data-model]')];
     n.models.forEach((m, i) => {
       $('[data-facts]', rows[i]).innerHTML = facts(m, true) + (m.contextTokens ? ` · context ${int(m.contextTokens)}` : '');

@@ -10,7 +10,8 @@ export type MeterRow = Meters & { t: number };
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const COLS = 'cpu, gpu, npu, gpuMem, ram, tps';
+const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
+const COLS = METERS.join(', ');
 
 /** History on disk: raw meters for two hours, one-minute averages and everything else for 30 days. */
 export class Store {
@@ -29,10 +30,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS event_t ON event (t);
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
       CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
+    // A meter added after this database was made gets its column now; its past stays empty.
+    for (const table of ['sample', 'minute']) {
+      const have = new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+      for (const m of METERS) if (!have.has(m)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${m} REAL`);
+    }
   }
 
   addMeters(node: string, t: number, m: Meters): void {
-    this.#db.prepare(`INSERT OR REPLACE INTO sample VALUES (?,?,?,?,?,?,?,?)`).run(node, t, m.cpu, m.gpu, m.npu, m.gpuMem, m.ram, m.tps);
+    this.#db.prepare(`INSERT OR REPLACE INTO sample (node, t, ${COLS}) VALUES (?,?${',?'.repeat(METERS.length)})`).run(node, t, ...METERS.map((k) => m[k]));
   }
 
   meters(node: string, since: number): MeterRow[] {
@@ -79,7 +85,7 @@ export class Store {
     const minute = Math.floor(now / 60_000) * 60_000;
     this.#db.exec('BEGIN');
     try {
-      this.#db.prepare(`INSERT OR IGNORE INTO minute SELECT node, t / 60000 * 60000 AS m, avg(cpu), avg(gpu), avg(npu), avg(gpuMem), avg(ram), avg(tps) FROM sample WHERE t < ? GROUP BY node, m`).run(minute);
+      this.#db.prepare(`INSERT OR IGNORE INTO minute (node, t, ${COLS}) SELECT node, t / 60000 * 60000 AS m, ${METERS.map((k) => `avg(${k})`).join(', ')} FROM sample WHERE t < ? GROUP BY node, m`).run(minute);
       this.#db.prepare('DELETE FROM sample WHERE t < ?').run(now - 2 * HOUR);
       this.#db.prepare('DELETE FROM minute WHERE t < ?').run(now - 30 * DAY);
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(now - 30 * DAY);

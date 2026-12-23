@@ -38,7 +38,7 @@ test('history: spans join while polling goes on and split after a gap; minutes o
   s.touchSpan('n', 'm', 'loaded', 2000, 4000, 6000);
   s.touchSpan('n', 'm', 'loaded', 60_000, 62_000, 6000);
   assert.deepEqual(s.spans(0).map((x) => [x.start, x.end]), [[0, 4000], [60_000, 62_000]]);
-  const m = { cpu: 10, gpu: null, npu: null, gpuMem: 1, ram: 1, tps: 0 };
+  const m = { cpu: 10, gpu: null, npu: null, gpuMem: 1, ram: 1, tps: 0, read: null, requests: null };
   s.addMeters('n', 0, m);
   s.addMeters('n', 2000, { ...m, cpu: 30 });
   s.compact(3 * 3_600_000);

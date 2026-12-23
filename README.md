@@ -54,6 +54,8 @@ With Docker, start from `compose.example.yaml`.
   llama.cpp, so they appear in the timeline but not in the list of requests.
 - Every server is described with the same lines: CPU, GPU, NPU, system, Lemonade version and the engine running now, with
   its version. Names are cleaned up, because each system words them differently.
+- A server's page also shows the work done: tokens read and written per second, and the requests now running or waiting.
+  Only llama.cpp reports the tokens it reads and its queue.
 - Some Lemonade versions find an NPU but cannot measure its use. The console then says so, and shows no meter for it.
   It does the same for an NPU that none of the server's backends can run on.
 - RAM is what the Lemonade process sees. In a container, that is the container's memory.

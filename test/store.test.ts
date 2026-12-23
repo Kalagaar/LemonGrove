@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { Store } from '../src/store.ts';
+
+test('opens a database made before the work meters, keeps its history and averages the new ones', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-'));
+  try {
+    const path = join(dir, 'fleet.db');
+    const old = new DatabaseSync(path);
+    for (const t of ['sample', 'minute']) old.exec(`CREATE TABLE ${t} (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID`);
+    old.exec(`INSERT INTO sample VALUES ('n', 1000, 1, 2, NULL, 4, 5, 6)`);
+    old.close();
+    for (let i = 0; i < 2; i++) new Store(path).close();
+    const store = new Store(path);
+    const meters = { cpu: 1, gpu: 2, npu: null, gpuMem: 4, ram: 5, tps: 6 };
+    assert.deepEqual({ ...store.meters('n', 0)[0] }, { t: 1000, ...meters, read: null, requests: null });
+    store.addMeters('n', 60_000, { ...meters, read: 100, requests: 1 });
+    store.addMeters('n', 62_000, { ...meters, read: 300, requests: 3 });
+    store.compact(120_000);
+    assert.deepEqual({ ...store.minutes('n', 60_000)[0] }, { t: 60_000, ...meters, read: 200, requests: 2 });
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});

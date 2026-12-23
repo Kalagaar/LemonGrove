@@ -10,7 +10,9 @@ const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
-const NO_METERS: Meters = { cpu: null, gpu: null, npu: null, gpuMem: null, ram: null, tps: null };
+const NO_METERS: Meters = { cpu: null, gpu: null, npu: null, gpuMem: null, ram: null, tps: null, read: null, requests: null };
+/** Adds up what is known; null when there are values to know and none is told. */
+const total = (values: (number | null)[]): number | null => { const known = values.filter((v) => v !== null); return values.length && !known.length ? null : known.reduce((a, b) => a + b, 0); };
 const SLOW_MS = 5 * 60_000;
 const OFFLINE_RETRY_MS = 10_000;
 const TIMEOUT_MS = 5_000;
@@ -116,9 +118,9 @@ export class NodeCollector {
     const gpu = obj(list(stats['gpus'])[0]);
     const s = this.state;
     s.version = str(health['version']);
-    s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']) };
-    s.gpuMemTotal = num(gpu['memory_total_gb']);
     this.#readModels(t, loaded, samples, recent, progress);
+    s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']), read: total(s.models.map((m) => m.readRate)), requests: total(s.models.map((m) => m.running + (m.waiting ?? 0))) };
+    s.gpuMemTotal = num(gpu['memory_total_gb']);
     s.online = true;
     s.error = null;
     s.lastSeen = t;
@@ -209,6 +211,7 @@ export class NodeCollector {
         launch: maskCommand(launch), idleSeconds, unloadsWhenIdle,
         unloadsIn: unloadsWhenIdle && idleSeconds !== null && !busy ? Math.max(0, (num(opts['evict_idle_timeout']) ?? DEFAULT_IDLE_UNLOAD_S) - idleSeconds) : null,
         readRate: old?.promptTokens != null && promptTokens != null && t > from ? (read * 1000) / (t - from) : null,
+        running: Math.max(busy ? 1 : 0, metric(name, 'lemonade_llamacpp_requests_processing') ?? 0),
         waiting: metric(name, 'lemonade_llamacpp_requests_deferred'),
         progress: m === recent ? progress : null,
       };

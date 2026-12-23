@@ -25,7 +25,7 @@ test('reads meters and models, and only ever sends GET', async () => {
   fake.stats = { cpu: 12, gpu: 80, npu: null, vram: 5.5, ram: 0.1, tps: 41 };
   await node.poll();
   assert.equal(node.state.online, true);
-  assert.deepEqual(node.state.meters, { cpu: 12, gpu: 80, npu: null, gpuMem: 5.5, ram: 0.1, tps: 41 });
+  assert.deepEqual(node.state.meters, { cpu: 12, gpu: 80, npu: null, gpuMem: 5.5, ram: 0.1, tps: 41, read: null, requests: 0 });
   assert.equal(node.state.gpuMemTotal, 64);
   assert.equal(node.state.models[0]!.contextTokens, 32768);
   assert.ok(fake.calls.length > 5);
@@ -175,6 +175,25 @@ test('tells an NPU that no backend can use from one that some backend can', asyn
   assert.equal(await read({ flm: 'unsupported', whispercpp: 'unsupported' }), false);
   assert.equal(await read({ flm: 'installable', whispercpp: 'unsupported' }), true);
   assert.equal(await read({}), true, 'nothing said is not a no');
+});
+
+test('adds up the work of all models, and does not call zero what a backend does not tell', async () => {
+  fake.models = [model('emb', { promptTokens: 100 }), model('chat', { promptTokens: 50 }), model('npu', { recipe: 'flm', device: 'npu', busy: true })];
+  await node.poll();
+  Object.assign(fake.models[0]!, { promptTokens: 300, running: 2, waiting: 3 });
+  fake.models[1]!.promptTokens = 150;
+  wait(2);
+  await node.poll();
+  assert.equal(node.state.meters.read, 150);
+  assert.equal(node.state.meters.requests, 6, '2 running, 3 waiting, and 1 on the NPU, whose backend does not count them');
+  fake.models = [fake.models[2]!];
+  wait(2);
+  await node.poll();
+  assert.equal(node.state.meters.read, null);
+  fake.models = [];
+  wait(2);
+  await node.poll();
+  assert.deepEqual([node.state.meters.read, node.state.meters.requests], [0, 0]);
 });
 
 test('describes the server and the engine of each model, and keeps the description when one reading fails', async () => {

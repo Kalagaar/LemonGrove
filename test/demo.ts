@@ -35,12 +35,12 @@ setInterval(() => {
     s.slots = [];
     for (const m of s.models) {
       let j = jobs.get(m);
-      if (!j && Math.random() < 0.08) { j = { prompt: Math.round(between(500, 6000)), read: 0, written: 0, goal: m.type === 'llm' ? between(80, 500) : 0 }; jobs.set(m, j); m.lastUse = Date.now(); m.busy = true; }
+      if (!j && Math.random() < 0.08) { j = { prompt: Math.round(between(500, 6000)), read: 0, written: 0, goal: m.type === 'llm' ? between(80, 500) : 0 }; jobs.set(m, j); m.lastUse = Date.now(); m.busy = true; m.waiting = Math.random() < 0.4 ? 2 : 0; }
       if (!j) continue;
       if (m.device === 'npu') npu = between(60, 90); else gpu = between(70, 97);
       if (j.read < j.prompt) { const n = Math.min(j.prompt - j.read, 1200); j.read += n; m.promptTokens += n; } else { j.written = Math.min(j.goal, j.written + 40); tps += between(36, 44); }
       s.slots = [{ is_processing: true, n_prompt_tokens: j.prompt, n_prompt_tokens_processed: j.read, next_token: [{ n_decoded: Math.round(j.written) }] }];
-      if (j.read >= j.prompt && j.written >= j.goal) { jobs.delete(m); m.busy = false; m.outputTokens = Math.round(j.written); if (m.type === 'llm') m.requests++; }
+      if (j.read >= j.prompt && j.written >= j.goal) { jobs.delete(m); m.busy = false; m.waiting = 0; m.outputTokens = Math.round(j.written); if (m.type === 'llm') m.requests++; }
     }
     s.stats = { cpu: gpu || npu ? between(12, 30) : between(1, 7), gpu: gpu || between(0, 3), npu: s.npu && s !== servers[3] ? npu : null, vram: 0.3 + s.models.length * 3, ram: s.ramTotal > 64 ? 17 : 0.1, tps };
   }

@@ -8,6 +8,10 @@ export interface Meters {
   ram: number | null;
   /** Tokens written per second, estimated by Lemonade from the streams running now. */
   tps: number | null;
+  /** Prompt tokens read per second since the previous poll, all models together. */
+  read: number | null;
+  /** Requests being served or waiting for a place, all models together. */
+  requests: number | null;
 }
 export interface Progress {
   phase: 'reading' | 'writing';
@@ -61,6 +65,7 @@ export interface LoadedModel {
   unloadsWhenIdle: boolean;
   /** Tokens read per second since the previous poll, from the backend's own counters. */
   readRate: number | null;
+  running: number;
   waiting: number | null;
   progress: Progress | null;
 }
