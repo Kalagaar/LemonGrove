@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, test } from 'node:test';
+import { growth, maskCommand, NodeCollector, readProgress } from '../src/collector.ts';
+import { Store } from '../src/store.ts';
+import { FakeLemonade, model } from './fake-lemonade.ts';
+
+let fake: FakeLemonade;
+let store: Store;
+let node: NodeCollector;
+let now: number;
+let url: string;
+const wait = (seconds: number): void => { now += seconds * 1000; };
+
+beforeEach(async () => {
+  now = 1_800_000_000_000;
+  fake = new FakeLemonade();
+  store = new Store(':memory:');
+  url = await fake.start();
+  node = new NodeCollector({ id: 'n', name: 'N', url }, store, 2, () => now);
+});
+afterEach(async () => { await fake.stop(); store.close(); });
+
+test('reads meters and models, and only ever sends GET', async () => {
+  fake.models = [model('emb', { type: 'embedding', pinned: true, ctx: 32768 })];
+  fake.stats = { cpu: 12, gpu: 80, npu: null, vram: 5.5, ram: 0.1, tps: 41 };
+  await node.poll();
+  assert.equal(node.state.online, true);
+  assert.deepEqual(node.state.meters, { cpu: 12, gpu: 80, npu: null, gpuMem: 5.5, ram: 0.1, tps: 41 });
+  assert.equal(node.state.gpuMemTotal, 64);
+  assert.equal(node.state.models[0]!.contextTokens, 32768);
+  assert.ok(fake.calls.length > 5);
+  assert.deepEqual([...new Set(fake.calls.map((c) => c.method))], ['GET']);
+});
+
+test('does not ask for slots while the model is idle, because that would keep it loaded', async () => {
+  fake.models = [model('emb')];
+  for (let i = 0; i < 3; i++) { await node.poll(); wait(2); }
+  assert.equal(fake.calls.filter((c) => c.path === '/v1/slots').length, 0);
+  assert.equal(fake.models[0]!.lastUse, 1000);
+});
+
+test('does not ask for slots when the busy model is not the one they describe', async () => {
+  fake.models = [model('recent', { lastUse: 9000 }), model('other', { lastUse: 10, busy: true })];
+  await node.poll();
+  assert.equal(fake.calls.filter((c) => c.path === '/v1/slots').length, 0);
+});
+
+test('shows the progress of a request being served', async () => {
+  fake.models = [model('chat', { busy: true })];
+  fake.slots = [{ is_processing: true, n_prompt_tokens: 100, n_prompt_tokens_processed: 30, n_prompt_tokens_cache: 20, next_token: [{ n_decoded: 0 }] }];
+  await node.poll();
+  assert.deepEqual(node.state.models[0]!.progress, { phase: 'reading', promptTokens: 100, promptDone: 50, written: 0 });
+});
+
+test('counts down to the idle unload once it has seen a use, and records it', async () => {
+  fake.models = [model('emb')];
+  await node.poll();
+  assert.equal(node.state.models[0]!.unloadsIn, null, 'before any use is seen the idle time is not known');
+  wait(2);
+  fake.models[0]!.lastUse = 2000;
+  await node.poll();
+  assert.equal(node.state.models[0]!.unloadsIn, 300);
+  wait(299);
+  await node.poll();
+  assert.equal(node.state.models[0]!.unloadsIn, 1);
+  wait(2);
+  fake.models = [];
+  await node.poll();
+  assert.deepEqual(store.countEvents('unloaded-idle', 0).map((e) => [e.model, e.n]), [['emb', 1]]);
+});
+
+test('an unload well before the deadline is not called idle', async () => {
+  fake.models = [model('emb')];
+  await node.poll();
+  wait(2);
+  fake.models[0]!.lastUse = 2000;
+  await node.poll();
+  wait(2);
+  fake.models = [];
+  await node.poll();
+  assert.deepEqual(store.events(0).map((e) => e.kind), ['unloaded']);
+});
+
+test('no idle unload for a pinned model, nor when the server does not do it', async () => {
+  fake.models = [model('pinned', { pinned: true }), model('exempt', { options: { auto_evict: false } })];
+  await node.poll();
+  assert.deepEqual(node.state.models.map((m) => m.unloadsWhenIdle), [false, false]);
+});
+
+test('a short embedding request is seen through the token counter that Lemonade leaves out of its totals', async () => {
+  fake.models = [model('emb', { type: 'embedding' })];
+  await node.poll();
+  assert.equal(store.spans(0).filter((s) => s.kind === 'busy').length, 0);
+  wait(2);
+  fake.models[0]!.promptTokens = 600;
+  await node.poll();
+  assert.equal(node.state.models[0]!.readRate, 300);
+  assert.equal(store.spans(0).filter((s) => s.kind === 'busy').length, 1);
+});
+
+test('records finished requests once', async () => {
+  fake.models = [model('chat', { requests: 5 })];
+  await node.poll();
+  assert.equal(store.requests('n', 10).length, 0, 'what came before the first reading is not new');
+  wait(2);
+  Object.assign(fake.models[0]!, { requests: 7, promptTokens: 90, outputTokens: 33 });
+  await node.poll();
+  wait(2);
+  await node.poll();
+  const rows = store.requests('n', 10);
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0]!.count, rows[0]!.outputTokens, rows[0]!.tps], [2, 33, 40.5]);
+});
+
+test('goes offline at the second missed answer and comes back', async () => {
+  await node.poll();
+  fake.broken.add('/v1/health');
+  await node.poll();
+  assert.equal(node.state.online, true);
+  await node.poll();
+  assert.equal(node.state.online, false);
+  assert.equal(node.state.meters.cpu, null, 'old figures are not shown as current');
+  fake.broken.clear();
+  wait(2);
+  await node.poll();
+  assert.equal(node.state.online, true);
+  assert.deepEqual(store.events(0).map((e) => e.kind), ['online', 'offline']);
+});
+
+test('a missing route leaves its figures unknown, not zero', async () => {
+  fake.broken.add('/v1/system-stats');
+  await node.poll();
+  assert.equal(node.state.online, true);
+  assert.equal(node.state.meters.gpu, null);
+});
+
+test('sends the API key, says when it is refused, and keeps the server settings out of the state', async () => {
+  fake.apiKey = 'k';
+  await node.poll();
+  assert.match(node.state.error!, /API key/);
+  const other = new NodeCollector({ id: 'm', name: 'M', url, apiKey: 'k' }, store, 2, () => now);
+  await other.poll();
+  assert.equal(other.state.online, true);
+  assert.ok(!JSON.stringify(other.state).includes('must-not-leak'));
+});
+
+test('lists only the models that are on disk, and reads them again when they change', async () => {
+  fake.onDisk = [{ id: 'a', size: 1, labels: ['embeddings'] }, { id: 'b', size: 2, labels: [], downloaded: false }];
+  await node.poll();
+  assert.deepEqual(node.catalog, [{ name: 'a', type: 'embedding', sizeGb: 1 }]);
+  fake.onDisk = [];
+  await node.poll();
+  assert.equal(node.catalog.length, 1);
+  fake.generation = 2;
+  await node.poll();
+  assert.equal(node.catalog.length, 0);
+});
+
+test('helpers', () => {
+  assert.equal(growth(10, 15), 5);
+  assert.equal(growth(10, 3), 3);
+  assert.equal(readProgress([{ is_processing: false }]), null);
+  assert.deepEqual(maskCommand(['srv', '--api-key', 'abc', '--ctx-size', '8', '--hf-token=xyz']), ['srv', '--api-key', '***', '--ctx-size', '8', '--hf-token=***']);
+});

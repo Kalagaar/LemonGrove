@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { Fleet } from '../src/collector.ts';
+import { parseConfig } from '../src/config.ts';
+import { createApp, hostAllowed } from '../src/http.ts';
+import { parsePrometheus } from '../src/prometheus.ts';
+import { Store } from '../src/store.ts';
+import { FakeLemonade, model } from './fake-lemonade.ts';
+
+const one = (over: object = {}): object => ({ servers: [{ id: 'a', url: 'http://192.0.2.1:13305/', ...over }] });
+
+test('configuration: defaults, and clear refusals', () => {
+  const c = parseConfig(one());
+  assert.deepEqual([c.host, c.port, c.servers[0]!.name, c.servers[0]!.url], ['127.0.0.1', 13400, 'a', 'http://192.0.2.1:13305']);
+  assert.equal(parseConfig(one({ apiKeyEnv: 'K' }), { K: 'v' }).servers[0]!.apiKey, 'v');
+  assert.throws(() => parseConfig(one({ apiKeyEnv: 'K' }), {}), /K is not set/);
+  assert.throws(() => parseConfig(one({ apikey: 'x' })), /unknown setting "apikey"/);
+  assert.throws(() => parseConfig(one({ url: 'http://u:p@192.0.2.1' })), /credentials/);
+  assert.throws(() => parseConfig(one({ id: 'A b' })), /only a-z/);
+  assert.throws(() => parseConfig({ servers: [] }), /at least one/);
+});
+
+test('Prometheus text: labels, escapes, and unreadable lines', () => {
+  assert.deepEqual(parsePrometheus('# HELP a b\na 1\nb{x="1,}",y="q\\"z"} 2.5\nbad line here\nc NaN\n'), [
+    { name: 'a', labels: {}, value: 1 }, { name: 'b', labels: { x: '1,}', y: 'q"z' }, value: 2.5 }]);
+});
+
+test('hosts: addresses and known names pass, a rebound name does not', () => {
+  for (const h of ['127.0.0.1:1', 'localhost:1', '[::1]:1', '192.0.2.4', 'fleet.example:80']) assert.equal(hostAllowed(h, ['fleet.example']), true, h);
+  for (const h of [undefined, 'evil.example', 'evil.example:13400']) assert.equal(hostAllowed(h, ['fleet.example']), false, String(h));
+});
+
+test('history: spans join while polling goes on and split after a gap; minutes outlive the raw figures', () => {
+  const s = new Store(':memory:');
+  s.touchSpan('n', 'm', 'loaded', 0, 2000, 6000);
+  s.touchSpan('n', 'm', 'loaded', 2000, 4000, 6000);
+  s.touchSpan('n', 'm', 'loaded', 60_000, 62_000, 6000);
+  assert.deepEqual(s.spans(0).map((x) => [x.start, x.end]), [[0, 4000], [60_000, 62_000]]);
+  const m = { cpu: 10, gpu: null, npu: null, gpuMem: 1, ram: 1, tps: 0 };
+  s.addMeters('n', 0, m);
+  s.addMeters('n', 2000, { ...m, cpu: 30 });
+  s.compact(3 * 3_600_000);
+  assert.equal(s.meters('n', 0).length, 0);
+  assert.deepEqual(s.minutes('n', 0).map((r) => [r.t, r.cpu, r.gpu]), [[0, 20, null]]);
+  s.close();
+});
+
+test('the service answers, streams, and refuses to write', async (t) => {
+  const fake = new FakeLemonade();
+  fake.models = [model('emb')];
+  const store = new Store(':memory:');
+  const fleet = new Fleet(parseConfig({ servers: [{ id: 'a', url: await fake.start() }] }), store);
+  const app = createApp(fleet, []);
+  await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
+  const port = (app.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  t.after(async () => { fleet.stop(); app.closeAllConnections(); app.close(); await fake.stop(); store.close(); });
+
+  const stream = await fetch(`${base}/api/stream`);
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  assert.match((await reader.read()).value!, /"online":false/);
+  await fleet.nodes[0]!.poll();
+  fleet.start();
+  assert.match((await reader.read()).value!, /"online":true/);
+  await reader.cancel();
+
+  const page = await fetch(base);
+  assert.match(page.headers.get('content-security-policy')!, /default-src 'none'/);
+  assert.match(await page.text(), /Lemonade Fleet/);
+  for (const path of ['/api/fleet', '/api/models', '/api/history', '/api/meters', '/api/requests?node=a', '/app.js', '/style.css']) assert.equal((await fetch(base + path)).status, 200, path);
+  assert.equal((await fetch(`${base}/api/requests?node=zz`)).status, 404);
+  assert.equal((await fetch(`${base}/../src/main.ts`)).status, 404);
+  assert.equal((await fetch(`${base}/api/fleet`, { method: 'POST' })).status, 405);
+  const status = await new Promise((done) => request({ port, path: '/api/fleet', headers: { host: 'evil.example' } }, (r) => { r.resume(); done(r.statusCode); }).end());
+  assert.equal(status, 403);
+});

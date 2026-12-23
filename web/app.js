@@ -1,0 +1,232 @@
+const $ = (s, root = document) => root.querySelector(s);
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const int = (v) => Math.round(v).toLocaleString('en');
+const mmss = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const clock = (t) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const NONE = 'not reported';
+const WINDOW = 120_000;
+
+let fleet = null;
+let history = null;
+let catalog = [];
+let requests = [];
+let paused = false;
+let drawn = '';
+const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
+
+/** The meters of a node: key, label, scale and unit. The scale is null when the server does not tell the total. */
+const kinds = (n) => [
+  ['cpu', 'CPU', 100, '%'],
+  ['gpu', 'GPU', 100, '%'],
+  ...(n.hasNpu ? [['npu', 'NPU', 100, '%']] : []),
+  ['gpuMem', 'GPU memory', n.gpuMemTotal, 'GB'],
+  ['ram', 'Server RAM', n.ramTotal, 'GB'],
+];
+const value = (v, max, unit) => (v == null ? NONE : unit === '%' ? `${Math.round(v)}%` : max ? `${v.toFixed(1)} of ${Math.round(max)} GB` : `${v.toFixed(1)} GB`);
+
+const chart = '<svg viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" x2="100" y1="29.5" y2="29.5"/><path class="area"/><path class="ln"/></svg>';
+function drawChart(root, node, key, max) {
+  const rows = meters.get(node) ?? [];
+  const top = max ?? Math.max(1, ...rows.map((r) => r[key] ?? 0)) * 1.2;
+  let line = '';
+  let area = '';
+  let run = [];
+  const flush = () => {
+    if (run.length) {
+      const path = run.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' L');
+      line += `M${path}`;
+      area += `M${path} L${run.at(-1)[0].toFixed(2)},30 L${run[0][0].toFixed(2)},30Z`;
+    }
+    run = [];
+  };
+  let before = null;
+  for (const r of rows) {
+    // A gap in the readings stays a gap in the line.
+    if (r[key] == null || (before !== null && r.t - before > 15_000)) flush();
+    if (r[key] != null) run.push([100 - ((fleet.t - r.t) / WINDOW) * 100, 29 - Math.min(1, Math.max(0, r[key] / top)) * 27]);
+    before = r.t;
+  }
+  flush();
+  $('.ln', root).setAttribute('d', line);
+  $('.area', root).setAttribute('d', area);
+}
+
+function status(n) {
+  if (!n.online) return ['off', '○ Offline'];
+  if (warnings(n).length) return ['warn', '▲ Check'];
+  return n.models.some((m) => m.busy) ? ['ok', '● Working'] : ['ok', '○ Ready'];
+}
+function warnings(n) {
+  if (!n.production) return [];
+  if (!n.online) return [`This production server does not answer: ${n.error ?? 'no reason given'}.`];
+  const out = n.models.filter((m) => m.unloadsWhenIdle).map((m) => `${m.name} is not pinned and ${m.unloadsIn === null ? 'unloads after a pause' : `unloads in ${mmss(m.unloadsIn)}`}.`);
+  if (!n.models.length) out.push('No model is loaded. The next request will wait while one loads.');
+  return out;
+}
+
+function activity(m) {
+  if (m.busy) {
+    const p = m.progress;
+    const waiting = m.waiting ? ` · ${int(m.waiting)} waiting` : '';
+    if (p?.phase === 'reading' && p.promptTokens > 0) return `<div class="pb"><i style="width:${((p.promptDone / p.promptTokens) * 100).toFixed(1)}%"></i></div><div class="sub num">Reading prompt, ${int(p.promptDone)} of ${int(p.promptTokens)} tokens${waiting}</div>`;
+    return `<div class="pb any"><i></i></div><div class="sub num">${p?.phase === 'writing' ? `Writing, ${int(p.written)} tokens so far` : 'Answering'}${waiting}</div>`;
+  }
+  const read = m.readRate ? `Read ${int(m.readRate)} tokens/s just now` : m.idleSeconds === null ? 'Idle' : `Idle for ${mmss(m.idleSeconds)}`;
+  return `<div class="sub num">${read}${m.unloadsIn === null ? '' : ` · unloads in ${mmss(m.unloadsIn)}`}</div>`;
+}
+const facts = (m) => esc([m.type, m.device.toUpperCase(), m.memoryGb === null ? null : `${m.memoryGb.toFixed(1)} GB`, m.pinned ? 'pinned' : 'not pinned'].filter(Boolean).join(' · '));
+const hardware = (n) => esc([n.gpuName, n.hasNpu ? 'NPU' : null, n.version].filter(Boolean).join(' · ') || 'Not read yet');
+const setPill = (el, n) => { const [cls, text] = status(n); el.className = `pill ${cls}`; el.textContent = text; };
+
+function fleetView() {
+  $('#main').innerHTML = `<div class="head"><div><h1></h1><p class="sub">Each meter shows the last two minutes.</p></div>
+    <div class="kpi num"><b data-k="tps"></b><span class="sub">tokens/s written</span></div><div class="kpi num"><b data-k="loaded"></b><span class="sub">models loaded</span></div><div class="kpi num"><b data-k="online"></b><span class="sub">servers online</span></div></div>
+    <div id="alerts"></div>
+    <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2><div class="sub">${hardware(n)}</div>${n.production ? `<div class="sub">Production: ${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
+      ${n.online ? `${kinds(n).map(([k, label]) => `<div class="m" data-meter="${k}"><span>${label}</span>${chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
+    <section><div class="sh"><h2>Which model was where, last hour</h2><span class="sub key"><i style="background:var(--idle)"></i>loaded<i style="background:var(--series)"></i>answering</span></div><div class="card" id="timeline"></div></section>`;
+}
+function paintFleet() {
+  const online = fleet.nodes.filter((n) => n.online);
+  const models = online.flatMap((n) => n.models);
+  const busy = models.filter((m) => m.busy).length;
+  const on = online.filter((n) => n.models.some((m) => m.busy)).length;
+  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? 'All servers are waiting' : 'No server answers';
+  const rates = online.map((n) => n.meters.tps).filter((v) => v != null);
+  $('[data-k=tps]').textContent = rates.length ? int(rates.reduce((a, b) => a + b, 0)) : '–';
+  $('[data-k=loaded]').textContent = models.length;
+  $('[data-k=online]').textContent = `${online.length} of ${fleet.nodes.length}`;
+  const alerts = fleet.nodes.flatMap((n) => warnings(n).map((w) => `<div class="alert"><b>▲ ${esc(n.name)}</b><span class="num">${esc(w)}</span><a href="#node-${n.id}">Open server</a></div>`)).join('');
+  // Rewritten only when it changes, so that a link in it keeps the keyboard focus.
+  const box = $('#alerts');
+  if (box.dataset.html !== alerts) { const focused = box.contains(document.activeElement); box.innerHTML = alerts; box.dataset.html = alerts; if (focused) $('a', box)?.focus(); }
+  for (const n of fleet.nodes) {
+    const card = $(`[data-node="${n.id}"]`);
+    setPill($('.pill', card), n);
+    if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
+    paintMeters(card, n, (el) => el.lastElementChild);
+    $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${esc(m.name)}</span><span class="sub">${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
+  }
+}
+function paintMeters(root, n, target) {
+  for (const [k, , max, unit] of kinds(n)) {
+    const el = $(`[data-meter=${k}]`, root);
+    drawChart(el, n.id, k, max);
+    target(el).textContent = value(n.meters[k], max, unit);
+  }
+}
+
+function paintTimeline() {
+  const box = $('#timeline');
+  if (!box || !history) return;
+  const width = history.now - history.since;
+  const at = (t) => ((Math.max(t, history.since) - history.since) / width) * 100;
+  const rows = new Map();
+  for (const s of history.spans) {
+    const name = fleet.nodes.find((n) => n.id === s.node)?.name;
+    if (!name) continue;
+    const key = `${s.node}\n${s.model}`;
+    if (!rows.has(key)) rows.set(key, { name, node: s.node, model: s.model, loaded: '', busy: '' });
+    const say = s.kind === 'busy' ? 'answering' : 'loaded';
+    rows.get(key)[s.kind] += `<i class="${s.kind === 'busy' ? 'b' : ''}" style="left:${at(s.start).toFixed(2)}%;width:${(at(s.end) - at(s.start)).toFixed(2)}%" title="${esc(`${s.model} on ${name}: ${say} ${clock(s.start)} to ${clock(s.end)}`)}"></i>`;
+  }
+  const unloads = (r) => history.idleUnloads.find((u) => u.node === r.node && u.model === r.model)?.n;
+  box.innerHTML = rows.size ? `<div class="tl">${[...rows.values()].map((r) => `<div>${esc(r.model)}<br><span class="sub">${esc(r.name)}${unloads(r) ? ` · ${plural(unloads(r), 'idle unload')} in 24 h` : ''}</span></div><div class="tr">${r.loaded}${r.busy}</div>`).join('')}<div></div><div class="ax num"><span>${clock(history.since)}</span><span>${clock(history.since + width / 2)}</span><span>now</span></div></div>` : '<p class="sub">No model has been loaded in the last hour.</p>';
+}
+
+function nodeView(n) {
+  $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1><p class="sub">${esc([n.processor, n.os, n.version ? `Lemonade ${n.version}` : null, n.production ? `Production: ${n.production}` : null].filter(Boolean).join(' · '))}</p></div><span class="pill"></span></div>
+    <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
+    ${n.online ? `<div class="big">${kinds(n).map(([k, label]) => `<div class="card" data-meter="${k}"><span class="sub">${label}</span><div class="v num"></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span><span>now</span></div></div>`).join('')}</div>
+    <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's.</p>
+    <section><div class="sh"><h2>Loaded models</h2></div><div class="card">${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
+    <section><div class="sh"><h2>Latest requests</h2><span class="sub">Chat and completions only: Lemonade does not count embeddings and reranking</span></div><div class="card scroll"><table><thead><tr><th>Model</th><th>Finished</th><th>Requests</th><th>Prompt tokens</th><th>Written</th><th>Speed</th><th>First token</th></tr></thead><tbody id="requests"></tbody></table></div></section>`;
+  for (const plot of document.querySelectorAll('.plot')) {
+    const key = plot.closest('[data-meter]').dataset.meter;
+    const cur = $('.cur', plot);
+    const tip = $('.tip', plot);
+    plot.onpointermove = (e) => {
+      const box = plot.getBoundingClientRect();
+      const t = fleet.t - (1 - (e.clientX - box.left) / box.width) * WINDOW;
+      const rows = (meters.get(n.id) ?? []).filter((r) => r[key] != null);
+      if (!rows.length) return;
+      const r = rows.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+      const x = 100 - ((fleet.t - r.t) / WINDOW) * 100;
+      const [, , max, unit] = kinds(n).find(([k]) => k === key);
+      cur.style.cssText = `display:block;left:${x}%`;
+      tip.style.cssText = `display:block;${x > 55 ? `right:${101 - x}%` : `left:${x + 1}%`}`;
+      tip.textContent = `${value(r[key], max, unit)}, ${Math.round((fleet.t - r.t) / 1000)} s ago`;
+    };
+    plot.onpointerleave = () => { cur.style.display = 'none'; tip.style.display = 'none'; };
+  }
+}
+function paintNode(n) {
+  setPill($('.head .pill'), n);
+  if (n.online) {
+    paintMeters($('#main'), n, (el) => $('.v', el));
+    const rows = [...document.querySelectorAll('[data-model]')];
+    n.models.forEach((m, i) => {
+      $('[data-facts]', rows[i]).innerHTML = facts(m) + (m.contextTokens ? ` · context ${int(m.contextTokens)}` : '');
+      $('[data-activity]', rows[i]).innerHTML = activity(m);
+    });
+  }
+  $('#requests').innerHTML = requests.map((r) => `<tr class="num"><td>${esc(r.model)}</td><td>${new Date(r.t).toLocaleString('en-GB')}</td><td>${r.count}</td><td>${r.promptTokens == null ? NONE : int(r.promptTokens)}</td><td>${r.outputTokens == null ? NONE : int(r.outputTokens)}</td><td>${r.tps == null ? NONE : `${r.tps.toFixed(1)} tokens/s`}</td><td>${r.ttft == null ? NONE : `${r.ttft.toFixed(2)} s`}</td></tr>`).join('') || '<tr><td colspan="7" class="sub">None recorded yet.</td></tr>';
+}
+
+function modelsView() {
+  $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, and where they are loaded now.</p></div></div>
+    <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th>${esc(n.name)}${n.online ? '' : ' (offline)'}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
+}
+function paintModels() {
+  $('#matrix').innerHTML = catalog.map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.type)}</td><td class="num">${m.sizeGb == null ? NONE : `${m.sizeGb.toFixed(1)} GB`}</td>${fleet.nodes.map((n) => {
+    const x = n.models.find((y) => y.name === m.name);
+    return `<td>${x ? `<span class="ok">● Loaded</span>${x.pinned ? ' · pinned' : ''}` : m.nodes.includes(n.id) ? 'On disk' : '<span class="off">–</span>'}</td>`;
+  }).join('')}</tr>`).join('') || '<tr><td colspan="3" class="sub">No list read yet.</td></tr>';
+}
+
+const current = () => { const h = location.hash.slice(1); return { models: h === 'models', node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
+/** Rebuilds the page only when its structure changes; the figures are then updated in place. */
+function render() {
+  if (!fleet) return;
+  const { models, node } = current();
+  const shape = models ? `models ${fleet.nodes.map((n) => n.online)}` : node ? `node ${node.id} ${node.online} ${node.hasNpu} ${node.version} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.online, n.hasNpu, n.version, n.gpuName])}`;
+  if (shape !== drawn) {
+    if (models) modelsView(); else if (node) nodeView(node); else fleetView();
+    for (const a of document.querySelectorAll('nav a')) { if (a.hash === (models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    drawn = shape;
+    if (!models && !node) paintTimeline();
+  }
+  if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
+}
+
+const get = async (path) => { const r = await fetch(path); if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); };
+async function refresh() {
+  if (!fleet || paused) return;
+  const { models, node } = current();
+  try {
+    if (models) catalog = await get('api/models');
+    else if (node) requests = await get(`api/requests?node=${encodeURIComponent(node.id)}`);
+    else { history = await get('api/history'); paintTimeline(); }
+    render();
+  } catch (e) { console.warn(e); }
+}
+function take(snapshot) {
+  if (paused) return;
+  fleet = snapshot;
+  for (const n of fleet.nodes) {
+    const rows = meters.get(n.id) ?? [];
+    if (n.online && n.lastSeen !== rows.at(-1)?.t) rows.push({ t: n.lastSeen, ...n.meters });
+    meters.set(n.id, rows.filter((r) => fleet.t - r.t <= WINDOW));
+  }
+  render();
+}
+
+$('#pause').onclick = (e) => { paused = !paused; e.target.textContent = paused ? 'Resume' : 'Pause'; e.target.setAttribute('aria-pressed', paused); };
+addEventListener('hashchange', () => { requests = []; render(); void refresh(); scrollTo(0, 0); });
+try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
+const stream = new EventSource('api/stream');
+stream.onopen = () => { $('#lost').hidden = true; };
+stream.onerror = () => { $('#lost').hidden = false; };
+stream.onmessage = (e) => { const first = !fleet; take(JSON.parse(e.data)); if (first) void refresh(); };
+setInterval(refresh, 5000);

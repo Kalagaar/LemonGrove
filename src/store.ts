@@ -1,0 +1,96 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { Meters, RequestRecord } from './types.ts';
+
+export type SpanKind = 'loaded' | 'busy';
+export interface Span { node: string; model: string; kind: SpanKind; start: number; end: number }
+export interface FleetEvent { t: number; node: string; kind: string; model: string | null }
+export type MeterRow = Meters & { t: number };
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const COLS = 'cpu, gpu, npu, gpuMem, ram, tps';
+
+/** History on disk: raw meters for two hours, one-minute averages and everything else for 30 days. */
+export class Store {
+  #db: DatabaseSync;
+  constructor(path: string) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(`
+      PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS sample (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS minute (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS span (id INTEGER PRIMARY KEY, node TEXT, model TEXT, kind TEXT, start INTEGER, "end" INTEGER);
+      CREATE INDEX IF NOT EXISTS span_key ON span (node, model, kind, "end");
+      CREATE INDEX IF NOT EXISTS span_end ON span ("end");
+      CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, kind TEXT, model TEXT);
+      CREATE INDEX IF NOT EXISTS event_t ON event (t);
+      CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
+      CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
+  }
+
+  addMeters(node: string, t: number, m: Meters): void {
+    this.#db.prepare(`INSERT OR REPLACE INTO sample VALUES (?,?,?,?,?,?,?,?)`).run(node, t, m.cpu, m.gpu, m.npu, m.gpuMem, m.ram, m.tps);
+  }
+
+  meters(node: string, since: number): MeterRow[] {
+    return this.#db.prepare(`SELECT t, ${COLS} FROM sample WHERE node = ? AND t >= ? ORDER BY t`).all(node, since) as unknown as MeterRow[];
+  }
+
+  minutes(node: string, since: number): MeterRow[] {
+    return this.#db.prepare(`SELECT t, ${COLS} FROM minute WHERE node = ? AND t >= ? ORDER BY t`).all(node, since) as unknown as MeterRow[];
+  }
+
+  /** Extends the model's last span to `t`, or opens one from `from` when more than `gap` ms went by without it. */
+  touchSpan(node: string, model: string, kind: SpanKind, from: number, t: number, gap: number): void {
+    const last = this.#db.prepare(`SELECT id, "end" FROM span WHERE node = ? AND model = ? AND kind = ? ORDER BY "end" DESC LIMIT 1`).get(node, model, kind) as { id: number; end: number } | undefined;
+    if (last && from - last.end <= gap) this.#db.prepare(`UPDATE span SET "end" = ? WHERE id = ?`).run(t, last.id);
+    else this.#db.prepare(`INSERT INTO span (node, model, kind, start, "end") VALUES (?,?,?,?,?)`).run(node, model, kind, from, t);
+  }
+
+  spans(since: number): Span[] {
+    return this.#db.prepare(`SELECT node, model, kind, start, "end" FROM span WHERE "end" >= ? ORDER BY node, model, start`).all(since) as unknown as Span[];
+  }
+
+  addEvent(t: number, node: string, kind: string, model: string | null = null): void {
+    this.#db.prepare(`INSERT INTO event (t, node, kind, model) VALUES (?,?,?,?)`).run(t, node, kind, model);
+  }
+
+  events(since: number): FleetEvent[] {
+    return this.#db.prepare(`SELECT t, node, kind, model FROM event WHERE t >= ? ORDER BY t DESC LIMIT 500`).all(since) as unknown as FleetEvent[];
+  }
+
+  countEvents(kind: string, since: number): { node: string; model: string; n: number }[] {
+    return this.#db.prepare(`SELECT node, model, count(*) n FROM event WHERE kind = ? AND t >= ? GROUP BY node, model`).all(kind, since) as never;
+  }
+
+  addRequest(r: RequestRecord): void {
+    this.#db.prepare(`INSERT INTO request (t, node, model, count, promptTokens, outputTokens, tps, ttft) VALUES (?,?,?,?,?,?,?,?)`).run(r.t, r.node, r.model, r.count, r.promptTokens, r.outputTokens, r.tps, r.ttft);
+  }
+
+  requests(node: string, limit: number): RequestRecord[] {
+    return this.#db.prepare(`SELECT t, node, model, count, promptTokens, outputTokens, tps, ttft FROM request WHERE node = ? ORDER BY t DESC, id DESC LIMIT ?`).all(node, limit) as unknown as RequestRecord[];
+  }
+
+  /** Averages finished minutes, then drops what is past its keeping time. */
+  compact(now: number): void {
+    const minute = Math.floor(now / 60_000) * 60_000;
+    this.#db.exec('BEGIN');
+    try {
+      this.#db.prepare(`INSERT OR IGNORE INTO minute SELECT node, t / 60000 * 60000 AS m, avg(cpu), avg(gpu), avg(npu), avg(gpuMem), avg(ram), avg(tps) FROM sample WHERE t < ? GROUP BY node, m`).run(minute);
+      this.#db.prepare('DELETE FROM sample WHERE t < ?').run(now - 2 * HOUR);
+      this.#db.prepare('DELETE FROM minute WHERE t < ?').run(now - 30 * DAY);
+      this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(now - 30 * DAY);
+      this.#db.prepare('DELETE FROM event WHERE t < ?').run(now - 30 * DAY);
+      this.#db.prepare('DELETE FROM request WHERE t < ?').run(now - 30 * DAY);
+      this.#db.exec('COMMIT');
+    } catch (e) {
+      this.#db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  close(): void { this.#db.close(); }
+}

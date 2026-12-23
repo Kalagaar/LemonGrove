@@ -1,0 +1,275 @@
+import type { Config, ServerConfig } from './config.ts';
+import { parsePrometheus, type Sample } from './prometheus.ts';
+import type { Store } from './store.ts';
+import type { CatalogModel, LoadedModel, Meters, NodeState, Progress } from './types.ts';
+
+type Obj = Record<string, any>;
+const obj = (v: unknown): Obj => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : {});
+const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
+const NO_METERS: Meters = { cpu: null, gpu: null, npu: null, gpuMem: null, ram: null, tps: null };
+const SLOW_MS = 5 * 60_000;
+const OFFLINE_RETRY_MS = 10_000;
+const TIMEOUT_MS = 5_000;
+/** Lemonade's own default for `evict_idle_timeout`. */
+const DEFAULT_IDLE_UNLOAD_S = 300;
+const SECRET = /key|token|secret|password/i;
+
+/** Hides the value of command-line options whose name suggests a secret. */
+export function maskCommand(args: string[]): string[] {
+  return args.map((a, i) => {
+    const eq = a.indexOf('=');
+    if (a.startsWith('-') && eq > 0 && SECRET.test(a.slice(0, eq))) return `${a.slice(0, eq)}=***`;
+    const before = args[i - 1];
+    return before?.startsWith('-') && !before.includes('=') && SECRET.test(before) && !a.startsWith('-') ? '***' : a;
+  });
+}
+
+/** How much a counter grew. It starts again from zero when its process does. */
+export const growth = (before: number, now: number): number => (now >= before ? now - before : now);
+
+export function readProgress(slots: unknown): Progress | null {
+  const s = list(slots).map(obj).find((x) => x['is_processing'] === true);
+  if (!s) return null;
+  const written = num(obj(list(s['next_token'])[0] ?? s['next_token'])['n_decoded']) ?? 0;
+  const promptTokens = num(s['n_prompt_tokens']) ?? 0;
+  const promptDone = Math.min(promptTokens, (num(s['n_prompt_tokens_processed']) ?? 0) + (num(s['n_prompt_tokens_cache']) ?? 0));
+  return { phase: written > 0 ? 'writing' : 'reading', promptTokens, promptDone, written };
+}
+
+interface Seen { lastUse: number | null; usedAt: number | null; promptTokens: number | null; requests: number | null }
+
+export class NodeCollector {
+  readonly state: NodeState;
+  catalog: { name: string; type: string; sizeGb: number | null }[] = [];
+  #server: ServerConfig;
+  #store: Store;
+  #pollMs: number;
+  #now: () => number;
+  #seen = new Map<string, Seen>();
+  #failures = 0;
+  #slowAt = 0;
+  #generation: number | null = null;
+  #autoUnload = false;
+  #lastPoll: number | null = null;
+  #everPolled = false;
+
+  constructor(server: ServerConfig, store: Store, pollSeconds: number, now: () => number = Date.now) {
+    this.#server = server;
+    this.#store = store;
+    this.#pollMs = pollSeconds * 1000;
+    this.#now = now;
+    this.state = {
+      id: server.id, name: server.name, production: server.production ?? null, online: false, lastSeen: null, error: 'Not read yet',
+      version: null, os: null, processor: null, gpuName: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, meters: { ...NO_METERS }, models: [],
+    };
+  }
+
+  /** The only way this program talks to a Lemonade server: always GET. */
+  async #get(path: string): Promise<Response> {
+    const headers: Record<string, string> = this.#server.apiKey ? { authorization: `Bearer ${this.#server.apiKey}` } : {};
+    const res = await fetch(this.#server.url + path, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(res.status === 401 ? 'The server refused the API key' : `${path} answered ${res.status}`);
+    }
+    return res;
+  }
+  async #json(path: string): Promise<unknown> { return (await this.#get(path)).json(); }
+  async #optional<T>(read: Promise<T>): Promise<T | null> { try { return await read; } catch { return null; } }
+
+  /** Reads the server once and returns how long to wait before the next time. */
+  async poll(): Promise<number> {
+    let health: Obj;
+    try {
+      health = obj(await this.#json('/v1/health'));
+    } catch (e) {
+      return this.#failed(e);
+    }
+    const t = this.#now();
+    if (!this.state.online && this.#everPolled) this.#store.addEvent(t, this.state.id, 'online');
+    this.#failures = 0;
+
+    const slow = t - this.#slowAt >= SLOW_MS || !this.state.online || health['version'] !== this.state.version;
+    if (slow) await this.#readSlow(t);
+    if (slow || num(health['models_generation']) !== this.#generation) await this.#readCatalog(num(health['models_generation']));
+
+    // CPU load is measured by the server since the previous call to either of these two routes. Asking in this order,
+    // one after the other, gives the first one the whole interval; in parallel they would halve each other's.
+    const stats = obj(await this.#optional(this.#json('/v1/system-stats')));
+    const live = obj(obj(await this.#optional(this.#json('/v1/stats')))['live']);
+    const samples = (await this.#optional(this.#get('/metrics').then((r) => r.text()).then(parsePrometheus))) ?? [];
+
+    // Lemonade counts a call to /v1/slots as a use of the model, which restarts its idle timer: polling it would keep
+    // models in memory. So ask only while the model it answers for is already working.
+    const loaded = list(health['all_models_loaded']).map(obj);
+    const recent = loaded.find((m) => m['model_name'] === health['model_loaded']);
+    const progress = recent?.['is_busy'] === true ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
+
+    const gpu = obj(list(stats['gpus'])[0]);
+    const s = this.state;
+    s.version = str(health['version']);
+    s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']) };
+    s.gpuMemTotal = num(gpu['memory_total_gb']);
+    if (str(gpu['name'])) s.gpuName = str(gpu['name']);
+    this.#readModels(t, loaded, samples, recent, progress);
+    s.online = true;
+    s.error = null;
+    s.lastSeen = t;
+    this.#lastPoll = t;
+    this.#everPolled = true;
+    this.#store.addMeters(s.id, t, s.meters);
+    return this.#pollMs;
+  }
+
+  #failed(e: unknown): number {
+    const s = this.state;
+    const cause = e instanceof Error && e.cause instanceof Error ? e.cause.message : null;
+    s.error = e instanceof Error ? (e.name === 'TimeoutError' ? 'No answer in time' : (cause ?? e.message)) : String(e);
+    // One missed answer is not an outage: a server that is loading a model can be slow once.
+    if (++this.#failures < 2 && s.online) return this.#pollMs;
+    if (s.online) this.#store.addEvent(this.#now(), s.id, 'offline');
+    s.online = false;
+    s.models = [];
+    s.meters = { ...NO_METERS };
+    this.#seen.clear();
+    this.#lastPoll = null;
+    this.#everPolled = true;
+    return OFFLINE_RETRY_MS;
+  }
+
+  async #readSlow(t: number): Promise<void> {
+    this.#slowAt = t;
+    const info = obj(await this.#optional(this.#json('/v1/system-info')));
+    const s = this.state;
+    s.os = str(info['OS Version']) ?? s.os;
+    s.processor = str(info['Processor']) ?? s.processor;
+    const ram = parseFloat(String(info['Physical Memory'] ?? ''));
+    if (Number.isFinite(ram)) s.ramTotal = ram;
+    s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;
+    // Only this setting is kept; the rest of the configuration is not our business and is not stored.
+    this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
+  }
+
+  async #readCatalog(generation: number | null): Promise<void> {
+    const res = await this.#optional(this.#json('/v1/models'));
+    if (res === null) return;
+    this.#generation = generation;
+    this.catalog = list(obj(res)['data']).map(obj).filter((m) => m['downloaded'] === true && str(m['id']))
+      .map((m) => ({ name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']) }));
+  }
+
+  #readModels(t: number, loaded: Obj[], samples: Sample[], recent: Obj | undefined, progress: Progress | null): void {
+    const s = this.state;
+    const metric = (model: string, name: string): number | null => samples.find((x) => x.name === name && x.labels['model_name'] === model)?.value ?? null;
+    const before = new Map(s.models.map((m) => [m.name, m]));
+    const from = this.#lastPoll ?? t;
+    const gap = this.#pollMs * 3;
+
+    const models = loaded.filter((m) => str(m['model_name'])).map((m): LoadedModel => {
+      const name: string = m['model_name'];
+      const opts = obj(m['recipe_options']);
+      const lastUse = num(m['last_use']);
+      const promptTokens = metric(name, 'lemonade_llamacpp_prompt_tokens_total');
+      const requests = metric(name, 'lemonade_model_requests_total');
+      const old = this.#seen.get(name);
+      const read = old?.promptTokens != null && promptTokens != null ? growth(old.promptTokens, promptTokens) : 0;
+      const finished = old?.requests != null && requests != null ? growth(old.requests, requests) : 0;
+      const used = old !== undefined && old.lastUse !== lastUse;
+      const busy = m['is_busy'] === true;
+      // `last_use` runs on the server's own clock, whose present is not told: the idle time is known once we see it move.
+      const usedAt = used || busy || (old === undefined && this.#lastPoll !== null) ? t : (old?.usedAt ?? null);
+      this.#seen.set(name, { lastUse, usedAt, promptTokens, requests });
+
+      const pinned = m['pinned'] === true;
+      const unloadsWhenIdle = !pinned && (typeof opts['auto_evict'] === 'boolean' ? opts['auto_evict'] : this.#autoUnload);
+      const idleSeconds = usedAt === null ? null : Math.round((t - usedAt) / 1000);
+      const bytes = num(m['memory_used_bytes']);
+
+      this.#store.touchSpan(s.id, name, 'loaded', old ? from : t, t, gap);
+      // Embedding requests are often shorter than one poll: the counters show the ones that health missed.
+      if (busy || read > 0 || finished > 0) this.#store.touchSpan(s.id, name, 'busy', old ? from : t, t, 0);
+      if (finished > 0) {
+        this.#store.addRequest({ t, node: s.id, model: name, count: finished, promptTokens: metric(name, 'lemonade_model_prompt_tokens'), outputTokens: metric(name, 'lemonade_model_output_tokens'), tps: metric(name, 'lemonade_model_tokens_per_second'), ttft: metric(name, 'lemonade_model_time_to_first_token_seconds') });
+      }
+      return {
+        name, type: str(m['type']) ?? 'unknown', device: str(m['device']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', status: str(m['status']) ?? 'unknown',
+        pinned, busy, contextTokens: num(opts['ctx_size']) ?? num(m['max_context_window']), memoryGb: bytes === null ? null : bytes / 2 ** 30,
+        launch: maskCommand(list(m['launch_command']).map(String)), idleSeconds, unloadsWhenIdle,
+        unloadsIn: unloadsWhenIdle && idleSeconds !== null && !busy ? Math.max(0, (num(opts['evict_idle_timeout']) ?? DEFAULT_IDLE_UNLOAD_S) - idleSeconds) : null,
+        readRate: old?.promptTokens != null && promptTokens != null && t > from ? (read * 1000) / (t - from) : null,
+        waiting: metric(name, 'lemonade_llamacpp_requests_deferred'),
+        progress: m === recent ? progress : null,
+      };
+    });
+
+    for (const m of models) if (!before.has(m.name) && this.#lastPoll !== null) this.#store.addEvent(t, s.id, 'loaded', m.name);
+    for (const [name, m] of before) {
+      if (models.some((x) => x.name === name)) continue;
+      this.#seen.delete(name);
+      // Within one poll and a second of its deadline, the unload is the idle one.
+      const idle = m.unloadsIn !== null && m.unloadsIn <= (t - from) / 1000 + this.#pollMs / 1000 + 1;
+      this.#store.addEvent(t, s.id, idle ? 'unloaded-idle' : 'unloaded', name);
+    }
+    s.models = models;
+  }
+}
+
+function catalogType(labels: string[]): string {
+  for (const [label, type] of [['embeddings', 'embedding'], ['embedding', 'embedding'], ['reranking', 'reranking'], ['transcription', 'transcription'], ['audio', 'transcription'], ['image', 'image'], ['tts', 'tts'], ['classification', 'classification']] as const) if (labels.includes(label)) return type;
+  return 'llm';
+}
+
+export class Fleet {
+  readonly nodes: NodeCollector[];
+  readonly store: Store;
+  #listeners = new Set<() => void>();
+  #timers = new Set<NodeJS.Timeout>();
+  #stopped = false;
+
+  constructor(config: Config, store: Store) {
+    this.store = store;
+    this.nodes = config.servers.map((s) => new NodeCollector(s, store, config.pollSeconds));
+  }
+
+  start(): void {
+    for (const n of this.nodes) void this.#loop(n);
+    const compact = (): void => { try { this.store.compact(Date.now()); } catch (e) { console.error('History clean-up failed:', e); } };
+    compact();
+    const timer = setInterval(compact, 60_000);
+    this.#timers.add(timer);
+  }
+
+  async #loop(node: NodeCollector): Promise<void> {
+    let wait = OFFLINE_RETRY_MS;
+    try {
+      wait = await node.poll();
+    } catch (e) {
+      console.error(`Reading ${node.state.id} failed:`, e);
+    }
+    if (this.#stopped) return;
+    for (const f of this.#listeners) f();
+    const timer = setTimeout(() => { this.#timers.delete(timer); void this.#loop(node); }, wait);
+    this.#timers.add(timer);
+  }
+
+  onChange(f: () => void): () => void { this.#listeners.add(f); return () => this.#listeners.delete(f); }
+  snapshot(): { t: number; nodes: NodeState[] } { return { t: Date.now(), nodes: this.nodes.map((n) => n.state) }; }
+
+  catalog(): CatalogModel[] {
+    const all = new Map<string, CatalogModel>();
+    for (const n of this.nodes) for (const m of n.catalog) {
+      const c = all.get(m.name) ?? { ...m, nodes: [] };
+      c.nodes.push(n.state.id);
+      all.set(m.name, c);
+    }
+    return [...all.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    for (const t of this.#timers) clearTimeout(t);
+  }
+}

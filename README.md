@@ -1,5 +1,61 @@
 # Lemonade Fleet
 
-Manage and monitor several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one place.
+A web console that shows several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers in one place: what is
+running, where, and how. This is an independent project, not affiliated with Lemonade's authors.
 
-Early development: nothing to install yet. This is an independent project, not affiliated with Lemonade's authors.
+Early development: this version only reads. Loading, unloading and pinning models come next.
+
+## What it shows
+
+- **A meter for each server:** CPU, GPU, NPU, GPU memory and RAM over the last two minutes.
+- **The loaded models:** device, context, pinned or not, how they were started, and the progress of the request being
+  served.
+- **Warnings** for the servers you mark as production: a model that will unload after a pause, no model loaded, no answer.
+- **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days.
+- **Every model on every server:** on disk or loaded.
+
+A figure that a server does not report is shown as "not reported", never as zero.
+
+## Try it without a Lemonade server
+
+You need Node.js 24 or later. There is nothing to install.
+
+    node test/demo.ts
+
+Then open http://127.0.0.1:13400.
+
+## Run it on your servers
+
+    cp fleet.example.json fleet.json    # then write your servers in it
+    node src/main.ts
+
+With Docker, start from `compose.example.yaml`.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |
+| `allowedHosts` | Names, besides `localhost` and IP addresses, by which browsers may reach it | none |
+| `database` | The history file | `data/fleet.db` |
+| `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
+| `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
+| `servers[].production` | What depends on this server; turns its warnings on | none |
+| `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
+
+**The console has no login yet.** Keep it on your own machine or on a network you trust.
+
+## Good to know
+
+- It sends only `GET` requests, and it is not a proxy: if it stops, your models keep answering.
+- Lemonade counts a read of `/v1/slots` as a use of the model, which would keep idle models loaded. The console asks for
+  it only while that model is already answering.
+- `/v1/slots` describes only the model used last, so the progress of a request is shown for that one. The others show
+  that they are answering.
+- Lemonade does not count embedding and reranking requests. The console notices them through the token counters of
+  llama.cpp, so they appear in the timeline but not in the list of requests.
+- RAM is what the Lemonade process sees. In a container, that is the container's memory.
+- The time to the idle unload is known only after the console has seen the model used once.
+
+## Development
+
+    npm ci
+    npm run check    # type check and tests

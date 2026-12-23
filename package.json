@@ -1,0 +1,19 @@
+{
+  "name": "lemonade-fleet",
+  "version": "0.1.0",
+  "description": "Monitor several Lemonade servers from one place",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "demo": "node test/demo.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'test/*.test.ts'",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 13400 },
+  "database": "data/fleet.db",
+  "pollSeconds": 2,
+  "servers": [
+    { "id": "alfa", "name": "Alfa", "url": "http://192.0.2.10:13305" },
+    { "id": "bravo", "name": "Bravo", "url": "http://192.0.2.11:13305", "production": "Search service", "apiKeyEnv": "BRAVO_API_KEY" }
+  ]
+}

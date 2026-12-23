@@ -1,0 +1,12 @@
+# In fleet.json set "listen": { "host": "0.0.0.0" }, so that the port below can reach the console in its container.
+services:
+  lemonade-fleet:
+    build: .
+    restart: unless-stopped
+    # The console has no login yet. Leave it on this machine, or put it only on a network you trust.
+    ports: ["127.0.0.1:13400:13400"]
+    volumes:
+      - ./fleet.json:/config/fleet.json:ro
+      - data:/app/data
+volumes:
+  data:
