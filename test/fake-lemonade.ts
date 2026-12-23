@@ -15,6 +15,8 @@ export class FakeLemonade {
   version = '2026.47.1';
   generation = 1;
   npu = false;
+  /** State of each backend that runs on an NPU. */
+  npuBackends: Record<string, string> = {};
   gpuName = 'Radeon Test';
   gpuTotal = 64;
   ramTotal = 16;
@@ -36,7 +38,7 @@ export class FakeLemonade {
       '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
       '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
-      '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } } }),
+      '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } }, recipes: { llamacpp: { backends: { vulkan: { state: 'installed' } } }, ...Object.fromEntries(Object.entries(this.npuBackends).map(([r, state]) => [r, { backends: { npu: { state } } }])) } }),
       '/internal/config': () => ({ auto_evict: this.autoEvict, private_setting: 'must-not-leak' }),
       '/v1/models': () => ({ data: this.onDisk.map((m) => ({ downloaded: true, ...m })) }),
       '/v1/slots': () => { if (recent) recent.lastUse += 1; return this.slots; },

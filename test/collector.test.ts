@@ -163,6 +163,20 @@ test('lists only the models that are on disk, and reads them again when they cha
   assert.equal(node.catalog.length, 0);
 });
 
+test('tells an NPU that no backend can use from one that some backend can', async () => {
+  const read = async (npuBackends: Record<string, string>): Promise<boolean> => {
+    fake.npu = true;
+    fake.npuBackends = npuBackends;
+    const n = new NodeCollector({ id: 'x', name: 'X', url }, store, 2, () => now);
+    await n.poll();
+    assert.equal(n.state.hasNpu, true);
+    return n.state.npuUsable;
+  };
+  assert.equal(await read({ flm: 'unsupported', whispercpp: 'unsupported' }), false);
+  assert.equal(await read({ flm: 'installable', whispercpp: 'unsupported' }), true);
+  assert.equal(await read({}), true, 'nothing said is not a no');
+});
+
 test('helpers', () => {
   assert.equal(growth(10, 15), 5);
   assert.equal(growth(10, 3), 3);

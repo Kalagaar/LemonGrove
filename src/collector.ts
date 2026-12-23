@@ -65,7 +65,7 @@ export class NodeCollector {
     this.#now = now;
     this.state = {
       id: server.id, name: server.name, production: server.production ?? null, online: false, lastSeen: null, error: 'Not read yet',
-      version: null, os: null, processor: null, gpuName: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, meters: { ...NO_METERS }, models: [],
+      version: null, os: null, processor: null, gpuName: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
     };
   }
 
@@ -151,6 +151,8 @@ export class NodeCollector {
     const ram = parseFloat(String(info['Physical Memory'] ?? ''));
     if (Number.isFinite(ram)) s.ramTotal = ram;
     s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;
+    const npuBackends = Object.values(obj(info['recipes'])).map((r) => obj(obj(obj(r)['backends'])['npu'])['state']).filter((x) => x !== undefined);
+    s.npuUsable = npuBackends.length === 0 || npuBackends.some((x) => x !== 'unsupported');
     // Only this setting is kept; the rest of the configuration is not our business and is not stored.
     this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
   }

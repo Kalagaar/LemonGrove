@@ -76,7 +76,7 @@ function activity(m) {
   return `<div class="sub num">${read}${m.unloadsIn === null ? '' : ` · unloads in ${mmss(m.unloadsIn)}`}</div>`;
 }
 const facts = (m) => esc([m.type, m.device.toUpperCase(), m.memoryGb === null ? null : `${m.memoryGb.toFixed(1)} GB`, m.pinned ? 'pinned' : 'not pinned'].filter(Boolean).join(' · '));
-const hardware = (n) => esc([n.gpuName, n.hasNpu ? 'NPU' : null, n.version].filter(Boolean).join(' · ') || 'Not read yet');
+const hardware = (n) => esc([n.gpuName, n.hasNpu && n.npuUsable ? 'NPU' : null, n.version].filter(Boolean).join(' · ') || 'Not read yet');
 const setPill = (el, n) => { const [cls, text] = status(n); el.className = `pill ${cls}`; el.textContent = text; };
 
 function fleetView() {
@@ -114,9 +114,9 @@ function paintMeters(root, n, target) {
     const el = $(`[data-meter=${k}]`, root);
     drawChart(el, n.id, k, max);
     // Many Lemonade versions find the NPU but cannot measure it: "not reported" alone would read as a missing NPU.
-    const unmeasured = k === 'npu' && n.meters.npu == null;
-    el.classList.toggle('none', unmeasured);
-    target(el).textContent = unmeasured ? 'present, use not measured' : value(n.meters[k], max, unit);
+    const note = k !== 'npu' ? null : !n.npuUsable ? 'not usable by Lemonade' : n.meters.npu == null ? 'present, use not measured' : null;
+    el.classList.toggle('none', note !== null);
+    target(el).textContent = note ?? value(n.meters[k], max, unit);
   }
 }
 

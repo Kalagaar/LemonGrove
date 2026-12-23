@@ -52,6 +52,8 @@ export interface NodeState {
   gpuMemTotal: number | null;
   ramTotal: number | null;
   hasNpu: boolean;
+  /** False when the server says that none of its backends can run on this NPU. */
+  npuUsable: boolean;
   meters: Meters;
   models: LoadedModel[];
 }

@@ -11,7 +11,7 @@ function make(names: number[], models: FakeModel[], over: Partial<FakeLemonade> 
   return Object.assign(new FakeLemonade(), { onDisk: names.map((i) => ({ id: disk[i]![0], size: disk[i]![1], labels: [disk[i]![2]] })), models, ...over });
 }
 const servers = [
-  make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', pinned: true, ctx: 32768 }), model('bge-reranker-v2-m3', { type: 'reranking', pinned: true })], { gpuName: 'Radeon 780M', gpuTotal: 47, npu: true }),
+  make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', pinned: true, ctx: 32768 }), model('bge-reranker-v2-m3', { type: 'reranking', pinned: true })], { gpuName: 'Radeon 780M', gpuTotal: 47, npu: true, npuBackends: { flm: 'unsupported' } }),
   make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', ctx: 32768 })], { gpuName: 'Radeon 780M', gpuTotal: 70 }),
   make([0, 2], [model('LFM2.5-1.2B-FLM', { device: 'npu', recipe: 'flm', pinned: true })], { gpuName: 'Radeon 890M', gpuTotal: 70, npu: true, ramTotal: 32 }),
   make([0, 1, 2, 3], [model('Gemma-4-26B-A4B', { pinned: true, ctx: 131072 })], { gpuName: 'Radeon 8060S', gpuTotal: 111, npu: true, ramTotal: 128, version: '2026.50.2' }),
@@ -32,7 +32,7 @@ setInterval(() => {
       s.slots = [{ is_processing: true, n_prompt_tokens: j.prompt, n_prompt_tokens_processed: j.read, next_token: [{ n_decoded: Math.round(j.written) }] }];
       if (j.read >= j.prompt && j.written >= j.goal) { jobs.delete(m); m.busy = false; m.outputTokens = Math.round(j.written); if (m.type === 'llm') m.requests++; }
     }
-    s.stats = { cpu: gpu || npu ? between(12, 30) : between(1, 7), gpu: gpu || between(0, 3), npu: s.npu && s !== servers[0] ? npu : null, vram: 0.3 + s.models.length * 3, ram: s.ramTotal > 64 ? 17 : 0.1, tps };
+    s.stats = { cpu: gpu || npu ? between(12, 30) : between(1, 7), gpu: gpu || between(0, 3), npu: s.npu && s !== servers[0] && s !== servers[3] ? npu : null, vram: 0.3 + s.models.length * 3, ram: s.ramTotal > 64 ? 17 : 0.1, tps };
   }
 }, 1000);
 
