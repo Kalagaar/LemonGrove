@@ -113,7 +113,10 @@ function paintMeters(root, n, target) {
   for (const [k, , max, unit] of kinds(n)) {
     const el = $(`[data-meter=${k}]`, root);
     drawChart(el, n.id, k, max);
-    target(el).textContent = value(n.meters[k], max, unit);
+    // Many Lemonade versions find the NPU but cannot measure it: "not reported" alone would read as a missing NPU.
+    const unmeasured = k === 'npu' && n.meters.npu == null;
+    el.classList.toggle('none', unmeasured);
+    target(el).textContent = unmeasured ? 'present, use not measured' : value(n.meters[k], max, unit);
   }
 }
 

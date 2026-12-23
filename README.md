@@ -52,6 +52,7 @@ With Docker, start from `compose.example.yaml`.
   that they are answering.
 - Lemonade does not count embedding and reranking requests. The console notices them through the token counters of
   llama.cpp, so they appear in the timeline but not in the list of requests.
+- Some Lemonade versions find an NPU but cannot measure its use. The console then says so, and shows no meter for it.
 - RAM is what the Lemonade process sees. In a container, that is the container's memory.
 - The time to the idle unload is known only after the console has seen the model used once.
 
