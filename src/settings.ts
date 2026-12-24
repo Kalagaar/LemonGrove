@@ -53,8 +53,8 @@ export class Settings {
   update(id: string, input: Obj, who?: string): void {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
-    const show = (v: unknown): string => (Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
-    const what = (['name', 'url', 'machine', 'production', 'alerts'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
+    const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
+    const what = (['name', 'url', 'machine', 'production', 'alerts', 'commands'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
     if (!what.length) return;
     this.#servers = this.#servers.map((s) => (s.id === id ? now : s));
@@ -138,6 +138,7 @@ export class Settings {
     const out: Omit<ServerConfig, 'id'> = { name, url, alerts: ALERTS.filter((a) => (given as Alert[]).includes(a)) };
     if (machine) out.machine = machine;
     if (production) out.production = production;
+    if (input['commands'] === undefined ? old?.commands : input['commands'] === true) out.commands = true;
     const key = text('apiKey', 'API key', 500);
     if (key) {
       if (!/^[\x21-\x7e]+$/.test(key)) throw new Refused('The API key holds characters that cannot be sent');

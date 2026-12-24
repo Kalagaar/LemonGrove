@@ -47,6 +47,6 @@ test('finds the engine a model runs on', () => {
 
 test('a server that says little leaves blanks, not zeros', () => {
   const s = readSpecs({ devices: { nvidia_gpu: [{ available: false, name: 'Absent GPU' }] } });
-  assert.deepEqual(s, { cpu: null, cores: null, threads: null, gpus: [], npuFamily: null, os: null, osDetail: null, diskFree: null, diskTotal: null, engines: [] });
+  assert.deepEqual(s, { cpu: null, cores: null, threads: null, gpus: [], sharedMemory: false, npuFamily: null, os: null, osDetail: null, diskFree: null, diskTotal: null, engines: [] });
   assert.deepEqual(readSpecs(null), s);
 });

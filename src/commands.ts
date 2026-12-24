@@ -1,0 +1,193 @@
+import type { Fleet, NodeCollector, Resident } from './collector.ts';
+import { Refused } from './settings.ts';
+import type { CommandRecord } from './types.ts';
+
+export const ACTIONS = ['load', 'unload', 'pin', 'unpin'] as const;
+export type Action = typeof ACTIONS[number];
+type Obj = Record<string, unknown>;
+
+/** What a command would do now, told before it is sent. */
+export interface Plan {
+  action: Action;
+  model: string;
+  /** Why it cannot be done. Nothing is sent. */
+  refusal: string | null;
+  effects: string[];
+  warnings: string[];
+  /** The models that leave the memory if all goes well. They are sent back with the order, which holds only for these. */
+  unloads: string[];
+  /** The name to type first, on a server that production depends on. */
+  confirm: string | null;
+}
+
+/** Loading a big model from a slow disk takes minutes. */
+const LOAD_MS = 20 * 60_000;
+/** An unload waits for the answers under way. */
+const OTHER_MS = 5 * 60_000;
+/** A type inside a sentence. */
+const word = (type: string): string => (type === 'llm' ? 'LLM' : type);
+const names = (list: { name: string }[]): string => list.map((m) => m.name).join(', ');
+
+/**
+ * What Lemonade unloads by itself to load a model, in its own order (router.cpp, 2026.51.5): first what cannot share the
+ * machine or the NPU, pinned or not; then, when the places for that type are over, the unpinned one used least recently.
+ */
+export function makeRoom(wanted: { type: string; recipe: string; npu: boolean }, loaded: Resident[], places: number | null): { unloads: Resident[]; full: Resident[] | null } {
+  const local = loaded.filter((m) => m.recipe !== 'cloud');
+  const onNpu = (m: Resident): boolean => m.device.includes('npu');
+  const unloads = local.filter((m) =>
+    wanted.recipe === 'halogen' || m.recipe === 'halogen'
+    || (wanted.recipe === 'flm' ? onNpu(m) && (m.recipe !== 'flm' || m.type === wanted.type) : wanted.npu && onNpu(m)));
+  const same = local.filter((m) => m.type === wanted.type && !m.helper && !unloads.includes(m));
+  if (places === null || places < 0 || same.length < places) return { unloads, full: null };
+  const free = same.filter((m) => !m.pinned).sort((a, b) => a.lastUse - b.lastUse)[0];
+  return free ? { unloads: [...unloads, free], full: null } : { unloads, full: same };
+}
+
+/** The orders to the Lemonade servers. Everything else in this program only reads them. */
+export class Commands {
+  #fleet: Fleet;
+  #busy = new Set<string>();
+
+  constructor(fleet: Fleet) {
+    this.#fleet = fleet;
+    fleet.store.interruptCommands(Date.now());
+  }
+
+  view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean }[]; recent: CommandRecord[] } {
+    const node = this.#node(id);
+    const loaded = new Set(node.state.models.map((m) => m.name));
+    return {
+      models: node.catalog.filter((m) => m.loadable && !loaded.has(m.name)).map(({ name, type, sizeGb, pinned }) => ({ name, type, sizeGb, pinned })),
+      recent: this.#fleet.store.commands(id, 20),
+    };
+  }
+
+  async plan(id: string, action: unknown, model: unknown): Promise<Plan> { return (await this.#check(this.#node(id), action, model)).plan; }
+
+  async #check(node: NodeCollector, action: unknown, model: unknown): Promise<{ plan: Plan; loaded: Resident[] }> {
+    if (!ACTIONS.includes(action as Action)) throw new Refused('Unknown command');
+    // Lemonade takes an unload without a name as "unload everything".
+    if (typeof model !== 'string' || !model.trim()) throw new Refused('Choose a model');
+    if (!node.state.commands) throw new Refused(`Commands are off for ${node.state.name}: turn them on in Settings`);
+    return this.#look(node, action as Action, model);
+  }
+
+  /** Checks again, on what the server says now, then sends. It returns at once: loading can take minutes. */
+  async run(input: Obj, who: string): Promise<void> {
+    const node = this.#node(String(input['node'] ?? ''));
+    const s = node.state;
+    if (this.#busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
+    this.#busy.add(s.id);
+    try {
+      const { plan, loaded } = await this.#check(node, input['action'], input['model']);
+      if (plan.refusal) throw new Refused(plan.refusal);
+      const seen = Array.isArray(input['unloads']) ? input['unloads'] : [];
+      if (seen.length !== plan.unloads.length || plan.unloads.some((m) => !seen.includes(m))) throw new Refused('Something changed on the server since you looked. Read the effects again, then confirm');
+      if (plan.confirm && input['confirm'] !== plan.confirm) throw new Refused(`Type ${plan.confirm} to confirm: ${s.production} depends on this server`);
+      const pinned = plan.action === 'load' && typeof input['pinned'] === 'boolean' ? input['pinned'] : undefined;
+      const t = Date.now();
+      const record = this.#fleet.store.startCommand({ t, node: s.id, model: plan.model, action: plan.action, who });
+      s.command = { action: plan.action, model: plan.model, who, since: t };
+      this.#fleet.changed();
+      void this.#send(node, plan, pinned, loaded, record);
+    } catch (e) {
+      this.#busy.delete(s.id);
+      throw e;
+    }
+  }
+
+  async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number): Promise<void> {
+    let error: string | null = null;
+    try {
+      const body = { model_name: plan.model };
+      if (plan.action === 'load') await node.order('/v1/load', pinned === undefined ? body : { ...body, pinned }, LOAD_MS);
+      else if (plan.action === 'unload') await node.order('/v1/unload', body, OTHER_MS);
+      else await node.order('/internal/pin', { ...body, pinned: plan.action === 'pin' }, OTHER_MS);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      if (plan.action === 'load') error += await this.#lost(node, before);
+    }
+    try {
+      this.#fleet.store.endCommand(record, Date.now(), error);
+    } catch (e) { console.error('A command could not be recorded:', e); }
+    node.state.command = null;
+    this.#busy.delete(node.state.id);
+    this.#fleet.readNow(node);
+    this.#fleet.changed();
+  }
+
+  /** A failed load can have emptied the server: say what is missing, as nobody else will. */
+  async #lost(node: NodeCollector, before: Resident[]): Promise<string> {
+    if (!before.length) return '';
+    try {
+      const now = new Set((await node.residents()).loaded.map((m) => m.name));
+      const gone = before.filter((m) => !now.has(m.name));
+      return gone.length ? `. No longer loaded: ${names(gone)}` : '. The other models are still loaded';
+    } catch { return '. The server does not say which models are still loaded'; }
+  }
+
+  #node(id: string): NodeCollector {
+    const node = this.#fleet.nodes.find((n) => n.state.id === id);
+    if (!node) throw new Refused('This server is no longer in the list: reload the page');
+    return node;
+  }
+
+  async #look(node: NodeCollector, action: Action, model: string): Promise<{ plan: Plan; loaded: Resident[] }> {
+    const s = node.state;
+    const plan: Plan = { action, model, refusal: null, effects: [], warnings: [], unloads: [], confirm: s.production && action !== 'pin' ? s.name : null };
+    let seen: Awaited<ReturnType<NodeCollector['residents']>>;
+    try { seen = await node.residents(); } catch { return { plan: { ...plan, refusal: `${s.name} does not answer now` }, loaded: [] }; }
+    const { loaded, places } = seen;
+    const it = loaded.find((m) => m.name === model);
+    const saved = node.catalog.find((m) => m.name === model);
+    const no = (refusal: string): { plan: Plan; loaded: Resident[] } => ({ plan: { ...plan, refusal }, loaded });
+    const waits = (m: Resident[]): string => `${names(m)} ${m.length === 1 ? 'is' : 'are'} answering now. Lemonade waits for the end of it, and until then it may not answer anyone else.`;
+
+    if (action === 'load') {
+      if (it) return no(`${model} is already loaded`);
+      // Asked to load a model it does not have, Lemonade downloads it.
+      if (!saved) return no(`${model} is not on the disk of ${s.name}`);
+      if (!saved.loadable) return no(`${model} is not a model that can be loaded by itself`);
+      const limit = places[saved.type] ?? null;
+      const room = makeRoom(saved, loaded, limit);
+      if (room.full) return no(`${s.name} keeps ${limit} ${word(saved.type)} model${limit === 1 ? '' : 's'} at a time, and ${names(room.full)} ${room.full.length === 1 ? 'is' : 'are'} pinned. Unpin or unload one first`);
+      plan.unloads = room.unloads.map((m) => m.name);
+      if (room.unloads.length) plan.effects.push(`${names(room.unloads)} will be unloaded to make room.`);
+      const busy = room.unloads.filter((m) => m.busy);
+      if (busy.length) plan.warnings.push(waits(busy));
+      const pinned = room.unloads.filter((m) => m.pinned);
+      if (pinned.length) plan.warnings.push(`${names(pinned)} ${pinned.length === 1 ? 'is' : 'are'} pinned, but cannot share the hardware with this model.`);
+      const { gpuMem } = s.meters;
+      const free = s.gpuMemTotal !== null && gpuMem !== null ? Math.max(0, s.gpuMemTotal - gpuMem) : null;
+      if (saved.sizeGb !== null) {
+        plan.effects.push(`The model is ${saved.sizeGb.toFixed(1)} GB on disk${free === null ? '' : `, and ${free.toFixed(1)} GB of GPU memory are free now`}. Its context takes memory on top.`);
+        if (free !== null && saved.sizeGb > free) plan.warnings.push(room.unloads.length ? 'It fits only if the unload frees enough memory.' : 'It does not fit in the free GPU memory.');
+      }
+      if (s.specs?.sharedMemory) plan.effects.push('This GPU uses the RAM of the machine, which other programs use too: this console does not see how much of it they take.');
+      const risk = loaded.filter((m) => m.recipe !== 'cloud' && !room.unloads.includes(m));
+      if (risk.length) plan.warnings.push(`If the loading fails, Lemonade unloads everything, pinned models too, and tries once more. At risk: ${names(risk)}.`);
+      return { plan, loaded };
+    }
+
+    if (!it) return no(`${model} is not loaded`);
+    if (action === 'unload') {
+      plan.unloads = [model];
+      plan.effects.push('It leaves the memory. The next request for it waits while it loads again.');
+      if (it.pinned) plan.warnings.push('It is pinned: someone wanted it always ready.');
+      if (it.busy) plan.warnings.push(waits([it]));
+      return { plan, loaded };
+    }
+    if (it.pinned === (action === 'pin')) return no(`${model} is already ${it.pinned ? 'pinned' : 'not pinned'}`);
+    if (action === 'pin') {
+      plan.effects.push('Lemonade no longer unloads it after a pause or to make room.', 'It holds until the model is unloaded or the server restarts.');
+      const limit = places[it.type] ?? -1;
+      const others = loaded.filter((m) => m !== it && m.type === it.type && m.pinned && !m.helper).length;
+      if (limit > 0 && others + 1 >= limit) plan.warnings.push(`Every place for ${word(it.type)} models is then taken: requests for another one will fail.`);
+    } else {
+      plan.effects.push(`Lemonade can unload it to make room${s.models.find((m) => m.name === model)?.unloadsWhenIdle || node.unloadsWhenIdle ? ', and after a pause without requests' : ''}.`);
+      if (saved?.pinned) plan.effects.push('Its saved options pin it: it is pinned again the next time it loads.');
+    }
+    return { plan, loaded };
+  }
+}

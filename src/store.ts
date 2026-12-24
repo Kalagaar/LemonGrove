@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Meters, RequestRecord, Speed } from './types.ts';
+import type { CommandRecord, Meters, RequestRecord, Speed } from './types.ts';
 
 export type SpanKind = 'loaded' | 'busy';
 export interface Span { node: string; model: string; kind: SpanKind; start: number; end: number }
@@ -36,6 +36,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS event_t ON event (t);
       CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS change (id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
+      CREATE TABLE IF NOT EXISTS command (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, action TEXT, who TEXT, ended INTEGER, error TEXT);
       CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, user TEXT, created INTEGER, seen INTEGER, address TEXT, agent TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
       CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
@@ -126,6 +127,19 @@ export class Store {
     this.#db.prepare('DELETE FROM session WHERE user = ? AND id = coalesce(?, id) AND id IS NOT ?').run(user, which.only ?? null, which.except ?? null);
   }
 
+  startCommand(c: Omit<CommandRecord, 'ended' | 'error'>): number {
+    return Number(this.#db.prepare('INSERT INTO command (t, node, model, action, who) VALUES (?,?,?,?,?)').run(c.t, c.node, c.model, c.action, c.who).lastInsertRowid);
+  }
+
+  endCommand(id: number, ended: number, error: string | null): void { this.#db.prepare('UPDATE command SET ended = ?, error = ? WHERE id = ?').run(ended, error, id); }
+
+  /** At the start: nobody waits any more for the answers to the commands of the previous run. */
+  interruptCommands(t: number): void { this.#db.prepare(`UPDATE command SET ended = ?, error = 'The console stopped before the answer' WHERE ended IS NULL`).run(t); }
+
+  commands(node: string, limit: number): CommandRecord[] {
+    return this.#db.prepare('SELECT t, node, model, action, who, ended, error FROM command WHERE node = ? ORDER BY id DESC LIMIT ?').all(node, limit) as unknown as CommandRecord[];
+  }
+
   #together(work: () => void): void {
     this.#db.exec('BEGIN');
     try { work(); this.#db.exec('COMMIT'); } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
@@ -150,6 +164,7 @@ export class Store {
       this.#db.prepare('DELETE FROM minute WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM command WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM request WHERE t < ?').run(end);
     });
   }

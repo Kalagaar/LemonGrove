@@ -37,6 +37,8 @@ export interface Specs {
   cores: number | null;
   threads: number | null;
   gpus: { name: string; family: string | null }[];
+  /** True when a GPU uses the machine's own RAM. */
+  sharedMemory: boolean;
   npuFamily: string | null;
   os: string | null;
   osDetail: string | null;
@@ -91,6 +93,21 @@ export interface NodeState {
   npuUsable: boolean;
   meters: Meters;
   models: LoadedModel[];
+  /** True when an administrator lets this console give orders to the server. */
+  commands: boolean;
+  /** The order under way. */
+  command: { action: string; model: string; who: string; since: number } | null;
+}
+/** An order given from this console, and how it ended. */
+export interface CommandRecord {
+  t: number;
+  node: string;
+  model: string;
+  action: string;
+  who: string;
+  /** Null while it is under way. */
+  ended: number | null;
+  error: string | null;
 }
 export interface CatalogModel {
   name: string;

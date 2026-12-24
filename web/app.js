@@ -1,3 +1,4 @@
+import { commandDialog } from './commands.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
 import { paintSettings, settingsView } from './settings.js';
@@ -16,6 +17,7 @@ let history = null;
 let catalog = [];
 let requests = [];
 let speeds = [];
+let orders = { models: [], recent: [] }; // what can be loaded on the server shown, and the latest commands
 let paused = false;
 let session = null; // who is looking
 let drawn = '';
@@ -136,6 +138,10 @@ function engineTable(n) {
   return (n.specs?.engines ?? []).map((e) => [e, used(e)]).sort(([a, x], [b, y]) => y - x || a.name.localeCompare(b.name) || a.on.localeCompare(b.on))
     .map(([e, u]) => `<tr class="num"><td>${esc(e.name)}</td><td>${esc(e.on)}</td><td>${esc(e.version ?? NONE)}</td><td>${u ? `<span class="ok">● Running ${plural(u, 'model')}</span>` : e.updateNeeded ? '<span class="warn">▲ Update needed before use</span>' : 'Installed'}</td></tr>`).join('') || `<tr><td colspan="4" class="sub">${NONE}</td></tr>`;
 }
+const VERB = { load: ['Loading', 'Loaded'], unload: ['Unloading', 'Unloaded'], pin: ['Pinning', 'Pinned'], unpin: ['Unpinning', 'Unpinned'] };
+const mayCommand = (n) => n.commands && session.user?.role === 'admin';
+/** The command under way, in the card of the server and in its page. */
+const underWay = (n) => (n.command ? `<div class="order"><div class="r"><span>${VERB[n.command.action][0]} ${esc(n.command.model)}</span><span class="sub num">${mmss(Math.max(0, Math.round((fleet.t - n.command.since) / 1000)))} · by ${esc(n.command.who)}</span></div><div class="pb any"><i></i></div></div>` : '');
 const setPill = (el, n) => { const [cls, text] = status(n); el.className = `pill ${cls}`; el.textContent = text; };
 
 function fleetView() {
@@ -167,7 +173,7 @@ function paintFleet() {
     $('[data-about]', card).innerHTML = n.specs || n.version ? about(n) : '';
     if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
     paintMeters(card, n, (el) => el.lastElementChild);
-    $('.models', card).innerHTML = n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${speedOf(n.id, m.name) ? `${icon('speed', 'Typical speed reached')}<span class="num"> ${rate(speedOf(n.id, m.name).typical)}</span> · ` : ''}${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>';
+    $('.models', card).innerHTML = underWay(n) + (n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${speedOf(n.id, m.name) ? `${icon('speed', 'Typical speed reached')}<span class="num"> ${rate(speedOf(n.id, m.name).typical)}</span> · ` : ''}${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>');
   }
 }
 function paintMeters(root, n, target, full) {
@@ -210,10 +216,16 @@ function nodeView(n) {
     <div class="card about full" data-about></div>
     ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
     <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's. Tokens read are averaged between two readings, and only llama.cpp reports them.</p>
-    <section><div class="sh"><h2>Loaded models</h2></div><div class="card">${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
+    <section><div class="sh"><h2>Loaded models</h2>${mayCommand(n) ? '<button class="btn main" data-order="load">Load a model</button>' : session.user?.role === 'admin' ? '<span class="sub">This console only reads this server. To load, unload and pin, turn its commands on in <a href="#settings">Settings</a>.</span>' : ''}</div><div class="card"><div id="underway"></div>${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${mayCommand(n) ? '<div class="acts"><button class="btn" data-order="pin"></button><button class="btn" data-order="unload">Unload</button></div>' : ''}${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
+    <section id="orders" hidden><div class="sh"><h2>Latest commands</h2><span class="sub">Given from this console</span></div><div class="card"><ul class="log"></ul></div></section>
     <section><div class="sh"><h2>Speed reached</h2><span class="sub">Tokens written per second, measured on real answers of the last ${plural(fleet.historyDays, 'day')}</span></div><div class="card" id="speeds"></div></section>
     <section><div class="sh"><h2>Installed engines</h2></div><div class="card scroll"><table><thead><tr><th>Engine</th><th>Runs on</th><th>Version</th><th>State</th></tr></thead><tbody id="engines"></tbody></table></div></section>
     <section><div class="sh"><h2>Latest requests</h2><span class="sub">Chat and completions only: Lemonade does not count embeddings and reranking</span></div><div class="card scroll"><table><thead><tr><th>Model</th><th>Finished</th><th>Requests</th><th>Prompt tokens</th><th>Written</th><th>Speed</th><th>First token</th></tr></thead><tbody id="requests"></tbody></table></div></section>`;
+  for (const b of document.querySelectorAll('[data-order]')) b.onclick = () => {
+    const now = fleet.nodes.find((x) => x.id === n.id);
+    const m = now?.models.find((x) => x.name === b.closest('[data-model]')?.dataset.model);
+    if (now) void commandDialog(now, b.dataset.order === 'pin' ? (m?.pinned ? 'unpin' : 'pin') : b.dataset.order, m?.name, refresh);
+  };
   for (const plot of document.querySelectorAll('.plot')) {
     const key = plot.closest('[data-meter]').dataset.meter;
     const cur = $('.cur', plot);
@@ -246,8 +258,15 @@ function paintNode(n) {
     n.models.forEach((m, i) => {
       $('[data-facts]', rows[i]).innerHTML = (m.contextTokens ? `context ${int(m.contextTokens)} · ` : '') + facts(m, true);
       $('[data-activity]', rows[i]).innerHTML = activity(m);
+      const pin = $('[data-order=pin]', rows[i]);
+      const label = m.pinned ? 'Unpin' : 'Pin in memory';
+      if (pin && pin.dataset.label !== label) { pin.dataset.label = label; pin.innerHTML = icon(m.pinned ? 'unpinned' : 'pinned') + label; }
     });
+    $('#underway').innerHTML = underWay(n);
+    for (const b of document.querySelectorAll('[data-order]')) b.disabled = n.command !== null;
   }
+  $('#orders').hidden = !orders.recent.length;
+  $('#orders .log').innerHTML = orders.recent.map((c) => `<li><span class="sub num">${new Date(c.t).toLocaleString('en-GB')}</span><span>${c.error ? `<span class="bad">▲ ${VERB[c.action][0]} ${esc(c.model)} failed.</span> ${esc(c.error)}` : `${VERB[c.action][c.ended ? 1 : 0]} ${esc(c.model)}${c.ended ? '' : '…'}`} <span class="sub">by ${esc(c.who)}${c.ended && c.ended - c.t >= 1000 ? `, in ${mmss(Math.round((c.ended - c.t) / 1000))}` : ''}</span></span></li>`).join('');
   $('#requests').innerHTML = requests.map((r) => `<tr class="num"><td>${esc(r.model)}</td><td>${new Date(r.t).toLocaleString('en-GB')}</td><td>${r.count}</td><td>${r.promptTokens == null ? NONE : int(r.promptTokens)}</td><td>${r.outputTokens == null ? NONE : int(r.outputTokens)}</td><td>${r.tps == null ? NONE : `${r.tps.toFixed(1)} tokens/s`}</td><td>${r.ttft == null ? NONE : `${r.ttft.toFixed(2)} s`}</td></tr>`).join('') || '<tr><td colspan="7" class="sub">None recorded yet.</td></tr>';
 }
 
@@ -269,7 +288,7 @@ const current = () => { const h = location.hash.slice(1); return { models: h ===
 function render() {
   if (!fleet) return;
   const { models, node, settings } = current();
-  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
     for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
@@ -287,7 +306,7 @@ async function refresh() {
   try {
     speeds = await get('api/speeds');
     if (models) catalog = await get('api/models');
-    else if (node) requests = await get(`api/requests?node=${encodeURIComponent(node.id)}`);
+    else if (node) [requests, orders] = await Promise.all(['requests', 'commands'].map((x) => get(`api/${x}?node=${encodeURIComponent(node.id)}`)));
     else { history = await get('api/history'); paintTimeline(); }
     render();
   } catch (e) { console.warn(e); }
@@ -337,6 +356,7 @@ async function start() {
     if (barrier() !== closed) { location.reload(); return; }
     if (closed) return;
     requests = [];
+    orders = { models: [], recent: [] };
     render();
     void refresh();
     scrollTo(0, 0);

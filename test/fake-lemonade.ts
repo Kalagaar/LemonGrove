@@ -7,12 +7,19 @@ export interface FakeModel {
 }
 export const model = (name: string, over: Partial<FakeModel> = {}): FakeModel => ({ name, type: 'llm', pinned: false, busy: false, lastUse: 1000, promptTokens: 0, requests: 0, outputTokens: 0, ...over });
 
-/** A stand-in for one Lemonade server. It answers the read routes the console uses and records every call. */
+/** A stand-in for one Lemonade server. It answers the routes the console uses as 2026.51.5 does, and records every call. */
 export class FakeLemonade {
   models: FakeModel[] = [];
   /** Models no longer loaded, whose counters the server still reports. */
   past: FakeModel[] = [];
-  onDisk: { id: string; size: number; labels: string[]; downloaded?: boolean }[] = [];
+  onDisk: { id: string; size: number; labels: string[]; downloaded?: boolean; recipe?: string; recipe_options?: Record<string, unknown> }[] = [];
+  /** How many models of each type it keeps. */
+  places = 1;
+  /** Models whose loading fails, as when the memory is not enough. */
+  unloadable = new Set<string>();
+  loadMs = 0;
+  adminKey: string | null = null;
+  orders: { path: string; body: any }[] = [];
   autoEvict = true;
   version = '2026.47.1';
   generation = 1;
@@ -36,10 +43,11 @@ export class FakeLemonade {
     const send = (status: number, body: unknown): void => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
     if (this.apiKey && req.headers.authorization !== `Bearer ${this.apiKey}`) return send(401, { error: 'Invalid or missing API key' });
     if (this.broken.has(path)) return send(500, { error: 'broken' });
+    if (req.method === 'POST') { let text = ''; req.on('data', (part) => { text += part; }).on('end', () => void this.#order(path, JSON.parse(text), req.headers.authorization, send)); return; }
     if (path === '/metrics') { res.writeHead(200, { 'content-type': 'text/plain' }).end(this.#metrics()); return; }
     const recent = this.models.toSorted((a, b) => b.lastUse - a.lastUse)[0];
     const routes: Record<string, () => unknown> = {
-      '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
+      '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, max_models: Object.fromEntries(['llm', 'embedding', 'reranking', 'transcription'].map((t) => [t, this.places])), model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
       '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
       '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } }, recipes: { llamacpp: { backends: { vulkan: { state: 'installed' } } }, ...Object.fromEntries(Object.entries(this.npuBackends).map(([r, state]) => [r, { backends: { npu: { state } } }])) }, ...this.info }),
@@ -50,6 +58,37 @@ export class FakeLemonade {
     const route = routes[path];
     return route ? send(200, route()) : send(404, { error: 'not found' });
   });
+
+  async #order(path: string, body: any, key: string | undefined, send: (status: number, body: unknown) => void): Promise<void> {
+    this.orders.push({ path, body });
+    const name = body.model_name as string;
+    const it = this.models.find((m) => m.name === name);
+    if (path === '/v1/unload') {
+      if (name && !it) return send(404, { error: `Model not loaded: ${name}` });
+      this.models = name ? this.models.filter((m) => m !== it) : [];
+      return send(200, { status: 'success' });
+    }
+    if (path === '/internal/pin') {
+      if (this.adminKey && key !== `Bearer ${this.adminKey}`) return send(401, { error: 'Invalid or missing API key' });
+      if (!it) return send(400, { error: { message: `Model not loaded: ${name}` } });
+      it.pinned = body.pinned;
+      return send(200, { status: 'success', pinned: body.pinned });
+    }
+    if (path !== '/v1/load') return send(404, { error: 'not found' });
+    const file = this.onDisk.find((m) => m.id === name);
+    if (!file) return send(404, { error: { message: 'Model not found', code: 'model_not_found' } });
+    const type = file.labels.includes('embeddings') ? 'embedding' : file.labels.includes('reranking') ? 'reranking' : 'llm';
+    const same = this.models.filter((m) => m.type === type);
+    if (same.length >= this.places) {
+      const out = same.filter((m) => !m.pinned).sort((a, b) => a.lastUse - b.lastUse)[0];
+      if (!out) return send(409, { error: { message: `All slots for ${type} are pinned`, code: 'slots_pinned_error' } });
+      this.models = this.models.filter((m) => m !== out);
+    }
+    await new Promise((done) => setTimeout(done, this.loadMs));
+    if (this.unloadable.has(name)) { this.models = []; return send(500, { error: { message: 'llama-server failed\n  to start', code: 'model_load_error' } }); }
+    this.models = [...this.models, model(name, { type, recipe: file.recipe ?? 'llamacpp', device: file.recipe === 'flm' ? 'npu' : 'gpu', pinned: body.pinned ?? file.recipe_options?.['pinned'] === true, lastUse: Date.now(), options: { llamacpp_backend: 'vulkan' } })];
+    send(200, { status: 'success', model_name: name });
+  }
 
   #metrics(): string {
     return ['lemonade_server_up 1', ...[...this.models, ...this.past].flatMap((m) => {

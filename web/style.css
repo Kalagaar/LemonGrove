@@ -85,6 +85,11 @@ summary{cursor:pointer;color:var(--ink3);font-size:14px;padding:4px 0}
 .checks th:not(:first-child),.checks td:not(:first-child){text-align:center}input[type=checkbox],input[type=radio]{accent-color:var(--prog);width:18px;height:18px;margin:0}
 .fields{display:grid;gap:16px}.fields>label:not(.line){display:grid;gap:5px;font-weight:550}.fields .sub{font-weight:400}.line{display:flex;gap:9px;align-items:center}
 .fields input:not([type=checkbox],[type=radio]){font:inherit;font-weight:400;color:inherit;background:var(--bg);border:1px solid var(--ink3);border-radius:10px;padding:9px 12px;width:100%;max-width:460px}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--ink3);border-radius:10px;padding:9px 12px;width:100%;max-width:460px}
+.fields.tight{gap:4px}.fields.tight .sub{padding-left:27px}
+.plan{display:grid;gap:10px;min-height:7.5em;align-content:start}.plan ul{margin:0;padding:0;list-style:none;display:grid;gap:7px}.plan li{display:flex;gap:9px}.plan .ic{flex:none;margin-top:2px;color:var(--ink3)}
+.plan .risk{background:var(--warnbg);border-radius:10px;padding:10px 12px}.plan .risk .ic{color:var(--warn)}
+.order{display:grid;gap:2px;padding:10px 0}.mod .acts{margin-top:8px;flex-wrap:wrap}.mod .acts .btn{display:flex;gap:7px;align-items:center}
 fieldset{border:0;margin:0;padding:0}legend{padding:0 0 5px;font-weight:550}
 .pick{display:flex;flex-wrap:wrap;gap:8px}.pick label{position:relative}.pick input{position:absolute;opacity:0}.pick label>span{display:flex;gap:7px;align-items:center;padding:8px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
 .pick input:checked+span{border-color:var(--accink);background:var(--warnbg)}.pick input:focus-visible+span{outline:2px solid var(--accink);outline-offset:2px}

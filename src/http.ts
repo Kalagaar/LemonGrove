@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from 'node:net';
 import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
+import { Commands } from './commands.ts';
 import { Refused, type Settings } from './settings.ts';
 import { createEncrypted, type Tls } from './tls.ts';
 
@@ -10,6 +11,7 @@ const web = new URL('../web/', import.meta.url);
 const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/commands.js': ['commands.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
@@ -62,6 +64,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 
 export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access, tls?: Tls): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
+  const commands = new Commands(fleet);
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
   let queued = false;
@@ -81,7 +84,14 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(body));
   };
 
-  /** The only requests that change something, and only in the console's own settings. Never on a Lemonade server. */
+  const failed = (res: ServerResponse, what: string, e: unknown): void => {
+    if (e instanceof Refused) { json(res, { error: e.message }, 400); return; }
+    console.error(`${what} failed:`, e);
+    if (!res.headersSent) json(res, { error: 'Internal error' }, 500);
+    else res.end();
+  };
+
+  /** The requests that change something: the console's own settings and, with `/api/commands` alone, a Lemonade server. */
   const change = async (req: IncomingMessage, res: ServerResponse): Promise<unknown> => {
     const { method = '', url: path = '' } = req;
     const address = req.socket.remoteAddress ?? '';
@@ -107,6 +117,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'DELETE user': access.remove(user!, v); return access.view();
       case 'PUT /api/access': access.setOpenView((await body(req))['openView'], v); return access.view();
     }
+    if (method === 'POST' && path === '/api/commands') { await commands.run(await body(req), v.name); return ok; }
     const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
     switch (id ? `${method} server` : `${method} ${path}`) {
       case 'POST /api/settings/servers': settings.add(await body(req), v.name); break;
@@ -153,6 +164,11 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         case '/api/settings': case '/api/users':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can see this' }, v ? 403 : 401);
           return json(res, url.pathname === '/api/users' ? access.view() : settings.view());
+        case '/api/commands': return json(res, commands.view(url.searchParams.get('node') ?? ''));
+        case '/api/plan':
+          if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can do this' }, v ? 403 : 401);
+          commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e));
+          return;
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/models': return json(res, fleet.catalog());
         case '/api/history': {
@@ -176,9 +192,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         default: return json(res, { error: 'Not found' }, 404);
       }
     } catch (e) {
-      console.error(`${url.pathname} failed:`, e);
-      if (!res.headersSent) json(res, { error: 'Internal error' }, 500);
-      else res.end();
+      failed(res, url.pathname, e);
     }
   };
   const server = tls ? createEncrypted(tls, (host) => hostAllowed(host, allowedHosts), handler) : createServer(handler);

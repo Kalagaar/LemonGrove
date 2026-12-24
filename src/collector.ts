@@ -1,3 +1,5 @@
+import { request as plainRequest } from 'node:http';
+import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
 import { engineOf, readSpecs } from './specs.ts';
@@ -44,11 +46,17 @@ export function readProgress(slots: unknown): Progress | null {
   return { phase: written > 0 ? 'writing' : 'reading', promptTokens, promptDone, written };
 }
 
+/** A model in a server's memory, as far as making room for another one is concerned. */
+export interface Resident { name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
+export interface OnDisk { name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
+/** Models that load nothing by themselves, or something else. */
+const NOT_LOADABLE = /^(collection\.|cloud$)/;
+
 interface Seen { lastUse: number | null; usedAt: number | null; promptTokens: number | null }
 
 export class NodeCollector {
   readonly state: NodeState;
-  catalog: { name: string; type: string; sizeGb: number | null }[] = [];
+  catalog: OnDisk[] = [];
   #server: ServerConfig;
   #store: Store;
   #pollMs: number;
@@ -70,7 +78,7 @@ export class NodeCollector {
     this.#now = now;
     this.state = {
       id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, online: false, lastSeen: null, error: 'Not read yet',
-      version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [],
+      version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [], commands: server.commands === true, command: null,
     };
   }
 
@@ -79,14 +87,46 @@ export class NodeCollector {
     if (server.url !== this.#server.url || server.apiKey !== this.#server.apiKey) return false;
     this.#server = server;
     this.#pollMs = pollSeconds * 1000;
-    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts });
+    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, commands: server.commands === true });
     return true;
   }
 
   /** Set when the server left the list: a reading still under way must not write anything. */
   retired = false;
 
-  /** The only way this program talks to a Lemonade server: always GET. */
+  get unloadsWhenIdle(): boolean { return this.#autoUnload; }
+
+  /** What is in memory now, asked now, and how many models of each type the server keeps. */
+  async residents(): Promise<{ loaded: Resident[]; places: Record<string, number> }> {
+    const health = obj(await this.#json('/v1/health'));
+    return {
+      places: Object.fromEntries(Object.entries(obj(health['max_models'])).filter(([, v]) => num(v) !== null)),
+      loaded: list(health['all_models_loaded']).map(obj).filter((m) => str(m['model_name'])).map((m) => ({
+        name: m['model_name'], type: str(m['type']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', device: str(m['device']) ?? '', pinned: m['pinned'] === true,
+        busy: m['is_busy'] === true, lastUse: num(m['last_use']) ?? 0, helper: (str(m['residency_class']) ?? 'standard') !== 'standard',
+      })),
+    };
+  }
+
+  /** The only requests that change something on a Lemonade server. `fetch` gives up after five minutes, a load may not. */
+  order(path: '/v1/load' | '/v1/unload' | '/internal/pin', body: { model_name: string; pinned?: boolean }, timeout: number): Promise<void> {
+    const url = new URL(this.#server.url + path);
+    const data = JSON.stringify(body);
+    return new Promise((done, fail) => {
+      const req = (url.protocol === 'https:' ? secureRequest : plainRequest)(url, {
+        method: 'POST', agent: false, signal: AbortSignal.timeout(timeout),
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data), ...(this.#server.apiKey ? { authorization: `Bearer ${this.#server.apiKey}` } : {}) },
+      }, (res) => {
+        let text = '';
+        res.setEncoding('utf8').on('data', (part: string) => { if (text.length < 64_000) text += part; }).on('error', fail).on('end', () => {
+          if (res.statusCode === 200) done(); else fail(new Error(refusalOf(res.statusCode ?? 0, text)));
+        });
+      });
+      req.on('error', (e) => fail(e.name === 'AbortError' || e.name === 'TimeoutError' ? new Error(`No answer within ${timeout / 60_000} minutes: the server may still be working on it`) : new Error(`The connection failed: ${e.message}`))).end(data);
+    });
+  }
+
+  /** Everything else is a GET. */
   async #get(path: string): Promise<Response> {
     const headers: Record<string, string> = this.#server.apiKey ? { authorization: `Bearer ${this.#server.apiKey}` } : {};
     const res = await fetch(this.#server.url + path, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
@@ -182,7 +222,14 @@ export class NodeCollector {
     if (res === null) return;
     this.#generation = generation;
     this.catalog = list(obj(res)['data']).map(obj).filter((m) => m['downloaded'] === true && str(m['id']))
-      .map((m) => ({ name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']) }));
+      .map((m) => {
+        const recipe = str(m['recipe']) ?? 'unknown';
+        const options = obj(m['recipe_options']);
+        return {
+          name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']), recipe, pinned: options['pinned'] === true,
+          npu: recipe === 'flm' || recipe === 'ryzenai-llm' || options[`${recipe}_backend`] === 'npu', loadable: !NOT_LOADABLE.test(recipe) && !list(m['labels']).includes('on-demand'),
+        };
+      });
   }
 
   /** Records the requests finished since the previous poll, also by models that came and went in between. */
@@ -262,7 +309,20 @@ export class NodeCollector {
   }
 }
 
+/** Lemonade's reason, in one line; plain words for the cases it words for programmers. */
+function refusalOf(status: number, text: string): string {
+  let error: unknown;
+  try { error = obj(JSON.parse(text))['error']; } catch { /* not JSON */ }
+  const code = str(obj(error)['code']);
+  if (status === 401 || status === 403) return 'The server refused the API key. Pinning may need its administrator key';
+  if (code === 'slots_pinned_error') return 'Every place for this type of model is held by a pinned one';
+  const said = str(error) ?? str(obj(error)['message']);
+  return said ? `Lemonade says: ${said.replace(/\s+/g, ' ').slice(0, 300)}` : `The server answered ${status}`;
+}
+
+/** As Lemonade decides it: a model that chats is an LLM, whatever else it can do. */
 function catalogType(labels: string[]): string {
+  if (labels.includes('chat')) return 'llm';
   for (const [label, type] of [['embeddings', 'embedding'], ['embedding', 'embedding'], ['reranking', 'reranking'], ['transcription', 'transcription'], ['audio', 'transcription'], ['image', 'image'], ['tts', 'tts'], ['classification', 'classification']] as const) if (labels.includes(label)) return type;
   return 'llm';
 }
@@ -293,6 +353,15 @@ export class Fleet {
     this.#changed();
   }
   #reading = new Set<NodeCollector>();
+  changed(): void { this.#changed(); }
+  /** Reads a server now instead of at its turn. If a reading is under way, the next one is near anyway. */
+  readNow(node: NodeCollector): void {
+    const timer = this.#timers.get(node);
+    if (!timer || !this.#running) return;
+    clearTimeout(timer);
+    this.#timers.delete(node);
+    void this.#loop(node);
+  }
   #changed(): void { for (const f of this.#listeners) f(); }
 
   start(): void {
@@ -323,7 +392,7 @@ export class Fleet {
   catalog(): CatalogModel[] {
     const all = new Map<string, CatalogModel>();
     for (const n of this.nodes) for (const m of n.catalog) {
-      const c = all.get(m.name) ?? { ...m, nodes: [] };
+      const c = all.get(m.name) ?? { name: m.name, type: m.type, sizeGb: m.sizeGb, nodes: [] };
       c.nodes.push(n.state.id);
       all.set(m.name, c);
     }

@@ -66,7 +66,7 @@ export function readSpecs(info: unknown): Specs {
   const disk = obj(i['model_storage']);
   const system = str(i['OS Version']);
   return {
-    cpu: processor === null ? null : cpuName(processor), cores: num(cpu['cores']), threads: num(cpu['threads']), gpus,
+    cpu: processor === null ? null : cpuName(processor), cores: num(cpu['cores']), threads: num(cpu['threads']), gpus, sharedMemory: list(devices['amd_gpu']).concat(devices['amd_gpu'], devices['intel_gpu']).some((g) => obj(g)['integrated'] === true),
     npuFamily: str(npu['family'])?.replace(/^XDNA(\d)/, 'XDNA $1') ?? null,
     ...(system === null ? { os: null, osDetail: null } : systemName(system)),
     diskFree: num(disk['free_bytes']), diskTotal: num(disk['total_bytes']), engines: readEngines(i['recipes']),

@@ -8,9 +8,9 @@ import { Store } from '../src/store.ts';
 import { FakeLemonade, model, type FakeModel } from './fake-lemonade.ts';
 
 const between = (a: number, b: number): number => a + Math.random() * (b - a);
-const disk = [['Qwen3-Embedding-0.6B', 0.6, 'embeddings'], ['bge-reranker-v2-m3', 0.6, 'reranking'], ['LFM2.5-1.2B-FLM', 1.2, 'chat'], ['Gemma-4-26B-A4B', 16.9, 'chat']] as const;
+const disk = [['Qwen3-Embedding-0.6B', 0.6, 'embeddings'], ['bge-reranker-v2-m3', 0.6, 'reranking'], ['LFM2.5-1.2B-FLM', 1.2, 'chat'], ['Gemma-4-26B-A4B', 16.9, 'chat'], ['Too-Big-70B', 48.2, 'chat'], ['Qwen3-4B', 2.5, 'chat'], ['embeddinggemma-300M', 0.3, 'embeddings']] as const;
 function make(names: number[], models: FakeModel[], over: Partial<FakeLemonade> = {}): FakeLemonade {
-  return Object.assign(new FakeLemonade(), { onDisk: names.map((i) => ({ id: disk[i]![0], size: disk[i]![1], labels: [disk[i]![2]] })), models, ...over });
+  return Object.assign(new FakeLemonade(), { onDisk: names.map((i) => ({ id: disk[i]![0], size: disk[i]![1], labels: [disk[i]![2]], recipe: i === 2 ? 'flm' : 'llamacpp' })), loadMs: 6000, models, ...over });
 }
 const GB = 1e9;
 /** What each kind of server says of itself: the same facts, worded differently, as the real ones do. */
@@ -23,11 +23,12 @@ const debian = 'Linux-6.12.1-generic (Debian GNU/Linux 13)';
 const rocm = { options: { llamacpp_backend: 'rocm' } };
 const vulkan = { options: { llamacpp_backend: 'vulkan' } };
 const servers = [
-  make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', pinned: true, ctx: 32768, ...vulkan }), model('bge-reranker-v2-m3', { type: 'reranking', pinned: true, ...rocm })], { gpuTotal: 47, info: info('AMD Ryzen 9 7940HS w/ Radeon 780M Graphics', 8, 'AMD Radeon 780M (gfx1103)', 'gfx1103', { family: '' }, debian, [83, 90], { llamacpp: { vulkan: 'b12973', rocm: 'b12973' }, flm: { npu: '' }, onnxruntime: { cpu: '!0.3.7' } }) }),
-  make([0, 1], [model('Qwen3-Embedding-0.6B', { type: 'embedding', ctx: 32768, ...vulkan })], { gpuTotal: 70, version: '2026.45.0', info: info('AMD Ryzen 7 8700G w/ Radeon 780M Graphics', 8, 'AMD Radeon Graphics (gfx1103)', 'gfx1103', null, debian, [80, 90], { llamacpp: { vulkan: 'b12109' } }) }),
-  make([0, 2], [model('LFM2.5-1.2B-FLM', { device: 'npu', recipe: 'flm', pinned: true })], { gpuTotal: 70, npu: true, ramTotal: 32, info: info('AMD Ryzen AI 9 HX 370 w/ Radeon 890M', 12, 'AMD Radeon Graphics (gfx1150)', 'gfx1150', { family: 'XDNA2' }, debian, [1188, 1610], { flm: { npu: 'v1.0.15' }, llamacpp: { vulkan: 'b12973' } }) }),
-  make([0, 1, 2, 3], [model('Gemma-4-26B-A4B', { pinned: true, ctx: 131072, launch: ['C:\\srv\\bin\\llamacpp\\vulkan\\llama-server.exe', '--ctx-size', '131072'] })], { gpuTotal: 111, npu: true, ramTotal: 128, info: info('AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (16 cores, 32 logical processors)', 16, 'AMD Radeon(TM) 8060S Graphics', 'gfx1151', { family: 'XDNA2' }, 'Windows 11 Pro 6.3 (Build 26300)', [631, 1800], { llamacpp: { vulkan: 'b12973', rocm: 'b12973' }, flm: { npu: 'v1.0.15' }, moonshine: { cpu: 'moonshine0.0.62' } }) }),
+  make([0, 1, 4, 5, 6], [model('Qwen3-Embedding-0.6B', { type: 'embedding', pinned: true, ctx: 32768, ...vulkan }), model('bge-reranker-v2-m3', { type: 'reranking', pinned: true, ...rocm })], { gpuTotal: 47, info: info('AMD Ryzen 9 7940HS w/ Radeon 780M Graphics', 8, 'AMD Radeon 780M (gfx1103)', 'gfx1103', { family: '' }, debian, [83, 90], { llamacpp: { vulkan: 'b12973', rocm: 'b12973' }, flm: { npu: '' }, onnxruntime: { cpu: '!0.3.7' } }) }),
+  make([0, 1, 5, 6], [model('Qwen3-Embedding-0.6B', { type: 'embedding', ctx: 32768, ...vulkan })], { gpuTotal: 70, version: '2026.45.0', info: info('AMD Ryzen 7 8700G w/ Radeon 780M Graphics', 8, 'AMD Radeon Graphics (gfx1103)', 'gfx1103', null, debian, [80, 90], { llamacpp: { vulkan: 'b12109' } }) }),
+  make([0, 2, 5], [model('LFM2.5-1.2B-FLM', { device: 'npu', recipe: 'flm', pinned: true })], { gpuTotal: 70, npu: true, ramTotal: 32, info: info('AMD Ryzen AI 9 HX 370 w/ Radeon 890M', 12, 'AMD Radeon Graphics (gfx1150)', 'gfx1150', { family: 'XDNA2' }, debian, [1188, 1610], { flm: { npu: 'v1.0.15' }, llamacpp: { vulkan: 'b12973' } }) }),
+  make([0, 1, 2, 3, 4, 5], [model('Gemma-4-26B-A4B', { pinned: true, ctx: 131072, launch: ['C:\\srv\\bin\\llamacpp\\vulkan\\llama-server.exe', '--ctx-size', '131072'] })], { gpuTotal: 111, npu: true, ramTotal: 128, info: info('AMD RYZEN AI MAX+ 395 w/ Radeon 8060S (16 cores, 32 logical processors)', 16, 'AMD Radeon(TM) 8060S Graphics', 'gfx1151', { family: 'XDNA2' }, 'Windows 11 Pro 6.3 (Build 26300)', [631, 1800], { llamacpp: { vulkan: 'b12973', rocm: 'b12973' }, flm: { npu: 'v1.0.15' }, moonshine: { cpu: 'moonshine0.0.62' } }) }),
 ];
+for (const s of servers) s.unloadable.add('Too-Big-70B');
 const jobs = new Map<FakeModel, { prompt: number; read: number; written: number; goal: number }>();
 setInterval(() => {
   for (const s of servers) {
@@ -53,6 +54,8 @@ const config = parseConfig({
   listen: { port: Number(process.env['PORT'] ?? 13400) }, database: ':memory:',
   servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), machine: ['lxc', 'container', 'vm', 'bare-metal'][i], ...(i === 1 ? { production: 'Search service' } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
 });
+// The first three take orders; Delta only shows itself, as every server does until someone allows more.
+for (const s of config.servers.slice(0, 3)) s.commands = true;
 const store = new Store(config.database);
 const fleet = new Fleet(config, store);
 const access = new Access(store);

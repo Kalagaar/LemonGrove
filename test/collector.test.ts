@@ -154,7 +154,7 @@ test('sends the API key, says when it is refused, and keeps the server settings 
 test('lists only the models that are on disk, and reads them again when they change', async () => {
   fake.onDisk = [{ id: 'a', size: 1, labels: ['embeddings'] }, { id: 'b', size: 2, labels: [], downloaded: false }];
   await node.poll();
-  assert.deepEqual(node.catalog, [{ name: 'a', type: 'embedding', sizeGb: 1 }]);
+  assert.deepEqual(node.catalog.map((m) => [m.name, m.type, m.sizeGb]), [['a', 'embedding', 1]]);
   fake.onDisk = [];
   await node.poll();
   assert.equal(node.catalog.length, 1);

@@ -3,7 +3,7 @@
 A web console that shows several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers in one place: what is
 running, where, and how. This is an independent project, not affiliated with Lemonade's authors.
 
-Early development: this version only reads the servers. Loading, unloading and pinning models come next.
+It can also load, unload and pin models, on the servers where you allow it. Early development.
 
 ## What it shows
 
@@ -46,6 +46,27 @@ With Docker, start from `compose.example.yaml`.
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
 
+## Commands
+
+At first the console only reads. To load, unload and pin models from it, edit the server in **Settings, Servers** and
+turn its commands on; then use the buttons in the server's page. Only administrators see them.
+
+Before each command the console reads the server and tells what will happen: which models leave the memory, whether the
+new one fits, what is answering now. It sends the command only if that is still true when you confirm. On a server that
+production depends on, you must also type its name. Every command is recorded with who gave it and how it ended.
+
+Good to know about Lemonade (checked on its version 2026.51.5):
+
+- **If a load fails, Lemonade unloads every model on that server, pinned ones too, and tries once more.** The console
+  warns before, and afterwards says what is missing.
+- It keeps a number of models of each type (`max_loaded_models`). To make room it unloads the one used least recently.
+  If all of them are pinned, the load is refused.
+- An unload waits for the answer under way, and meanwhile the server may not answer others.
+- A pin holds until the model is unloaded or the server restarts.
+- Pinning may need Lemonade's administrator key, if the server has one: give that key to the console.
+
+The console never downloads or deletes a model.
+
 ## Users and login
 
 The first time, the console writes a code in its log (`docker compose logs`). Open the page and use it to create the first
@@ -53,7 +74,7 @@ user, an administrator. Then add the others in **Settings, Users**:
 
 | Role | Can |
 |---|---|
-| Administrator | change the settings and the users |
+| Administrator | change the settings and the users, and give commands to the servers |
 | Viewer | look at everything, and change their own password |
 
 An administrator can also let anyone look without logging in. Changing anything always needs an administrator.
@@ -84,7 +105,7 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 
 ## Good to know
 
-- To the servers it sends only `GET` requests, and it is not a proxy: if it stops, your models keep answering.
+- To the servers it sends only `GET` requests, except for the commands you give, and it is not a proxy: if it stops, your models keep answering.
 - Lemonade counts a read of `/v1/slots` as a use of the model, which would keep idle models loaded. The console asks for
   it only while that model is already answering.
 - `/v1/slots` describes only the model used last, so the progress of a request is shown for that one. The others show
