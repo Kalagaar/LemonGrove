@@ -15,12 +15,12 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 async function setup(t: TestContext) {
-  const messages: { event: string; incident?: { rule: string; model?: string; opened: number } }[] = [];
+  const messages: { event: string; incident?: { id?: number; rule: string; model?: string; opened: number } }[] = [];
   const receiver = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
     messages.push(JSON.parse(text));
-    const rejected = req.url === '/reject-first' && messages.length === 1;
+    const rejected = req.url === '/reject' || (req.url === '/reject-first' && messages.length === 1);
     res.writeHead(rejected ? 503 : req.url === '/redirect' ? 307 : 204, { location: '/elsewhere' }).end();
   });
   await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
@@ -29,7 +29,8 @@ async function setup(t: TestContext) {
   const config = parseConfig({ servers: [{ id: 'a', url: await fake.start(), production: 'Search' }] });
   const store = new Store(':memory:');
   const fleet = new Fleet(config, store);
-  const open = (address = url + '/private-token') => new Settings(store, fleet, config, { LEMON_GROVE_WEBHOOK: address });
+  const open = (address = url + '/private-token', channels?: string) => new Settings(store, fleet, config,
+    { LEMON_GROVE_WEBHOOK: address, LEMON_GROVE_CHANNELS: channels });
   const settings = open();
   t.after(async () => {
     settings.notifications.stop();
@@ -235,4 +236,74 @@ test('the receiver must be configured outside the page and use HTTPS outside loo
     assert.throws(() => bad.notify({ enabled: true }, 'Ada'), /HTTPS/);
     bad.notifications.stop();
   }
+});
+
+test('channels deliver independently, isolate retries and only resolve successful notifications', async (t) => {
+  const { open, url, settings, read, messages, store, fake } = await setup(t);
+  settings.notifications.stop();
+  const extra = JSON.stringify([{ type: 'webhook', id: 'ops', url: url + '/reject' }]);
+  const next = open(undefined, extra);
+  t.after(() => next.notifications.stop());
+  next.notifications.route({ id: 'ops', enabled: true, nodes: ['a'], minimum: 'warning', afterMinutes: 0 }, 'Ada');
+  next.notify({ enabled: true }, 'Ada');
+  await read();
+  await until(() => next.notifications.view().channels.every((c) => c.last));
+  assert.deepEqual(next.notifications.view().channels.map((c) => c.last?.status), [204, 503]);
+  await read();
+  assert.equal(messages.length, 2);
+  fake.models = [model('chat', { pinned: true })];
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 0);
+  assert.deepEqual(messages.map((m) => m.event), ['opened', 'opened', 'resolved']);
+  assert.deepEqual(store.setting('notificationRetries:webhook:ops'), []);
+});
+
+test('delayed channel skips acknowledged faults, escalates the next incident and remembers delivery', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { open, url, settings, read, messages, store, fake, fleet } = await setup(t);
+  settings.notifications.stop();
+  const raw = JSON.stringify([{ type: 'webhook', id: 'ops', url }]);
+  const next = open('', raw);
+  next.notifications.route({ id: 'ops', enabled: true, nodes: [], minimum: 'warning', afterMinutes: 1 }, 'Ada');
+  next.notify({ enabled: true }, 'Ada');
+  await read();
+  const { id } = store.incidents.list(true, '', 'active', Number.MAX_SAFE_INTEGER).items[0]!;
+  store.incidents.update({ id, action: 'acknowledge' }, 'Ada', ['Ada']);
+  t.mock.timers.tick(61000);
+  await read();
+  fake.models = [model('chat')];
+  await read();
+  fake.models = [];
+  await read();
+  assert.equal(messages.length, 0);
+  t.mock.timers.tick(61000);
+  fleet.changed();
+  await until(() => store.setting<unknown[]>('notified:webhook:ops')?.length === 1);
+  assert.doesNotMatch(JSON.stringify(messages), /Ada|assignee/);
+  next.notifications.stop();
+  const again = open('', raw);
+  t.after(() => again.notifications.stop());
+  await read();
+  fake.models = [model('chat')];
+  await read();
+  await until(() => store.setting<unknown[]>('notified:webhook:ops')?.length === 0);
+  assert.deepEqual(messages.map((m) => m.event), ['escalated', 'resolved']);
+});
+
+test('a recurrence during a pause gets its own notification and incident number', async (t) => {
+  const { settings, read, messages, store, fake, fleet } = await setup(t);
+  settings.notify({ enabled: true }, 'Ada');
+  await read();
+  await fleet.drain();
+  settings.notify({ enabled: true, muteMinutes: 30 }, 'Ada');
+  fake.models = [model('chat', { pinned: true })];
+  await read();
+  fake.models = [];
+  await read();
+  settings.notify({ enabled: true }, 'Ada');
+  await fleet.drain();
+  assert.deepEqual(messages.map((m) => m.event), ['opened', 'opened']);
+  const all = store.incidents.list(true, '', 'all', Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(all.items.map((row) => row.status), ['open', 'resolved']);
+  assert.deepEqual(messages.map((m) => m.incident?.id), all.items.map((row) => row.id).reverse());
 });

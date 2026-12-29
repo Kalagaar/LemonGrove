@@ -6,6 +6,7 @@ services:
     # Optional HTTPS receiver. Turn on delivery under Settings, Alerts.
     environment:
       - LEMON_GROVE_WEBHOOK
+      - LEMON_GROVE_CHANNELS
     # The first start writes in the log the code to create the first user. Before opening the port to the network, turn on HTTPS
     # (README, HTTPS) and add the folder of the certificate to the volumes: ./tls:/tls:ro
     ports: ["127.0.0.1:13400:13400"]

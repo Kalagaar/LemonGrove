@@ -3,7 +3,9 @@ import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
-import { paintSettings, settingsView } from './settings.js';
+import { dialog, paintSettings, settingsView } from './settings.js';
+import { availabilityView } from './availability.js';
+import { incidentsView } from './incidents.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -299,13 +301,16 @@ const current = () => { const h = location.hash.slice(1); return { models: h ===
 /** Rebuilds the page only when its structure changes; the figures are then updated in place. */
 function render() {
   if (!fleet) return;
-  if (/^#history(-|$)/.test(location.hash)) {
+  if (/^#history(-|$)/.test(location.hash) || ['#availability', '#incidents'].includes(location.hash)) {
     const shape = JSON.stringify([location.hash, fleet.historyDays, fleet.nodes.map((n) => [n.id, n.name])]);
     if (shape !== drawn) {
       drawn = shape;
-      refreshHistory = historyView($('#main'), fleet, location.hash.slice(9));
+      const page = location.hash.split('-')[0];
+      refreshHistory = page === '#availability' ? availabilityView($('#main'), fleet)
+        : page === '#incidents' ? incidentsView($('#main'), fleet, session.user?.role === 'admin', dialog)
+        : historyView($('#main'), fleet, location.hash.slice(9));
       for (const a of document.querySelectorAll('.top nav a')) {
-        if (a.hash === '#history') a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+        if (a.hash === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
       }
     }
     return;

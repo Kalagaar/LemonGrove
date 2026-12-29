@@ -54,6 +54,7 @@ export async function copyDatabase(action: 'backup' | 'restore', source: string,
         }
         db.prepare("UPDATE setting SET value=? WHERE key='servers'").run(JSON.stringify(servers));
         db.exec("DELETE FROM setting WHERE key IN ('openView','notify','notificationRetries','notificationCooldowns','notified','muteUntil')");
+        db.exec("DELETE FROM setting WHERE key GLOB 'notificationRetries:*' OR key GLOB 'notificationCooldowns:*' OR key GLOB 'notified:*'");
         db.prepare('INSERT INTO change(t, what, who) VALUES(?, ?, NULL)').run(Date.now(),
           'Restored snapshot. Sessions cleared, public access, commands, recovery and webhooks disabled');
       }

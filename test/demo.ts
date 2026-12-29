@@ -75,6 +75,15 @@ for (const [i, s] of servers.entries()) {
   }
   store.addEvent(now - 7 * 3600_000, id, 'offline');
   store.addEvent(now - 6 * 3600_000, id, 'online');
+  const history = store.observe(id);
+  const required = config.servers[i]!.requiredModels ?? [];
+  const gap = 31 * 86400_000;
+  history.record(now - 30 * 86400_000, 'up', gap, required);
+  history.record(now - 7 * 3600_000, 'down', gap, required);
+  history.record(now - 6 * 3600_000, 'up', gap, required);
+  history.record(now - 3600_000, 'maintenance', gap);
+  history.record(now - 45 * 60000, 'up', gap, required, required.slice(1));
+  history.record(now, null, gap);
   store.addEvent(now - 18 * 60_000, id, 'loaded', s.models[0]!.name);
 }
 const fleet = new Fleet(config, store);

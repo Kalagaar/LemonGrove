@@ -104,7 +104,7 @@ export async function backupPanel(box, ask) {
     const restore = box.querySelector('[data-restore]');
     if (restore) restore.onclick = () => {
       const name = box.querySelector('select').value;
-      ask('Restore ' + name + '?', 'Create a separate database. Your live database stays active. Commands, recovery, public viewing and webhooks start disabled in the restored copy.', 'Restore copy', () => run('restore', name));
+      ask('Restore ' + name + '?', 'Create a separate database. Your live database stays active. Commands, recovery, public viewing and automatic notifications start disabled in the restored copy.', 'Restore copy', () => run('restore', name));
     };
   };
   try { display((await send('GET', path)).files); } catch (e) { box.textContent = e.message; }

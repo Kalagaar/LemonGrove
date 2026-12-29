@@ -1,3 +1,4 @@
+import { channelList, editChannel } from './channels.js';
 import { icon } from './icons.js';
 import { send } from './login.js';
 import { backupPanel, editPolicy, policyList } from './monitoring.js';
@@ -57,21 +58,21 @@ const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">Wh
   <div class="sh later"><h2>Required models</h2><span class="sub">Alert when a named model is missing from memory, even if other models are loaded.</span></div>
   <div class="card"><ul class="log">${data.servers.map((s) => `<li data-id="${s.id}"><span><button class="btn" data-edit aria-label="Edit required models for ${esc(s.name)}">${esc(s.name)}</button></span><span>${s.requiredModels?.length ? esc(s.requiredModels.join(', ')) : '<span class="sub">None required</span>'}</span></li>`).join('') || '<li>No servers yet.</li>'}</ul></div>
   ${policyList(data.servers)}
-  ${notificationPanel(data.notifications)}`;
+  ${notificationPanel(data.notifications)}${channelList(data.notifications)}`;
 
 function notificationPanel({ configured, enabled, muteUntil, last }) {
   const muted = enabled && muteUntil > Date.now();
   const status = !configured ? 'Not configured' : !enabled ? 'Off' : muted ? 'Paused until ' + new Date(muteUntil).toLocaleString('en-GB') : 'On';
-  return `<div class="sh later"><h2>Webhook notifications</h2><span class="pill ${configured && enabled && !muted ? 'ok' : 'off'}">${status}</span></div>
+  return `<div class="sh later"><h2>Notification channels</h2><span class="pill ${configured && enabled && !muted ? 'ok' : 'off'}">${status}</span></div>
     <div class="card fields"><div>Send the alerts selected above when they start and when they clear, even with no browser open.
     <div class="sub">Includes server and model names. Pausing delivery keeps the dashboard warnings visible.</div></div>
-    ${!configured ? '<div>Set <code>LEMON_GROVE_WEBHOOK</code> to an HTTPS receiver and restart the console.</div>' : ''}
+    ${!configured ? '<div>Set <code>LEMON_GROVE_CHANNELS</code> or <code>LEMON_GROVE_WEBHOOK</code> on the host and restart.</div>' : ''}
     ${last ? `<div class="${last.ok ? 'ok' : 'bad'}">Last delivery ${last.ok ? 'succeeded' : 'failed'} · ${last.status ? 'HTTP ' + last.status : 'connection error'} · ${new Date(last.t).toLocaleString('en-GB')}</div>` : ''}
     <div class="pick">
     ${configured && enabled && !muted ? '<select aria-label="Pause duration" id="mute"><option value="30">30 minutes</option><option value="60" selected>1 hour</option><option value="240">4 hours</option></select><button class="btn" data-notify="pause">Pause delivery</button>' : ''}
     ${configured && (!enabled || muted) ? `<button class="btn main" data-notify="on">${muted ? 'Resume' : 'Enable'} notifications</button>` : ''}
     ${enabled ? '<button class="btn" data-notify="off">Turn off</button>' : ''}
-    ${configured ? '<button class="btn" data-notify="test">Send test</button><button class="btn" data-notify="refresh">Refresh status</button>' : ''}</div></div>`;
+    ${configured ? '<button class="btn" data-notify="refresh">Refresh status</button>' : ''}</div></div>`;
 }
 const consoleSection = () => `<div class="sh"><h2>Console</h2></div>
   <form class="card fields" id="console"><label>Seconds between readings<input name="pollSeconds" type="number" min="1" max="60" step="1" required value="${data.pollSeconds}"><span class="sub">Each reading asks a server a few questions. Two seconds make the meters move smoothly.</span></label>
@@ -279,11 +280,19 @@ function draw() {
     draw();
     say('Monitoring saved');
   });
+  for (const b of box.querySelectorAll('[data-route]')) b.onclick = () => {
+    editChannel(data.notifications.channels.find((c) => c.id === b.dataset.route), data.servers, dialog, (result) => {
+      data = result; draw(); say('Routing saved');
+    });
+  };
+  for (const b of box.querySelectorAll('[data-test-channel]')) b.onclick = () => {
+    b.disabled = true;
+    void save('POST', 'api/settings/notifications/test', { id: b.dataset.testChannel }, 'Test delivered to ' + b.dataset.testChannel);
+  };
   for (const b of box.querySelectorAll('[data-notify]')) b.onclick = async () => {
     const mode = b.dataset.notify;
     for (const other of box.querySelectorAll('[data-notify]')) other.disabled = true;
     if (mode === 'refresh') await save('GET', 'api/settings', undefined, 'Status updated');
-    else if (mode === 'test') await save('POST', 'api/settings/notifications/test', {}, 'Test delivered');
     else await save('PUT', 'api/settings/notifications', { enabled: mode !== 'off', muteMinutes: mode === 'pause' ? Number($('#mute').value) : 0 });
   };
   if (form) form.onsubmit = (e) => {

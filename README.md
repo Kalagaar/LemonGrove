@@ -19,7 +19,8 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days, or as long as you set.
 - **Every model on every server:** on disk or loaded.
 - **History by server:** inspect eight metrics for an hour, a day, a week or 30 days, review events and export CSV.
-- **Monitoring and recovery** with thresholds, webhook delivery, scheduled maintenance and optional automatic commands.
+- **Monitoring and recovery** with thresholds, scheduled maintenance and optional automatic commands.
+- **Availability and incidents** with measured uptime, required model coverage, incident ownership and multi-channel notifications.
 - **Backup and restore** with verified SQLite snapshots stored on the console host.
 
 A figure that a server does not report is shown as "not reported", never as zero.
@@ -71,7 +72,7 @@ unpinning, unloading or making room at the expense of a required model.
 Open **Settings → Alerts → Thresholds and recovery → Configure** next to a server. Select a metric,
 its alert and recovery thresholds, severity and duration in seconds. For example, alert when CPU usage
 stays above 90% for 120 seconds and clear when it falls to 80% or less. Zero seconds triggers on the
-first qualifying observation. **Between alerts** limits repeated webhook openings for the same
+first qualifying observation. **Between alerts** limits repeated notifications for the same
 server, metric and optional model. Recovery notices go through immediately. Dashboard alerts remain visible.
 
 | Metric | Condition | Measurement |
@@ -85,7 +86,7 @@ server, metric and optional model. Recovery notices go through immediately. Dash
 
 Durations require successive qualifying readings. Missing data resets the pending timer and cannot
 close a delivered incident. Speed and latency may be sparse, so start with zero duration.
-Maintenance and confirmed outages reset pending timers. Settings and webhook delivery history
+Maintenance and confirmed outages reset pending timers. Settings and notification delivery history
 survive restarts. Pending durations start over. Threshold alerts include info, warning or critical severity.
 
 ## Automatic model recovery
@@ -101,7 +102,7 @@ catalog and model slots, avoids busy servers and planned evictions, verifies the
 commands under `[automatic recovery]`. Failed or blocked recovery raises a critical alert.
 Attempts are at least one minute apart. The hourly cap uses the command log and survives restarts.
 Changing the server address, key, required models or production setting, or turning off commands, disables recovery.
-Start maintenance before deliberately unloading or unpinning models. Pausing webhooks alone leaves recovery active.
+Start maintenance before deliberately unloading or unpinning models. Pausing notifications alone leaves recovery active.
 
 Automatic loads require a local model, known slot capacity and a single GPU with reported memory,
 no reported shared memory and at least 120% of the model's disk size free. This is a conservative
@@ -126,7 +127,7 @@ Only restore trusted files. Models and files stored on Lemonade servers are outs
 2. Stop the console, keep the original database and set `database` in `fleet.json` to the new path
    displayed by the console. For Docker use the path inside the container.
 3. Restart, sign in with an administrator account from the snapshot, check the server addresses and
-   re-enable any desired commands, recovery, anonymous viewing and webhook delivery. These start disabled.
+   re-enable any desired commands, recovery, anonymous viewing and notifications. These start disabled.
    To roll back, stop the console, point it at the original file and restart.
 
 For offline recovery or a custom destination, run these commands from the project directory.
@@ -172,7 +173,7 @@ and empty fields for missing values. Periods beyond the retention set in **Setti
 Administrators can open **Settings → Maintenance** and choose **Start now** or **Schedule** beside a server.
 Set a duration in minutes and, optionally, a note visible to administrators in the schedule and change log.
 Viewers see the active status and end time. The server keeps running, readings and history continue,
-and only its dashboard warnings and webhook alerts pause. Open incidents stay open until a fresh reading
+and only its dashboard warnings and notifications pause. Open incidents stay open until a fresh reading
 after maintenance confirms their status. No Lemonade command is sent.
 
 Schedule a single window or repeat it daily or weekly. The start follows the browser's time zone at
@@ -182,23 +183,82 @@ Overlapping windows keep alerts paused until the last active window ends. **End 
 windows on that server and keeps future occurrences. **Cancel series** removes that schedule entirely.
 The history records when the server enters and leaves maintenance.
 
-## Webhook notifications
+## Availability and uptime
 
-Set `LEMON_GROVE_WEBHOOK` in the console process environment to an HTTPS receiver and restart.
-The example Compose file passes the variable through. For local tests only, HTTP on loopback works too.
-Keep the URL private. It may contain a token and is never shown on the page.
+Open **Availability** for a rolling day, week, 30 days or 90 days. The history setting caps the
+period (30 days by default). Select a day in the UTC calendar to inspect a server, or use **Export CSV**
+for the server and required model summaries. Durations in the file are in milliseconds.
 
-In **Settings → Alerts** select rules for each server. **Send test** posts a test event even when
-automatic delivery is off. Choose **Enable notifications** to send active alerts and subsequent changes.
-The console does this with the browser closed. Pause delivery for 30 minutes, one hour or four hours
-during maintenance. On resuming it checks the current state. Alerts that came and went during the pause are skipped.
+- Uptime is time online divided by observed online plus offline time. Fleet uptime weights each server
+  by its measured time. Coverage shows the measured share of the period outside maintenance.
+- Recording starts with the first observations after upgrade. Time before those readings, restarts,
+  gaps longer than the greater of 30 seconds and three polling intervals, and time after the last
+  reading are unknown. Neither unknown time nor maintenance enters the uptime calculation.
+- Each observed offline episode beginning in the period counts as an outage. Mean time to repair
+  (MTTR) uses only uninterrupted online → offline → online transitions within the period.
+- A required model is available when it is loaded on an online server. Offline time and time missing
+  from memory count against that model only while it is required. Alert delays do not change these measurements.
 
-The receiver gets a JSON POST like this. Times are Unix milliseconds.
+## Incident center
 
-    {"source":"Lemon Grove","t":1780000000000,"event":"opened","incident":{"node":"alfa","name":"Alfa","rule":"empty","opened":1780000000000,"message":"No model is loaded. The next request will wait while one loads."}}
+**Incidents** tracks each server, rule and optional model even when all notifications are off.
+Filter by server and status to find current and past faults. Administrators can select **Review**
+to acknowledge an incident, assign it to another administrator, add internal notes and read its history.
+Acknowledgement assigns the current administrator if the incident is unassigned. Viewers see status and
+fault details. Assignees, authors and notes stay private to administrators and are omitted from deliveries.
+
+A confirmed recovery closes the incident. Maintenance and missing measurements leave it open.
+Removing the server or rule retires it. A recurrence gets a new number. Active incidents survive
+restarts and history cleanup. Closed incidents and their notes follow the history retention setting.
+Database backups include this history, so protect the backup files.
+
+## Notification channels
+
+Set the console environment and restart. The example Compose file passes both variables through.
+The original `LEMON_GROVE_WEBHOOK` still defines the **default** HTTPS receiver.
+For additional destinations set `LEMON_GROVE_CHANNELS` to a JSON array, for example
+
+```json
+[
+  { "id": "events", "type": "webhook", "url": "https://example.org/events" },
+  { "id": "operations", "type": "teams", "url": "https://example.org/teams-workflow" },
+  { "id": "team", "type": "slack", "url": "https://example.org/slack-hook" },
+  { "id": "chat", "type": "discord", "url": "https://example.org/discord-hook" },
+  { "id": "pager", "type": "telegram", "token": "123456:REPLACE_ME", "chatId": "-123456" },
+  { "id": "oncall", "type": "email", "apiKey": "REPLACE_ME", "from": "alerts@example.org", "to": "ops@example.org" }
+]
+```
+
+Include only the entries you need, up to 12. Replace placeholders with your own endpoints or credentials.
+Use [Teams](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook)
+with an Adaptive Card receiver, [Slack](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+or [Discord](https://docs.discord.com/developers/resources/webhook) incoming webhooks,
+a [Telegram bot](https://core.telegram.org/bots/api#sendmessage) with a string chat ID, or
+[Resend](https://resend.com/docs/api-reference/emails/send-email) for email. URLs must use HTTPS except for
+loopback HTTP tests. Keep URLs, tokens and addresses out of version control. The console stores routes
+and delivery state by type and public ID. Use a new ID when changing recipients. IDs must be unique,
+1–40 letters, digits, underscores or hyphens. The ID `default` is reserved.
+
+In **Settings → Alerts**, select rules for each server. Under **Notification channels** use **Send test**
+to contact a receiver even while deliveries are off. New channels start disabled. In **Routing**, enable each
+channel and choose servers, minimum severity and escalation delay. Offline defaults to critical and other
+built-in alerts to warning unless the rule specifies severity. Zero minutes delivers immediately. For example,
+route warnings immediately to Slack and send critical alerts to a second channel after 15 minutes only if
+still open and unacknowledged. The delay runs from opening and is checked on fleet updates. Only channels
+that received the opening or escalation can receive its recovery. Each retries independently.
+
+Choose **Enable notifications** to start automatic delivery, including current alerts. The console works
+with the browser closed. Pause all channels for 30 minutes, one hour or four hours. On resuming it checks
+the current state. Alerts that came and went during the pause are skipped.
+
+### Webhook notifications
+
+The generic receiver gets a JSON POST like this. Times are Unix milliseconds.
+
+    {"source":"Lemon Grove","t":1780000000000,"event":"opened","incident":{"id":42,"node":"alfa","name":"Alfa","rule":"empty","opened":1780000000000,"message":"No model is loaded. The next request will wait while one loads."}}
 
 An `unpinned` or `required` incident also has a `model`. A `resolved` event carries the original incident.
-A `test` has no incident. Acknowledge with HTTP 2xx within five seconds. Redirects are refused.
+Delayed openings use `escalated`. A `test` has no incident. Acknowledge with HTTP 2xx within five seconds. Redirects are refused.
 Failed deliveries are retried while relevant, after 1, 2, 4, 8 and then 15 minutes between attempts.
 Retry deadlines survive restarts. Explicitly changing the notification mode resets pending retry delays.
 Successful openings survive restarts. A lost acknowledgement can cause a repeat.

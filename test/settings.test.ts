@@ -223,6 +223,10 @@ test('changes over HTTP: accepted from the page, refused from another site', asy
   const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   const send = (method: string, path: string, body: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', cookie, origin: base, ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const add = { name: 'Charlie', url: '192.0.2.3' };
+  assert.equal((await send('GET', '/api/availability?days=0', undefined)).status, 400);
+  assert.equal((await send('GET', '/api/incidents?status=other', undefined)).status, 400);
+  assert.equal((await send('POST', '/api/incidents', { id: -1, action: 'acknowledge' })).status, 400);
+  assert.equal((await send('PUT', '/api/settings/channels', { id: 'unknown' })).status, 400);
   assert.equal((await send('PUT', '/api/v1/settings/policy', { node: 'alfa', rules: [{ metric: 'cpu', threshold: 88, seconds: 5, severity: 'warning' }] })).status, 200);
   const copy = await send('POST', '/api/v1/settings/backups', { action: 'backup' });
   assert.equal(copy.status, 200);

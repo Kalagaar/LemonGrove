@@ -1,6 +1,8 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { IncidentCenter } from './incidents.ts';
+import { availability, Observations } from './availability.ts';
 import type { CommandRecord, Meters, RequestRecord, Speed } from './types.ts';
 
 export type SpanKind = 'loaded' | 'busy';
@@ -25,6 +27,9 @@ const COLS = METERS.join(', ');
 
 /** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
+  readonly incidents: IncidentCenter;
+  observe(node: string) { return new Observations(this.#db, node); }
+  availability(node: string, since: number, now: number) { return availability(this.#db, node, since, now); }
   readonly path: string;
   #db: DatabaseSync;
   #speeds = new Map<string, Speed>();
@@ -38,6 +43,8 @@ export class Store {
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.#db.exec(`
       PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+      CREATE TABLE IF NOT EXISTS availability(id INTEGER PRIMARY KEY, node TEXT, start INTEGER, end INTEGER, state TEXT);
+      CREATE INDEX IF NOT EXISTS availability_node ON availability(node,end);
       CREATE TABLE IF NOT EXISTS sample (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS minute (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS span (id INTEGER PRIMARY KEY, node TEXT, model TEXT, kind TEXT, start INTEGER, "end" INTEGER);
@@ -58,6 +65,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS request_speed_time ON request (node, model, tps, t)
         WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED};
       DROP INDEX IF EXISTS request_speed;`);
+    this.incidents = new IncidentCenter(this.#db);
     // A meter added after this database was made gets its column now; its past stays empty.
     const columns = (table: string): Set<string> => new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
     if (!columns('change').has('who')) this.#db.exec('ALTER TABLE change ADD COLUMN who TEXT');
@@ -69,7 +77,7 @@ export class Store {
 
   /** Reusing an id would attach a removed server's records to its replacement. */
   hasHistory(node: string): boolean {
-    return ['sample', 'minute', 'request', 'span', 'command', 'event'].some((table) =>
+    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident'].some((table) =>
       this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
   }
 
@@ -260,6 +268,9 @@ export class Store {
       this.#db.prepare('DELETE FROM minute WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM availability WHERE end < ?').run(end);
+      this.#db.prepare('DELETE FROM incident_log WHERE incident IN (SELECT id FROM incident WHERE closed < ?)').run(end);
+      this.#db.prepare('DELETE FROM incident WHERE closed < ?').run(end);
       this.#db.prepare('DELETE FROM command WHERE t < ?').run(end);
       if (this.#dirty) for (const row of this.#db.prepare('SELECT DISTINCT node, model FROM request WHERE t < ?').iterate(end)) {
         const node = String(row['node']), model = String(row['model']);

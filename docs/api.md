@@ -12,6 +12,10 @@ session, 403 for insufficient access, 404 for an unknown read path, 405 for an u
 | GET session | Public | Setup state, anonymous access and signed-in user |
 | POST login, logout | Public login, signed-in logout | Send name and password for login. Logout clears the cookie. |
 | GET fleet | Viewer | Snapshot with server readings, warnings and maintenance end times |
+| GET availability?days=7 | Viewer | Rolling 1, 7, 30 or 90 days capped at retention. Returns since, now and rows with durations in ms, uptime in percent, outages, repaired, MTTR, models and daily UTC calendar. |
+| GET incidents?status=active | Viewer | Filter by node and status (active, open, acknowledged, closed, all). Returns up to 50 items, more and fleet-wide active and unacknowledged totals. Use before=ID for older records. Assignees are visible only to administrators. |
+| GET incidents?id=ID | Administrator | Administrator names and up to 100 history entries, newest first. Use before=LOG_ID for earlier entries. |
+| POST incidents | Administrator | Send numeric id and action acknowledge, assign (include assignee name or null) or comment (include text up to 1000 characters). Returns updated status and assignee. |
 | GET stream | Viewer | Server-sent events carrying fleet snapshots |
 | GET models, speeds, meters, history | Viewer | Catalog, performance summaries, recent readings or fleet activity |
 | GET trends?node=ID&range=24h | Viewer | Points and events over 1h, 24h, 7d or 30d |
@@ -19,6 +23,9 @@ session, 403 for insufficient access, 404 for an unknown read path, 405 for an u
 | GET plan?node=ID&action=load&model=NAME | Administrator | Proposed command, side effects, warnings and required confirmation |
 | POST commands | Administrator | Send node, action, model, unloads, warnings and any required confirm from the preview. Check commands for the final result. |
 | GET settings | Administrator | Server configuration without API keys, notification status and recent changes |
+| PUT settings/notifications | Administrator | Send enabled and optional muteMinutes (0, 30, 60 or 240) for all channels. |
+| PUT settings/channels | Administrator | Send channel id, enabled, nodes (array of server IDs, empty for all), minimum (info, warning or critical) and afterMinutes (integer 0–10080). Returns settings. |
+| POST settings/notifications/test | Administrator | Send a channel id or an empty object for the default webhook. Sends a test even when disabled. |
 | PUT settings/policy | Administrator | Replace one server's thresholds and automatic recovery policy. Returns settings. |
 | POST settings/maintenance | Administrator | Send node and action start, schedule, end or remove. Start and schedule take minutes, zone and optional note. Schedule also takes start and repeat (once, daily, weekly). Remove takes id. |
 | GET settings/backups | Administrator | Array of managed names under files, or null for an in-memory database |

@@ -61,6 +61,7 @@ export class NodeCollector {
   readonly state: NodeState;
   catalog: OnDisk[] = [];
   #server: ServerConfig;
+  #observations: ReturnType<Store['observe']>;
   #thresholds = new Thresholds();
   #performance: Performance = { speed: null, ttft: null };
   readonly recoveryIssues = new Map<string, Warning>();
@@ -104,6 +105,7 @@ export class NodeCollector {
   #until: number | null | undefined;
 
   constructor(server: ServerConfig, store: Store, pollSeconds: number, now: () => number = Date.now) {
+    this.#observations = store.observe(server.id);
     this.#server = server;
     this.#store = store;
     this.#pollMs = pollSeconds * 1000;
@@ -139,7 +141,10 @@ export class NodeCollector {
   transition(now: number, until: number | null): boolean {
     if (this.#until === until || (!this.#server.maintenance && !this.#until)) return false;
     const ended = !!this.#until && !until;
-    try { this.#store.recordMaintenance(this.state.id, now, until); }
+    try {
+      this.#store.recordMaintenance(this.state.id, now, until);
+      this.#observations.record(now, until ? 'maintenance' : null, Math.max(30000, 3 * this.#pollMs));
+    }
     catch (e) { console.error('Could not record maintenance for', this.state.id, e); }
     this.#until = until;
     if (ended) this.#epoch++;
@@ -249,7 +254,18 @@ export class NodeCollector {
     this.#everPolled = true;
     if (this.observed && !this.maintenance(t).until) this.#thresholds.sample(s, this.#server.policy?.rules ?? [], t, this.#performance);
     this.#store.addMeters(s.id, t, s.meters);
+    if (this.#readingEpoch === this.#epoch) this.#recordStatus(this.#now());
     return this.#pollMs;
+  }
+
+  #recordStatus(t: number): void {
+    const gap = Math.max(30000, 3 * this.#pollMs);
+    if (this.#until || this.maintenance(t).until) this.#observations.record(t, 'maintenance', gap);
+    else {
+      const { online, models, requiredModels } = this.state;
+      const missing = online ? requiredModels.filter((name) => !models.some((m) => m.name === name)) : [];
+      this.#observations.record(t, online ? 'up' : 'down', gap, requiredModels, missing);
+    }
   }
 
   #failed(e: unknown, started: number): number {
@@ -267,6 +283,7 @@ export class NodeCollector {
     this.#lastPoll = null;
     this.#readingEpoch = started;
     this.#everPolled = true;
+    if (started === this.#epoch) this.#recordStatus(this.#now());
     return OFFLINE_RETRY_MS;
   }
 

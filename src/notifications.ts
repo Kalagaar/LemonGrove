@@ -1,27 +1,80 @@
 import type { Fleet } from './collector.ts';
-import type { Warning } from './alerts.ts';
+import { condition, key, type Incident } from './incidents.ts';
+import { accepts, destinations, parseRoute, type Destination, type Route, type Notice } from './channels.ts';
 
-interface Incident extends Warning { node: string; name: string; opened: number }
 type Delivery = { t: number; ok: boolean; status: number | null };
 type Change = { event: 'opened' | 'resolved'; incident: Incident };
-type Notice = Change | { event: 'test' };
-const key = (n: Incident): string => JSON.stringify([n.node, n.rule, n.model]);
-
-/** The destination can contain a secret. It never goes to the database, page or logs. */
-function endpoint(raw?: string): URL | undefined {
-  if (!raw) return;
-  const url = URL.parse(raw);
-  if (!url || url.username || url.password || url.hash) return;
-  if (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return url;
-}
-
-/** Reconcile current conditions with successfully delivered openings. No browser is needed.
- * A slow or unreachable receiver cannot build up a queue of old readings. */
 export class Notifications {
   #fleet: Fleet;
-  #url: URL | undefined;
+  #queues: Queue[];
+  #invalid: number;
+  #off: () => void;
   #enabled: boolean;
   #muteUntil: number;
+  #stopped = false;
+
+  constructor(fleet: Fleet, legacy?: string, config?: string) {
+    this.#fleet = fleet;
+    this.#enabled = fleet.store.setting<boolean>('notify') ?? false;
+    this.#muteUntil = fleet.store.setting<number>('muteUntil') ?? 0;
+    const { channels, invalid } = destinations(legacy, config);
+    this.#invalid = invalid;
+    this.#queues = channels.map((c) => new Queue(fleet, c));
+    this.#off = fleet.onChange(() => this.check());
+  }
+
+  view() {
+    const channels = this.#queues.map((q) => q.view());
+    return { configured: !!channels.length, enabled: this.#enabled, muteUntil: this.#muteUntil, channels, invalid: this.#invalid,
+      last: channels.map((c) => c.last).sort((a, b) => (b?.t ?? 0) - (a?.t ?? 0))[0] ?? null };
+  }
+
+  configure(enabled: boolean, muteMinutes: number, who: string): void {
+    const t = Date.now();
+    const muteUntil = enabled && muteMinutes ? t + muteMinutes * 60_000 : 0;
+    const what = !enabled ? 'off' : muteUntil ? 'paused for ' + muteMinutes + ' minutes' : 'on';
+    this.#fleet.store.saveSettings({ notify: enabled, muteUntil }, t, ['Notifications ' + what], who);
+    this.#enabled = enabled;
+    this.#muteUntil = muteUntil;
+    for (const q of this.#queues) q.resetRetries();
+    this.check();
+  }
+
+  route(input: Record<string, unknown>, who: string): void {
+    const q = this.#queues.find((item) => item.view().id === input['id']);
+    if (!q) throw new Error('Unknown channel');
+    const route = parseRoute(input, this.#fleet.nodes.map((n) => n.state.id));
+    q.configure(route, who);
+    this.check();
+  }
+
+  async test(id: unknown = 'default'): Promise<boolean> {
+    return this.#queues.find((item) => item.view().id === id)?.test() ?? false;
+  }
+
+  check(): void {
+    if (this.#stopped) return;
+    try {
+      this.#fleet.store.incidents.sync(this.#fleet);
+      for (const q of this.#queues) q.check(this.#enabled, this.#muteUntil);
+    } catch { console.error('Could not update incident and notification state'); }
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    this.#off();
+    for (const q of this.#queues) q.stop();
+  }
+}
+
+/** Each destination owns its delivery history, retries and cooldowns. */
+class Queue {
+  #fleet: Fleet;
+  #channel: Destination;
+  #route: Route;
+  #suffix: string;
+  #enabled = false;
+  #muteUntil = 0;
   #open = new Map<string, Incident>();
   #last: Delivery | null = null;
   #retryAt = new Map<string, { at: number; count: number }>();
@@ -30,41 +83,33 @@ export class Notifications {
   #busy = false;
   #pending = false;
   #stopped = false;
-  #off: () => void;
 
-  constructor(fleet: Fleet, raw?: string) {
+  constructor(fleet: Fleet, channel: Destination) {
     this.#fleet = fleet;
-    this.#url = endpoint(raw);
-    this.#enabled = fleet.store.setting<boolean>('notify') ?? false;
-    this.#muteUntil = fleet.store.setting<number>('muteUntil') ?? 0;
-    for (const n of fleet.store.setting<Incident[]>('notified') ?? []) this.#open.set(key(n), n);
-    this.#retryAt = new Map(fleet.store.setting<[string, { at: number; count: number }][]>('notificationRetries') ?? []);
-    this.#cooldowns = new Map(fleet.store.setting<[string, number][]>('notificationCooldowns') ?? []);
-    this.#off = fleet.onChange(() => this.check());
+    this.#channel = channel;
+    this.#suffix = channel.id === 'default' ? '' : ':' + channel.type + ':' + channel.id;
+    this.#route = fleet.store.setting<Route>('notificationRoute' + this.#suffix) ??
+      { enabled: !this.#suffix, nodes: [], minimum: 'info', afterMinutes: 0 };
+    for (const n of fleet.store.setting<Incident[]>('notified' + this.#suffix) ?? []) this.#open.set(key(n), n);
+    this.#retryAt = new Map(fleet.store.setting<[string, { at: number; count: number }][]>('notificationRetries' + this.#suffix) ?? []);
+    this.#cooldowns = new Map(fleet.store.setting<[string, number][]>('notificationCooldowns' + this.#suffix) ?? []);
   }
 
-  view() {
-    return { configured: !!this.#url, enabled: this.#enabled, muteUntil: this.#muteUntil, last: this.#last };
-  }
-
-  configure(enabled: boolean, muteMinutes: number, who: string): void {
-    const t = Date.now();
-    const muteUntil = enabled && muteMinutes ? t + muteMinutes * 60_000 : 0;
-    const what = !enabled ? 'off' : muteUntil ? 'paused for ' + muteMinutes + ' minutes' : 'on';
-    this.#fleet.store.saveSettings({ notify: enabled, muteUntil, notificationRetries: [] }, t, ['Webhook notifications ' + what], who);
-    this.#enabled = enabled;
-    this.#muteUntil = muteUntil;
-    this.#retryAt.clear();
-    this.check();
+  view() { return { id: this.#channel.id, type: this.#channel.type, ...this.#route, last: this.#last }; }
+  resetRetries(): void { this.#retryAt.clear(); this.#save(); }
+  configure(route: Route, who: string): void {
+    this.#fleet.store.saveSettings({ ['notificationRoute' + this.#suffix]: route }, Date.now(),
+      ['Notification channel ' + this.#channel.id + ' · ' + JSON.stringify(route)], who);
+    this.#route = route;
+    this.resetRetries();
   }
 
   async #post(notice: Notice): Promise<boolean> {
-    if (!this.#url) return false;
     let status: number | null = null;
     try {
-      const res = await fetch(this.#url, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source: 'Lemon Grove', t: Date.now(), ...notice }),
+      const res = await fetch(this.#channel.url, {
+        method: 'POST', headers: this.#channel.headers,
+        body: JSON.stringify(this.#channel.payload(notice, this.#route.afterMinutes > 0)),
         redirect: 'error', signal: AbortSignal.timeout(5_000),
       });
       status = res.status;
@@ -78,26 +123,32 @@ export class Notifications {
   test(): Promise<boolean> { return this.#post({ event: 'test' }); }
 
   #changes(): Change[] {
-    const { nodes, t } = this.#fleet.snapshot();
+    const t = Date.now();
     const active = new Map<string, Incident>();
     const changes: Change[] = [];
     let removed = false;
-    for (const n of nodes) for (const w of n.warnings) {
-      const incident = { ...w, node: n.id, name: n.name, opened: t };
-      active.set(key(incident), incident);
+    for (const [k, item] of this.#fleet.store.incidents.current) {
+      const { status, closed: _closed, assignee: _owner, ...incident } = item;
+      if (!accepts(this.#route, incident)) continue;
+      const node = this.#fleet.nodes.find((n) => n.state.id === incident.node);
+      if (!node?.observed || node.maintenance(t).until !== null) continue;
+      if (this.#route.afterMinutes && (status !== 'open' || t < incident.opened + this.#route.afterMinutes * 60000)) continue;
+      active.set(k, incident);
     }
     for (const [id, incident] of this.#open) {
-      const node = this.#fleet.nodes.find((n) => n.state.id === incident.node);
-      if (!node?.tracks(incident)) {
+      const status = condition(this.#fleet, incident, t);
+      const current = this.#fleet.store.incidents.current.get(id);
+      if (status === 'retired' || !accepts(this.#route, incident)) {
         this.#open.delete(id);
         removed = true;
-        continue;
+      } else if (current && incident.id && current.id !== incident.id) {
+        // A recovery and a new episode both occurred while delivery was paused.
+        this.#open.delete(id);
+        this.#retryAt.delete(id);
+        removed = true;
+      } else if (status === 'resolved' && !current) {
+        changes.push({ event: 'resolved', incident });
       }
-      // An unreachable server cannot tell us whether the disk or a model recovered.
-      if (node.maintenance(t).until !== null || !node.observed || (!node.state.online && incident.rule !== 'offline')) continue;
-      if (incident.rule === 'disk' && (node.state.specs?.diskFree == null || !node.state.specs.diskTotal)) continue;
-      if (incident.rule === 'outdated' && (!node.state.version || this.#fleet.nodes.some((n) => !n.state.version))) continue;
-      if (!active.has(id) && node.canResolve(incident)) changes.push({ event: 'resolved', incident });
     }
     if (removed) this.#save();
     for (const [id, at] of this.#cooldowns) if (at + 86_400_000 <= t) this.#cooldowns.delete(id);
@@ -119,12 +170,14 @@ export class Notifications {
   }
 
   #save(): void {
-    this.#fleet.store.saveSettings({ notified: [...this.#open.values()], notificationRetries: [...this.#retryAt],
-      notificationCooldowns: [...this.#cooldowns] }, Date.now(), []);
+    this.#fleet.store.saveSettings({ ['notified' + this.#suffix]: [...this.#open.values()], ['notificationRetries' + this.#suffix]: [...this.#retryAt],
+      ['notificationCooldowns' + this.#suffix]: [...this.#cooldowns] }, Date.now(), []);
   }
 
-  check(): void {
-    if (this.#stopped || !this.#enabled || !this.#url || Date.now() < Math.max(this.#muteUntil, this.#storageRetry)) return;
+  check(enabled = this.#enabled, muteUntil = this.#muteUntil): void {
+    this.#enabled = enabled && this.#route.enabled;
+    this.#muteUntil = muteUntil;
+    if (this.#stopped || !this.#enabled || Date.now() < Math.max(this.#muteUntil, this.#storageRetry)) return;
     if (this.#busy) { this.#pending = true; return; }
     this.#busy = true;
     this.#fleet.track(this.#deliver().catch(() => {
@@ -158,5 +211,5 @@ export class Notifications {
     }
   }
 
-  stop(): void { this.#stopped = true; this.#off(); }
+  stop(): void { this.#stopped = true; }
 }

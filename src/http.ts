@@ -5,6 +5,7 @@ import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
 import { Snapshots } from './snapshots.ts';
+import { ranges as availabilityRanges } from './availability.ts';
 import { ranges } from './store.ts';
 import { Refused, type Settings } from './settings.ts';
 import { createEncrypted, type Tls } from './tls.ts';
@@ -14,12 +15,15 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/history.js': ['history.js', 'text/javascript; charset=utf-8'],
+  '/incidents.js': ['incidents.js', 'text/javascript; charset=utf-8'],
+  '/availability.js': ['availability.js', 'text/javascript; charset=utf-8'],
   '/commands.js': ['commands.js', 'text/javascript; charset=utf-8'],
   '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
+  '/channels.js': ['channels.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -117,6 +121,15 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     }
     if (v.mustChange) throw new Denied(403, 'Choose your own password first');
     if (v.role !== 'admin') throw new Denied(403, 'Only an administrator can do this');
+    if (method === 'POST' && path === '/api/incidents') {
+      const input = await body(req);
+      const admins = access.view().users.filter((u) => u.role === 'admin').map((u) => u.name);
+      let updated;
+      try { updated = fleet.store.incidents.update(input, v.name, admins); }
+      catch (e) { throw new Refused(e instanceof Error ? e.message : 'Cannot update incident'); }
+      fleet.changed();
+      return { ...ok, ...updated };
+    }
     const user = /^\/api\/users\/([0-9a-f-]{36})$/.exec(path)?.[1];
     switch (user ? `${method} user` : `${method} ${path}`) {
       case 'POST /api/users': await access.add(await body(req), v); return access.view();
@@ -150,9 +163,14 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         settings.maintenance(String(input['node'] ?? ''), input, v.name);
         break;
       }
+      case 'PUT /api/settings/channels': {
+        const input = await body(req);
+        try { settings.notifications.route(input, v.name); }
+        catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid channel'); }
+        break;
+      }
       case 'POST /api/settings/notifications/test':
-        await body(req);
-        if (!await settings.notifications.test()) throw new Refused('Test delivery failed. Check the webhook address and receiver');
+        if (!await settings.notifications.test((await body(req))['id'])) throw new Refused('Test delivery failed. Check the channel configuration and receiver');
         break;
       case 'POST /api/settings/test': return settings.probe(await body(req));
       default: throw new Denied(405, 'Nothing to change here');
@@ -204,6 +222,28 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
           fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
           return;
         case '/api/fleet': return json(res, fleet.snapshot());
+        case '/api/availability': {
+          const days = Number(url.searchParams.get('days') ?? 7);
+          if (!availabilityRanges.includes(days) && days !== fleet.store.historyDays) return json(res, { error: 'Invalid availability period' }, 400);
+          const since = now - Math.min(days, fleet.store.historyDays) * DAY;
+          const rows = fleet.nodes.map((n) => ({ name: n.state.name, ...fleet.store.availability(n.state.id, since, now) }));
+          return json(res, { since, now, rows });
+        }
+        case '/api/incidents': {
+          const admin = v?.role === 'admin' && !v.mustChange;
+          const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
+          if (!Number.isSafeInteger(before) || before < 1) return json(res, { error: 'Invalid cursor' }, 400);
+          if (url.searchParams.has('id')) {
+            if (!admin) return json(res, { error: 'Only administrators can see internal notes' }, v ? 403 : 401);
+            const id = Number(url.searchParams.get('id'));
+            if (!Number.isSafeInteger(id) || id < 1) return json(res, { error: 'Invalid incident' }, 400);
+            return json(res, { history: fleet.store.incidents.history(id, before),
+              admins: access.view().users.filter((u) => u.role === 'admin').map((u) => u.name) });
+          }
+          const status = url.searchParams.get('status') ?? 'active';
+          if (!['active', 'open', 'acknowledged', 'closed', 'all'].includes(status)) return json(res, { error: 'Invalid status' }, 400);
+          return json(res, fleet.store.incidents.list(admin, url.searchParams.get('node') ?? '', status, before));
+        }
         case '/api/models': return json(res, fleet.catalog());
         case '/api/trends': {
           const node = url.searchParams.get('node') ?? '';

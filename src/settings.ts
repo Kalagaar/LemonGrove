@@ -35,7 +35,7 @@ export class Settings {
     this.#historyDays = store.setting<number>('historyDays') ?? file.historyDays;
     if (this.fromFile) this.#save(this.#servers.length ? [`Took ${this.#servers.length} server(s) from the configuration file`] : []);
     else this.#apply();
-    this.notifications = new Notifications(fleet, env['LEMON_GROVE_WEBHOOK']);
+    this.notifications = new Notifications(fleet, env['LEMON_GROVE_WEBHOOK'], env['LEMON_GROVE_CHANNELS']);
   }
 
   view(): SettingsView {
@@ -85,7 +85,7 @@ export class Settings {
     const enabled = input['enabled'];
     const minutes = input['muteMinutes'] ?? 0;
     if (typeof enabled !== 'boolean' || typeof minutes !== 'number' || ![0, 30, 60, 240].includes(minutes)) throw new Refused('Choose a notification mode');
-    if (enabled && !this.notifications.view().configured) throw new Refused('Set LEMON_GROVE_WEBHOOK to an HTTPS address and restart the console');
+    if (enabled && !this.notifications.view().configured) throw new Refused('Configure an HTTPS receiver in LEMON_GROVE_WEBHOOK or set LEMON_GROVE_CHANNELS and restart the console');
     this.notifications.configure(enabled, minutes, who);
   }
 

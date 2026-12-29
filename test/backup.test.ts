@@ -18,7 +18,8 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   const session = await access.setup({ name: 'Ada', password: 'testing only', code: access.setupCode }, '', '');
   source.saveSettings({ servers: [{ id: 'a', name: 'A', url: 'http://localhost', apiKey: 'example', commands: true, alerts: [],
     requiredModels: ['chat'], policy: { rules: [], recovery: { mode: 'pin', delay: 30, attempts: 2, shared: false } } }],
-    notify: true, openView: true, historyDays: 23 }, 1, []);
+    notify: true, openView: true, historyDays: 23, 'notified:slack:ops': [1],
+    'notificationRetries:email:oncall': [2], 'notificationCooldowns:teams:a': [3] }, 1, []);
   source.addEvent(123, 'a', 'offline');
   await copyDatabase('backup', db, copy);
   assert.ok(access.visitor(session));
@@ -29,6 +30,9 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   assert.equal(source.events(0).length, 2);
   assert.equal(restored.setting('historyDays'), 23);
   assert.equal(restored.setting('notify'), null);
+  for (const key of ['notified:slack:ops', 'notificationRetries:email:oncall', 'notificationCooldowns:teams:a']) {
+    assert.equal(restored.setting(key), null);
+  }
   const account = new Access(restored);
   assert.equal(account.openView, false);
   assert.equal(account.visitor(session), null);

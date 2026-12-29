@@ -152,5 +152,5 @@ test('every file the page asks for is served', async (t) => {
   };
   const asked = [...(await get('')).matchAll(/(?:src|href)="([^"#]+)"/g), ...(await get('app.js')).matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]!);
   assert.ok(asked.includes('icons.js') && asked.includes('theme.js'));
-  for (const path of [...asked, 'monitoring.js']) await get(path);
+  for (const path of [...asked, 'monitoring.js', 'channels.js']) await get(path);
 });
