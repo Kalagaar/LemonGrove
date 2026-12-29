@@ -1,4 +1,5 @@
 import { request as plainRequest } from 'node:http';
+import { newestVersion, warnings, type Warning } from './alerts.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
@@ -95,6 +96,7 @@ export class NodeCollector {
   retired = false;
 
   get unloadsWhenIdle(): boolean { return this.#autoUnload; }
+  get observed(): boolean { return this.#everPolled; }
 
   /** What is in memory now, asked now, and how many models of each type the server keeps. */
   async residents(): Promise<{ loaded: Resident[]; places: Record<string, number> }> {
@@ -394,7 +396,11 @@ export class Fleet {
   }
 
   onChange(f: () => void): () => void { this.#listeners.add(f); return () => this.#listeners.delete(f); }
-  snapshot(): { t: number; historyDays: number; nodes: NodeState[] } { return { t: Date.now(), historyDays: this.store.historyDays, nodes: this.nodes.map((n) => n.state) }; }
+  snapshot(): { t: number; historyDays: number; nodes: (NodeState & { warnings: Warning[] })[] } {
+    const newest = newestVersion(this.nodes.map((n) => n.state));
+    const nodes = this.nodes.map((n) => ({ ...n.state, warnings: n.observed ? warnings(n.state, newest) : [] }));
+    return { t: Date.now(), historyDays: this.store.historyDays, nodes };
+  }
 
   catalog(): CatalogModel[] {
     const all = new Map<string, CatalogModel>();

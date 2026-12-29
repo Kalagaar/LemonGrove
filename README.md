@@ -50,6 +50,27 @@ With Docker, start from `compose.example.yaml`.
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
 
+## Webhook notifications
+
+Set `LEMON_GROVE_WEBHOOK` in the console process environment to an HTTPS receiver and restart.
+The example Compose file passes the variable through. For local tests only, HTTP on loopback works too.
+Keep the URL private. It may contain a token and is never shown on the page.
+
+In **Settings → Alerts** select rules for each server. **Send test** posts a test event even when
+automatic delivery is off. Choose **Enable notifications** to send active alerts and subsequent changes.
+The console does this with the browser closed. Pause delivery for 30 minutes, one hour or four hours
+during maintenance. On resuming it checks the current state. Alerts that came and went during the pause are skipped.
+
+The receiver gets a JSON POST like this. Times are Unix milliseconds.
+
+    {"source":"Lemon Grove","t":1780000000000,"event":"opened","incident":{"node":"alfa","name":"Alfa","rule":"empty","opened":1780000000000,"message":"No model is loaded. The next request will wait while one loads."}}
+
+An `unpinned` incident also has a `model`. A `resolved` event carries the original incident.
+A `test` has no incident. Acknowledge with HTTP 2xx within five seconds. Redirects are refused.
+After a failure the console rechecks outstanding conditions on a reading at least a minute later.
+Successful openings survive restarts. A lost acknowledgement can cause a repeat.
+Removing a server or deselecting a rule drops its incident without claiming a recovery.
+
 ## Commands
 
 ![Loading a model, with its effects shown first](docs/load.png)

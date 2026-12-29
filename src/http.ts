@@ -125,6 +125,11 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'DELETE server': settings.remove(id!, v.name); break;
       case 'PUT /api/settings/order': settings.order((await body(req))['ids'], v.name); break;
       case 'PUT /api/settings/console': settings.console(await body(req), v.name); break;
+      case 'PUT /api/settings/notifications': settings.notify(await body(req), v.name); break;
+      case 'POST /api/settings/notifications/test':
+        await body(req);
+        if (!await settings.notifications.test()) throw new Refused('Test delivery failed. Check the webhook address and receiver');
+        break;
       case 'POST /api/settings/test': return settings.probe(await body(req));
       default: throw new Denied(405, 'Nothing to change here');
     }
@@ -197,5 +202,6 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   };
   const server = tls ? createEncrypted(tls, (host) => hostAllowed(host, allowedHosts), handler) : createServer(handler);
   server.on('close', off);
+  server.on('close', () => settings.notifications.stop());
   return server;
 }

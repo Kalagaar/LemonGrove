@@ -67,15 +67,7 @@ function status(n) {
   return n.models.some((m) => m.busy) ? ['ok', '● Working'] : ['ok', '○ Ready'];
 }
 function warnings(n) {
-  const on = (alert) => n.alerts.includes(alert);
-  if (!n.online) return on('offline') ? [`This server does not answer: ${n.error ?? 'no reason given'}.`] : [];
-  const out = n.models.filter((m) => on('unpinned') && m.unloadsWhenIdle).map((m) => `${m.name} is not pinned and ${m.unloadsIn === null ? 'unloads after a pause' : `unloads in ${mmss(m.unloadsIn)}`}.`);
-  if (on('empty') && !n.models.length) out.push('No model is loaded. The next request will wait while one loads.');
-  const newest = newestVersion();
-  if (on('outdated') && n.version && byVersion(n.version, newest) < 0) out.push(`Lemonade ${n.version} is older than ${newest} on another server.`);
-  const { diskFree, diskTotal } = n.specs ?? {};
-  if (on('disk') && diskFree != null && diskTotal && diskFree / diskTotal < 0.1) out.push(`Only ${gb(diskFree)} of ${gb(diskTotal)} are free on the model disk.`);
-  return out;
+  return n.warnings.map((w) => w.rule === 'offline' && n.error ? `This server does not answer: ${n.error}.` : w.message);
 }
 
 function activity(m) {

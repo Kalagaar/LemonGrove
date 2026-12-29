@@ -52,7 +52,23 @@ function serversSection(fleet) {
 }
 const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">What puts a warning at the top of the Fleet page</span></div>
   <div class="card scroll"><table class="checks"><thead><tr><th>Server</th>${ALERTS.map(([, short, long]) => `<th title="${long}">${short}</th>`).join('')}</tr></thead><tbody>${data.servers.map((s) => `<tr data-id="${s.id}"><td>${esc(s.name)}</td>${ALERTS.map(([k, , long]) => `<td><input type="checkbox" data-alert="${k}" aria-label="${esc(s.name)}: ${long}"${s.alerts.includes(k) ? ' checked' : ''}></td>`).join('')}</tr>`).join('') || '<tr><td class="sub">No server yet.</td></tr>'}</tbody></table></div>
-  <ul class="sub notes">${ALERTS.map(([, short, long]) => `<li><b>${short}:</b> ${long[0].toLowerCase()}${long.slice(1)}.</li>`).join('')}</ul>`;
+  <ul class="sub notes">${ALERTS.map(([, short, long]) => `<li><b>${short}:</b> ${long[0].toLowerCase()}${long.slice(1)}.</li>`).join('')}</ul>
+  ${notificationPanel(data.notifications)}`;
+
+function notificationPanel({ configured, enabled, muteUntil, last }) {
+  const muted = enabled && muteUntil > Date.now();
+  const status = !configured ? 'Not configured' : !enabled ? 'Off' : muted ? 'Paused until ' + new Date(muteUntil).toLocaleString('en-GB') : 'On';
+  return `<div class="sh later"><h2>Webhook notifications</h2><span class="pill ${configured && enabled && !muted ? 'ok' : 'off'}">${status}</span></div>
+    <div class="card fields"><div>Send the alerts selected above when they start and when they clear, even with no browser open.
+    <div class="sub">Includes server and model names. Pausing delivery keeps the dashboard warnings visible.</div></div>
+    ${!configured ? '<div>Set <code>LEMON_GROVE_WEBHOOK</code> to an HTTPS receiver and restart the console.</div>' : ''}
+    ${last ? `<div class="${last.ok ? 'ok' : 'bad'}">Last delivery ${last.ok ? 'succeeded' : 'failed'} · ${last.status ? 'HTTP ' + last.status : 'connection error'} · ${new Date(last.t).toLocaleString('en-GB')}</div>` : ''}
+    <div class="pick">
+    ${configured && enabled && !muted ? '<select aria-label="Pause duration" id="mute"><option value="30">30 minutes</option><option value="60" selected>1 hour</option><option value="240">4 hours</option></select><button class="btn" data-notify="pause">Pause delivery</button>' : ''}
+    ${configured && (!enabled || muted) ? `<button class="btn main" data-notify="on">${muted ? 'Resume' : 'Enable'} notifications</button>` : ''}
+    ${enabled ? '<button class="btn" data-notify="off">Turn off</button>' : ''}
+    ${configured ? '<button class="btn" data-notify="test">Send test</button><button class="btn" data-notify="refresh">Refresh status</button>' : ''}</div></div>`;
+}
 const consoleSection = () => `<div class="sh"><h2>Console</h2></div>
   <form class="card fields" id="console"><label>Seconds between readings<input name="pollSeconds" type="number" min="1" max="60" step="1" required value="${data.pollSeconds}"><span class="sub">Each reading asks a server a few questions. Two seconds make the meters move smoothly.</span></label>
   <label>Days of history<input name="historyDays" type="number" min="1" max="365" step="1" required value="${data.historyDays}"><span class="sub">Requests, speeds and events older than this are deleted.</span></label><div><button class="btn main">Save</button></div></form>
@@ -167,6 +183,13 @@ function draw() {
     $(`tr[data-id="${s.id}"] [data-alert="${c.dataset.alert}"]`)?.focus();
   };
   const form = $('#console');
+  for (const b of box.querySelectorAll('[data-notify]')) b.onclick = async () => {
+    const mode = b.dataset.notify;
+    for (const other of box.querySelectorAll('[data-notify]')) other.disabled = true;
+    if (mode === 'refresh') await save('GET', 'api/settings', undefined, 'Status updated');
+    else if (mode === 'test') await save('POST', 'api/settings/notifications/test', {}, 'Test delivered');
+    else await save('PUT', 'api/settings/notifications', { enabled: mode !== 'off', muteMinutes: mode === 'pause' ? Number($('#mute').value) : 0 });
+  };
   if (form) form.onsubmit = (e) => {
     e.preventDefault();
     const now = { pollSeconds: form.pollSeconds.valueAsNumber, historyDays: form.historyDays.valueAsNumber };

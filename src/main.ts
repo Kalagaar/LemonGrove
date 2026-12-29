@@ -28,6 +28,7 @@ app.listen(config.port, config.host, () => {
   fleet.start();
 });
 const stop = (): void => {
+  settings.notifications.stop();
   fleet.stop();
   app.close();
   app.closeAllConnections();

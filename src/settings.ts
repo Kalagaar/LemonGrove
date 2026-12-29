@@ -1,4 +1,5 @@
 import type { Fleet } from './collector.ts';
+import { Notifications } from './notifications.ts';
 import { ALERTS, defaultAlerts, limits, parseMachine, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
@@ -8,7 +9,7 @@ type Obj = Record<string, unknown>;
 const MAX_SERVERS = 50;
 
 export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
-export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; changes: { t: number; what: string; who: string | null }[] }
+export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; notifications: ReturnType<Notifications['view']>; changes: { t: number; what: string; who: string | null }[] }
 
 /** What can be changed from the page. It lives in the console's database: the file only fills it the first time. */
 export class Settings {
@@ -19,6 +20,7 @@ export class Settings {
   #pollSeconds: number;
   #historyDays: number;
   readonly fromFile: boolean;
+  readonly notifications: Notifications;
 
   constructor(store: Store, fleet: Fleet, file: Config, env: NodeJS.ProcessEnv = process.env) {
     this.#store = store;
@@ -31,13 +33,23 @@ export class Settings {
     this.#historyDays = store.setting<number>('historyDays') ?? file.historyDays;
     if (this.fromFile) this.#save(this.#servers.length ? [`Took ${this.#servers.length} server(s) from the configuration file`] : []);
     else this.#apply();
+    this.notifications = new Notifications(fleet, env['LEMON_GROVE_WEBHOOK']);
   }
 
   view(): SettingsView {
     return {
       servers: this.#servers.map(({ apiKey, apiKeyEnv, ...s }) => ({ ...s, key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none' })),
       pollSeconds: this.#pollSeconds, historyDays: this.#historyDays, changes: this.#store.changes(20),
+      notifications: this.notifications.view(),
     };
+  }
+
+  notify(input: Obj, who: string): void {
+    const enabled = input['enabled'];
+    const minutes = input['muteMinutes'] ?? 0;
+    if (typeof enabled !== 'boolean' || typeof minutes !== 'number' || ![0, 30, 60, 240].includes(minutes)) throw new Refused('Choose a notification mode');
+    if (enabled && !this.notifications.view().configured) throw new Refused('Set LEMON_GROVE_WEBHOOK to an HTTPS address and restart the console');
+    this.notifications.configure(enabled, minutes, who);
   }
 
   add(input: Obj, who?: string): void {

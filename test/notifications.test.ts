@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import { Fleet } from '../src/collector.ts';
+import { parseConfig } from '../src/config.ts';
+import { Settings } from '../src/settings.ts';
+import { Store } from '../src/store.ts';
+import { FakeLemonade, model } from './fake-lemonade.ts';
+
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 300 && !done(); i++) await wait(10);
+  assert.ok(done(), 'notification not delivered in time');
+}
+
+async function setup(t: TestContext) {
+  const messages: { event: string; incident?: { rule: string; model?: string; opened: number } }[] = [];
+  const receiver = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    messages.push(JSON.parse(text));
+    const rejected = req.url === '/reject-first' && messages.length === 1;
+    res.writeHead(rejected ? 503 : req.url === '/redirect' ? 307 : 204, { location: '/elsewhere' }).end();
+  });
+  await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
+  const url = 'http://127.0.0.1:' + (receiver.address() as AddressInfo).port;
+  const fake = new FakeLemonade();
+  const config = parseConfig({ servers: [{ id: 'a', url: await fake.start(), production: 'Search' }] });
+  const store = new Store(':memory:');
+  const fleet = new Fleet(config, store);
+  const open = (address = url + '/private-token') => new Settings(store, fleet, config, { LEMON_GROVE_WEBHOOK: address });
+  const settings = open();
+  t.after(async () => {
+    settings.notifications.stop();
+    receiver.closeAllConnections();
+    receiver.close();
+    await fake.stop();
+    store.close();
+  });
+  const read = async () => { await fleet.nodes[0]!.poll(); fleet.changed(); };
+  return { messages, fake, settings, fleet, store, read, open, url };
+}
+
+test('delivery is opt-in, deduplicated across polls and restarts, and resolves once', async (t) => {
+  const { messages, fake, settings, store, read, open, fleet } = await setup(t);
+  await read();
+  assert.equal(messages.length, 0);
+  settings.notify({ enabled: true }, 'Ada');
+  await until(() => settings.view().notifications.last?.ok === true);
+  assert.equal(messages[0]?.incident?.rule, 'empty');
+  settings.notifications.stop();
+  const again = open();
+  await read();
+  assert.equal(messages.length, 1);
+  fake.models = [model('chat', { pinned: true })];
+  await read();
+  await until(() => again.view().notifications.last?.ok === true);
+  assert.deepEqual(messages.map((m) => m.event), ['opened', 'resolved']);
+  assert.equal(messages[0]?.incident?.opened, messages[1]?.incident?.opened);
+  assert.doesNotMatch(JSON.stringify([messages, fleet.snapshot(), again.view(), store.changes(10)]), /private-token/);
+  again.notifications.stop();
+});
+
+test('no startup alarm, no false recovery offline and no repeats as the idle clock changes', async (t) => {
+  const { messages, fake, settings, store, read, fleet } = await setup(t);
+  settings.notify({ enabled: true }, 'Ada');
+  assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, []);
+  fake.models = [model('chat')];
+  await read();
+  await until(() => settings.view().notifications.last?.ok === true);
+  fake.models[0]!.lastUse++;
+  await read();
+  fake.broken.add('/v1/health');
+  await read();
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 2);
+  assert.deepEqual(messages.map((m) => [m.event, m.incident?.rule]), [['opened', 'unpinned'], ['opened', 'offline']]);
+  fake.broken.clear();
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  assert.equal(messages[2]?.event, 'resolved');
+  assert.equal(messages[2]?.incident?.rule, 'offline');
+});
+
+test('pause covers automatic delivery, explicit tests work, redirect targets are never followed', async (t) => {
+  const { messages, settings, read, open, url } = await setup(t);
+  settings.notify({ enabled: true, muteMinutes: 60 }, 'Ada');
+  await read();
+  assert.ok(settings.view().notifications.muteUntil > Date.now());
+  assert.equal(await settings.notifications.test(), true);
+  assert.deepEqual(messages.map((m) => m.event), ['test']);
+  settings.notify({ enabled: true }, 'Ada');
+  await until(() => messages.length === 2);
+  assert.equal(messages[1]?.event, 'opened');
+  settings.notifications.stop();
+  const other = open(url + '/redirect');
+  assert.equal(await other.notifications.test(), false);
+  assert.equal(messages.length, 3);
+  other.notifications.stop();
+});
+
+test('one rejected notification does not block other models or retry on every poll', async (t) => {
+  const { open, url, messages, fake, read, store, settings } = await setup(t);
+  settings.notifications.stop();
+  const other = open(url + '/reject-first');
+  fake.models = [model('one'), model('two')];
+  other.notify({ enabled: true }, 'Ada');
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  await read();
+  assert.deepEqual(messages.map((m) => m.incident?.model), ['one', 'two']);
+  other.notifications.stop();
+});
+
+test('the receiver must be configured outside the page and use HTTPS outside loopback', async (t) => {
+  const { open, settings } = await setup(t);
+  assert.throws(() => settings.notify({ enabled: true, muteMinutes: -1 }, 'Ada'));
+  for (const url of ['', 'http://example.org', 'ftp://example.org', 'https://user:pass@example.org']) {
+    const bad = open(url);
+    assert.equal(bad.view().notifications.configured, false);
+    assert.throws(() => bad.notify({ enabled: true }, 'Ada'), /HTTPS/);
+    bad.notifications.stop();
+  }
+});
