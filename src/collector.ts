@@ -58,6 +58,7 @@ const NOT_LOADABLE = /^(collection\.|cloud$)/;
 interface Seen { lastUse: number | null; usedAt: number | null; promptTokens: number | null }
 
 export class NodeCollector {
+  readonly readings = { lastAttempt: null as number | null, failures: 0, consecutive: 0 };
   readonly state: NodeState;
   catalog: OnDisk[] = [];
   #server: ServerConfig;
@@ -68,7 +69,7 @@ export class NodeCollector {
   cooldown(rule: string): number { return this.#server.policy?.rules.find((r) => r.metric === rule)?.cooldown ?? 0; }
   get recovery() { return this.#server.policy?.recovery; }
   get fresh(): boolean {
-    return this.observed && this.state.online && !this.#failures && Date.now() - (this.state.lastSeen ?? 0) <= this.#pollMs * 2 + TIMEOUT_MS;
+    return this.observed && this.state.online && !this.readings.consecutive && Date.now() - (this.state.lastSeen ?? 0) <= this.#pollMs * 2 + TIMEOUT_MS;
   }
   tracks(w: Warning): boolean {
     if (w.rule === 'required') return this.state.requiredModels.includes(w.model ?? '');
@@ -94,7 +95,6 @@ export class NodeCollector {
   #seen = new Map<string, Seen>();
   /** Requests finished so far, by model as the server counts them; null until the first reading. */
   #counted: Map<string, number> | null = null;
-  #failures = 0;
   #slowAt = 0;
   #generation: number | null = null;
   #autoUnload = false;
@@ -204,6 +204,7 @@ export class NodeCollector {
 
   /** Reads the server once and returns how long to wait before the next time. */
   async poll(): Promise<number> {
+    this.readings.lastAttempt = this.#now();
     const started = this.#epoch;
     let health: Obj;
     try {
@@ -213,7 +214,7 @@ export class NodeCollector {
     }
     const t = this.#now();
     if (!this.state.online && this.#everPolled && !this.retired) this.#store.addEvent(t, this.state.id, 'online');
-    this.#failures = 0;
+    this.readings.consecutive = 0;
 
     const loaded = list(health['all_models_loaded']).map(obj);
     // A model that was not there may run on an engine installed or updated since the last slow reading.
@@ -269,11 +270,13 @@ export class NodeCollector {
   }
 
   #failed(e: unknown, started: number): number {
+    this.readings.failures++;
+    this.readings.consecutive++;
     const s = this.state;
     const cause = e instanceof Error && e.cause instanceof Error ? e.cause.message : null;
     s.error = e instanceof Error ? (e.name === 'TimeoutError' ? 'No answer in time' : (cause ?? e.message)) : String(e);
     // One missed answer is not an outage: a server that is loading a model can be slow once.
-    if (++this.#failures < 2 && s.online) return this.#pollMs;
+    if (this.readings.consecutive < 2 && s.online) return this.#pollMs;
     if (s.online) this.#store.addEvent(this.#now(), s.id, 'offline');
     this.#thresholds.reset();
     s.online = false;
@@ -431,6 +434,7 @@ export class Fleet {
   #compact: NodeJS.Timeout | undefined;
   #boundary: NodeJS.Timeout | undefined;
   #running = false;
+  get running(): boolean { return this.#running; }
   #pending = new Set<Promise<unknown>>();
   stopping = false;
   track(work: Promise<unknown>): void {

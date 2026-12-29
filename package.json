@@ -1,19 +1,24 @@
 {
   "name": "lemon-grove",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Monitor several Lemonade servers from one place",
   "license": "SEE LICENSE IN LICENSE.md",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node src/main.ts",
     "demo": "node test/demo.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.ts\"",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "test:ui": "playwright test",
+    "check:all": "npm run check && npm run test:ui"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
   }

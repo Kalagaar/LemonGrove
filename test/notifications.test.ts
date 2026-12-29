@@ -34,6 +34,7 @@ async function setup(t: TestContext) {
   const settings = open();
   t.after(async () => {
     settings.notifications.stop();
+    await fleet.drain();
     receiver.closeAllConnections();
     receiver.close();
     await fake.stop();
@@ -114,11 +115,13 @@ test('delivery is opt-in, deduplicated across polls and restarts, and resolves o
   assert.equal(messages[0]?.incident?.rule, 'empty');
   settings.notifications.stop();
   const again = open();
+  assert.equal(again.view().notifications.last?.ok, true, 'last outcome is persistent');
   await read();
   assert.equal(messages.length, 1);
   fake.models = [model('chat', { pinned: true })];
   await read();
-  await until(() => again.view().notifications.last?.ok === true);
+  await until(() => store.deliveries.list(Number.MAX_SAFE_INTEGER).items[0]?.event === 'resolved');
+  assert.equal(again.view().notifications.last?.ok, true);
   assert.deepEqual(messages.map((m) => m.event), ['opened', 'resolved']);
   assert.equal(messages[0]?.incident?.opened, messages[1]?.incident?.opened);
   assert.doesNotMatch(JSON.stringify([messages, fleet.snapshot(), again.view(), store.changes(10)]), /private-token/);
@@ -306,4 +309,51 @@ test('a recurrence during a pause gets its own notification and incident number'
   const all = store.incidents.list(true, '', 'all', Number.MAX_SAFE_INTEGER);
   assert.deepEqual(all.items.map((row) => row.status), ['open', 'resolved']);
   assert.deepEqual(messages.map((m) => m.incident?.id), all.items.map((row) => row.id).reverse());
+});
+
+test('manual retry is logged with its operator, cancels automatic retry and cannot repeat a success', async (t) => {
+  const { settings, open, store, read, messages, url } = await setup(t);
+  settings.notifications.stop();
+  const next = open(url + '/reject-first');
+  t.after(() => next.notifications.stop());
+  next.notify({ enabled: true }, 'Ada');
+  await read();
+  const log = () => store.deliveries.list(Number.MAX_SAFE_INTEGER);
+  await until(() => log().items.length === 1);
+  const first = log().items[0]!;
+  assert.equal(first.status, 503);
+  assert.equal(first.latestFailure, 1);
+  assert.ok(await next.notifications.retry(first.id, 'Ada'));
+  await read();
+  assert.equal(messages.length, 2);
+  assert.deepEqual(log().items.map((r) => [r.status, r.attempt, r.who]), [[204, 2, 'Ada'], [503, 1, null]]);
+  assert.doesNotMatch(JSON.stringify(log()), /reject-first|127\.0\.0\.1|No model is loaded/);
+  assert.deepEqual(store.deliveries.list(Number.MAX_SAFE_INTEGER, 'default', true).items, [{ ...first, latestFailure: 0 }]);
+  assert.deepEqual(store.deliveries.list(log().items[0]!.id).items, [{ ...first, latestFailure: 0 }]);
+  assert.equal(store.deliveries.list(Number.MAX_SAFE_INTEGER, 'other').items.length, 0);
+  await assert.rejects(next.notifications.retry(first.id, 'Ada'), /latest failed/);
+  store.compact(Date.now() + 40 * 86400000);
+  assert.equal(log().items.length, 0);
+});
+
+test('manual retry respects maintenance, pauses, and confirmed recovery', async (t) => {
+  const { settings, open, store, read, fake, messages, url } = await setup(t);
+  settings.notifications.stop();
+  const next = open(url + '/reject');
+  t.after(() => next.notifications.stop());
+  next.notify({ enabled: true }, 'Ada');
+  await read();
+  const row = () => store.deliveries.list(Number.MAX_SAFE_INTEGER).items[0];
+  await until(() => !!row());
+  const retry = () => next.notifications.retry(row()!.id, 'Ada');
+  next.maintenance('a', { action: 'start', minutes: 5 }, 'Ada');
+  await assert.rejects(retry());
+  next.notify({ enabled: true, muteMinutes: 30 }, 'Ada');
+  await assert.rejects(retry());
+  next.maintenance('a', { action: 'end' }, 'Ada');
+  fake.models = [model('chat', { pinned: true })];
+  await read();
+  next.notify({ enabled: true }, 'Ada');
+  await assert.rejects(retry());
+  assert.equal(messages.length, 1);
 });

@@ -1,4 +1,5 @@
 import type { Fleet } from './collector.ts';
+import { delivered } from './deliveries.ts';
 import { condition, key, type Incident } from './incidents.ts';
 import { accepts, destinations, parseRoute, type Destination, type Route, type Notice } from './channels.ts';
 
@@ -8,6 +9,7 @@ export class Notifications {
   #fleet: Fleet;
   #queues: Queue[];
   #invalid: number;
+  #retrying = new Set<number>();
   #off: () => void;
   #enabled: boolean;
   #muteUntil: number;
@@ -48,8 +50,21 @@ export class Notifications {
     this.check();
   }
 
-  async test(id: unknown = 'default'): Promise<boolean> {
-    return this.#queues.find((item) => item.view().id === id)?.test() ?? false;
+  async test(id: unknown = 'default', who: string | null = null): Promise<boolean> {
+    return this.#queues.find((item) => item.view().id === id)?.test(who) ?? false;
+  }
+
+  async retry(id: unknown, who: string): Promise<boolean> {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('Invalid delivery');
+    const row = this.#fleet.store.deliveries.failed(id);
+    if (!row || this.#stopped) throw new Error('Only the latest failed attempt can be retried');
+    const queue = this.#queues.find((q) => q.view().id === row.channel && q.view().type === row.type);
+    if (!queue) throw new Error('Channel no longer configured');
+    if (this.#retrying.has(id)) throw new Error('Retry already in progress');
+    this.#retrying.add(id);
+    try {
+      return row.event === 'test' ? await queue.test(who, row.attempt + 1) : await queue.retry(row.incident, row.event, who);
+    } finally { this.#retrying.delete(id); }
   }
 
   check(): void {
@@ -87,6 +102,7 @@ class Queue {
   constructor(fleet: Fleet, channel: Destination) {
     this.#fleet = fleet;
     this.#channel = channel;
+    this.#last = fleet.store.deliveries.last(channel);
     this.#suffix = channel.id === 'default' ? '' : ':' + channel.type + ':' + channel.id;
     this.#route = fleet.store.setting<Route>('notificationRoute' + this.#suffix) ??
       { enabled: !this.#suffix, nodes: [], minimum: 'info', afterMinutes: 0 };
@@ -104,25 +120,38 @@ class Queue {
     this.resetRetries();
   }
 
-  async #post(notice: Notice): Promise<boolean> {
+  async #post(notice: Notice, who: string | null = null, testAttempt = 1): Promise<boolean> {
+    const delayed = this.#route.afterMinutes > 0;
     let status: number | null = null;
     try {
       const res = await fetch(this.#channel.url, {
         method: 'POST', headers: this.#channel.headers,
-        body: JSON.stringify(this.#channel.payload(notice, this.#route.afterMinutes > 0)),
+        body: JSON.stringify(this.#channel.payload(notice, delayed)),
         redirect: 'error', signal: AbortSignal.timeout(5_000),
       });
       status = res.status;
       await res.body?.cancel();
     } catch { /* Do not log errors containing the receiver's address. */ }
-    const ok = status !== null && status >= 200 && status < 300;
+    const ok = delivered(status);
     this.#last = { t: Date.now(), ok, status };
+    try { this.#fleet.store.deliveries.record(this.#channel, notice, delayed, status, who, testAttempt); }
+    catch { console.error('Could not record delivery outcome'); }
     return ok;
   }
 
-  test(): Promise<boolean> { return this.#post({ event: 'test' }); }
+  test(who: string | null, attempt = 1): Promise<boolean> { return this.#post({ event: 'test' }, who, attempt); }
 
-  #changes(): Change[] {
+  async retry(incident: number | null, event: string, who: string): Promise<boolean> {
+    if (this.#busy || !this.#enabled || Date.now() < this.#muteUntil) throw new Error('Channel busy, disabled or paused');
+    const change = this.#changes(true).find((c) => c.incident.id === incident &&
+      (c.event === 'opened' && this.#route.afterMinutes ? 'escalated' : c.event) === event);
+    if (!change || !this.#retryAt.has(key(change.incident))) throw new Error('Delivery no longer pending or eligible');
+    this.#busy = true;
+    try { return await this.#attempt(change, who); }
+    finally { this.#finish(); }
+  }
+
+  #changes(ignoreDeadline = false): Change[] {
     const t = Date.now();
     const active = new Map<string, Incident>();
     const changes: Change[] = [];
@@ -166,7 +195,7 @@ class Queue {
       trimmed = true;
     }
     if (trimmed) this.#save();
-    return changes.filter((c) => (this.#retryAt.get(key(c.incident))?.at ?? 0) <= t);
+    return ignoreDeadline ? changes : changes.filter((c) => (this.#retryAt.get(key(c.incident))?.at ?? 0) <= t);
   }
 
   #save(): void {
@@ -183,32 +212,38 @@ class Queue {
     this.#fleet.track(this.#deliver().catch(() => {
       this.#storageRetry = Date.now() + 60_000;
       console.error('Could not update notification state');
-    }).finally(() => {
-      this.#busy = false;
-      if (this.#pending) { this.#pending = false; this.check(); }
-    }));
+    }).finally(() => this.#finish()));
+  }
+
+  #finish(): void {
+    this.#busy = false;
+    if (this.#pending) { this.#pending = false; this.check(); }
   }
 
   async #deliver(): Promise<void> {
     while (!this.#stopped && this.#enabled && Date.now() >= this.#muteUntil) {
       const change = this.#changes()[0];
       if (!change) return;
-      const ok = await this.#post(change);
-      if (this.#stopped) return;
-      const id = key(change.incident);
-      if (!ok) {
-        const count = Math.min(5, (this.#retryAt.get(id)?.count ?? 0) + 1);
-        this.#retryAt.set(id, { count, at: Date.now() + 60_000 * Math.min(15, 2 ** (count - 1)) });
-        this.#save();
-        continue;
-      }
+      await this.#attempt(change);
+    }
+  }
+
+  async #attempt(change: Change, who: string | null = null): Promise<boolean> {
+    const ok = await this.#post(change, who);
+    if (this.#stopped) return ok;
+    const id = key(change.incident);
+    if (!ok) {
+      const count = Math.min(5, (this.#retryAt.get(id)?.count ?? 0) + 1);
+      this.#retryAt.set(id, { count, at: Date.now() + 60_000 * Math.min(15, 2 ** (count - 1)) });
+    } else {
       this.#retryAt.delete(id);
       if (change.event === 'opened') {
         this.#open.set(id, change.incident);
         if (change.incident.severity) this.#cooldowns.set(id, Date.now());
       } else this.#open.delete(id);
-      this.#save();
     }
+    this.#save();
+    return ok;
   }
 
   stop(): void { this.#stopped = true; }

@@ -74,6 +74,8 @@ test('HTTPS: the login works encrypted, and plain HTTP only leads there', async 
   assert.deepEqual([moved.status, moved.headers.location, moved.body], [307, `https://127.0.0.1:${port}/api/fleet?x=1`, '']);
   assert.equal((await ask(false, 'GET', '/', undefined, { host: 'evil.example' })).status, 403, 'no redirect to a name that is not ours');
   assert.equal((await ask(false, 'GET', '/live')).status, 200);
+  assert.equal((await ask(false, 'GET', '/health')).status, 200);
+  assert.equal((await ask(false, 'GET', '/ready')).status, 503);
 
   // Who breaks off or sends nonsense must not stop the console.
   for (const bytes of [Buffer.from([22, 3, 1, 0, 1, 0]), Buffer.from('nonsense\r\n\r\n')]) {

@@ -68,10 +68,14 @@ test('the service answers, streams, and refuses to write', async (t) => {
   t.after(async () => { fleet.stop(); app.closeAllConnections(); app.close(); await fake.stop(); store.close(); });
 
   const stream = await fetch(`${base}/api/stream`);
+  assert.deepEqual(await (await fetch(base + '/health')).json(), { status: 'ok' });
+  assert.equal((await fetch(base + '/ready')).status, 503);
   const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
   assert.match((await reader.read()).value!, /"online":false/);
   await fleet.nodes[0]!.poll();
   fleet.start();
+  assert.equal((await fetch(base + '/ready', { method: 'HEAD' })).status, 200);
+  assert.deepEqual(await (await fetch(base + '/ready')).json(), { status: 'ok' });
   assert.match((await reader.read()).value!, /"online":true/);
   await reader.cancel();
 
@@ -152,5 +156,5 @@ test('every file the page asks for is served', async (t) => {
   };
   const asked = [...(await get('')).matchAll(/(?:src|href)="([^"#]+)"/g), ...(await get('app.js')).matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]!);
   assert.ok(asked.includes('icons.js') && asked.includes('theme.js'));
-  for (const path of [...asked, 'monitoring.js', 'channels.js']) await get(path);
+  for (const path of [...asked, 'monitoring.js', 'channels.js', 'operations.js']) await get(path);
 });

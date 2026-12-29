@@ -1,6 +1,8 @@
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { migrate, version, schemaVersion } from './migrations.ts';
+import { DeliveryLog } from './deliveries.ts';
 import { IncidentCenter } from './incidents.ts';
 import { availability, Observations } from './availability.ts';
 import type { CommandRecord, Meters, RequestRecord, Speed } from './types.ts';
@@ -27,6 +29,7 @@ const COLS = METERS.join(', ');
 
 /** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
+  readonly deliveries: DeliveryLog;
   readonly incidents: IncidentCenter;
   observe(node: string) { return new Observations(this.#db, node); }
   availability(node: string, since: number, now: number) { return availability(this.#db, node, since, now); }
@@ -41,38 +44,18 @@ export class Store {
     this.#db = new DatabaseSync(path, { timeout: 3_000 });
     // It holds passwords' hashes and can hold API keys. The files SQLite puts beside it take the same permissions.
     if (path !== ':memory:') chmodSync(path, 0o600);
-    this.#db.exec(`
-      PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
-      CREATE TABLE IF NOT EXISTS availability(id INTEGER PRIMARY KEY, node TEXT, start INTEGER, end INTEGER, state TEXT);
-      CREATE INDEX IF NOT EXISTS availability_node ON availability(node,end);
-      CREATE TABLE IF NOT EXISTS sample (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS minute (node TEXT, t INTEGER, cpu REAL, gpu REAL, npu REAL, gpuMem REAL, ram REAL, tps REAL, PRIMARY KEY (node, t)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS span (id INTEGER PRIMARY KEY, node TEXT, model TEXT, kind TEXT, start INTEGER, "end" INTEGER);
-      CREATE INDEX IF NOT EXISTS span_key ON span (node, model, kind, "end");
-      CREATE INDEX IF NOT EXISTS span_end ON span ("end");
-      CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, kind TEXT, model TEXT);
-      CREATE INDEX IF NOT EXISTS event_t ON event (t);
-      CREATE INDEX IF NOT EXISTS event_node_t ON event (node, t);
-      CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS change (id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
-      CREATE TABLE IF NOT EXISTS command (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, action TEXT, who TEXT, ended INTEGER, error TEXT);
-      CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, user TEXT, created INTEGER, seen INTEGER, address TEXT, agent TEXT) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
-      CREATE INDEX IF NOT EXISTS request_node ON request (node, t);
-      CREATE INDEX IF NOT EXISTS request_expiry ON request(t);
-      CREATE INDEX IF NOT EXISTS request_ttft ON request(node, model, ttft)
-        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED} AND ttft >= 0;
-      CREATE INDEX IF NOT EXISTS request_speed_time ON request (node, model, tps, t)
-        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED};
-      DROP INDEX IF EXISTS request_speed;`);
-    this.incidents = new IncidentCenter(this.#db);
-    // A meter added after this database was made gets its column now; its past stays empty.
-    const columns = (table: string): Set<string> => new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
-    if (!columns('change').has('who')) this.#db.exec('ALTER TABLE change ADD COLUMN who TEXT');
-    for (const table of ['sample', 'minute']) {
-      const have = columns(table);
-      for (const m of METERS) if (!have.has(m)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${m} REAL`);
-    }
+    try {
+      migrate(this.#db);
+      this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      this.incidents = new IncidentCenter(this.#db);
+      this.deliveries = new DeliveryLog(this.#db);
+    } catch (e) { this.#db.close(); throw e; }
+  }
+
+  ready(): boolean {
+    try {
+      return version(this.#db) === schemaVersion && !!this.#db.prepare('SELECT EXISTS(SELECT 1 FROM setting)').get();
+    } catch { return false; }
   }
 
   /** Reusing an id would attach a removed server's records to its replacement. */
@@ -268,6 +251,7 @@ export class Store {
       this.#db.prepare('DELETE FROM minute WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM delivery WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM availability WHERE end < ?').run(end);
       this.#db.prepare('DELETE FROM incident_log WHERE incident IN (SELECT id FROM incident WHERE closed < ?)').run(end);
       this.#db.prepare('DELETE FROM incident WHERE closed < ?').run(end);

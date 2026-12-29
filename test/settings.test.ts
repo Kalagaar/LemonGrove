@@ -227,6 +227,14 @@ test('changes over HTTP: accepted from the page, refused from another site', asy
   assert.equal((await send('GET', '/api/incidents?status=other', undefined)).status, 400);
   assert.equal((await send('POST', '/api/incidents', { id: -1, action: 'acknowledge' })).status, 400);
   assert.equal((await send('PUT', '/api/settings/channels', { id: 'unknown' })).status, 400);
+  assert.equal((await send('GET', '/api/settings/deliveries?before=-1', undefined)).status, 400);
+  assert.equal((await send('POST', '/api/settings/deliveries/retry', { id: 100 })).status, 400);
+  assert.equal((await send('PUT', '/api/settings/backups', { frequency: 'weekly' })).status, 400);
+  const diagnostics = await send('GET', '/api/settings/health', undefined);
+  assert.equal(diagnostics.status, 200);
+  const info = await diagnostics.json() as { storage: { bytes: number }; database: boolean; collectors: unknown[] };
+  assert.ok(info.database && info.storage.bytes > 0);
+  assert.equal(info.collectors.length, 2);
   assert.equal((await send('PUT', '/api/v1/settings/policy', { node: 'alfa', rules: [{ metric: 'cpu', threshold: 88, seconds: 5, severity: 'warning' }] })).status, 200);
   const copy = await send('POST', '/api/v1/settings/backups', { action: 'backup' });
   assert.equal(copy.status, 200);

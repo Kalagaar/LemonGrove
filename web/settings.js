@@ -1,11 +1,12 @@
 import { channelList, editChannel } from './channels.js';
+import { operations } from './operations.js';
 import { icon } from './icons.js';
 import { send } from './login.js';
 import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -248,6 +249,7 @@ function draw() {
   if (!box) return;
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
   if (section === 'maintenance') { drawMaintenance(box); return; }
+  if (section === 'operations') { operations(box, data.notifications.channels, ask); return; }
   if (section === 'account') { box.innerHTML = accountSection(); drawAccount(); return; }
   box.innerHTML = section === 'alerts' ? alertsSection() : section === 'console' ? consoleSection() : serversSection(fleetNow);
   const server = (el) => data.servers.find((s) => s.id === el.closest('[data-id]').dataset.id);

@@ -18,8 +18,11 @@ test('polling distinguishes transient failure, confirmed downtime, missing model
   fake.broken.add('/v1/health');
   await poll(2000);
   await poll(2000);
+  assert.equal(node.readings.consecutive, 2);
   fake.broken.clear();
   await poll(10000);
+  assert.equal(node.readings.consecutive, 0);
+  assert.equal(node.readings.failures, 2);
   now += 2000;
   node.transition(now, now + 8000);
   await poll(4000);

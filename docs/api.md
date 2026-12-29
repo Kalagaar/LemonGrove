@@ -7,6 +7,10 @@ the event stream. Errors return `{"error":"message"}` with HTTP 400 for invalid 
 session, 403 for insufficient access, 404 for an unknown read path, 405 for an unknown change and
 429 for login throttling. Timestamps are Unix milliseconds.
 
+Public probes use root paths outside the API prefix. GET or HEAD `/health` and `/live` return
+200. GET or HEAD `/ready` returns 200 when polling is running and SQLite is readable at the current
+schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":"unavailable"}`.
+
 | Method and path | Access | Result |
 |---|---|---|
 | GET session | Public | Setup state, anonymous access and signed-in user |
@@ -28,7 +32,11 @@ session, 403 for insufficient access, 404 for an unknown read path, 405 for an u
 | POST settings/notifications/test | Administrator | Send a channel id or an empty object for the default webhook. Sends a test even when disabled. |
 | PUT settings/policy | Administrator | Replace one server's thresholds and automatic recovery policy. Returns settings. |
 | POST settings/maintenance | Administrator | Send node and action start, schedule, end or remove. Start and schedule take minutes, zone and optional note. Schedule also takes start and repeat (once, daily, weekly). Remove takes id. |
-| GET settings/backups | Administrator | Array of managed names under files, or null for an in-memory database |
+| GET settings/health | Administrator | Process uptime in seconds, memory and disk bytes, database readiness, backup status and per-server collector counters |
+| GET settings/deliveries | Administrator | Latest 50 delivery attempts with more flag. Optional channel ID, failed=1 and before=ID filters. |
+| POST settings/deliveries/retry | Administrator | Send numeric delivery id. Only the latest failed test or a still-pending eligible incident can be retried. Returns ok with the outcome. |
+| GET settings/backups | Administrator | Managed names under files or null for in-memory storage, plus schedule, lastRun, lastBackup and busy |
+| PUT settings/backups | Administrator | Send frequency (off, daily, weekly), time (HH:mm UTC), weekday (0 Sunday through 6 Saturday) and keep (1–30 automatic backups). Returns schedule and status. |
 | POST settings/backups | Administrator | Send action backup or restore. Restore requires a managed name. Returns target and files after verification. |
 
 Viewer routes also allow anonymous access when the administrator has enabled it.

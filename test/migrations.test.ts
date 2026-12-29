@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { migrate, schemaVersion, version } from '../src/migrations.ts';
+
+test('version zero upgrades with history, users and legacy audit entries intact, then reopens unchanged', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE change(id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
+    INSERT INTO change(t,what) VALUES (10,'legacy');
+    CREATE TABLE setting(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO setting VALUES ('users','[]');`);
+  migrate(db);
+  assert.equal(version(db), schemaVersion);
+  db.exec("INSERT INTO delivery(t,channel,type,event,attempt) VALUES (10,'ops','slack','test',1)");
+  migrate(db);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM delivery').get()!['n'], 1);
+  assert.equal(db.prepare('SELECT value FROM setting').get()!['value'], '[]');
+  assert.deepEqual({ ...db.prepare('SELECT what, who FROM change').get() }, { what: 'legacy', who: null });
+});
+
+test('a migration conflict rolls back the entire upgrade and keeps user_version unchanged', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE delivery(legacy TEXT);');
+  assert.throws(() => migrate(db), /already exists/);
+  assert.equal(version(db), 0);
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='sample'").get(), undefined);
+  assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE name='delivery'").get());
+});
+
+test('only pending migrations run and unknown future versions are refused', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrate(db);
+  db.exec('DROP TABLE delivery; PRAGMA user_version=1');
+  migrate(db);
+  assert.equal(version(db), schemaVersion);
+  assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE name='delivery'").get());
+  db.exec('PRAGMA user_version=999');
+  assert.throws(() => migrate(db), /Unsupported/);
+  assert.equal(db.prepare('PRAGMA user_version').get()!['user_version'], 999);
+});

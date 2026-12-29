@@ -1,4 +1,5 @@
 import { send } from './login.js';
+import { scheduleForm } from './operations.js';
 
 const metrics = {
   cpu: ['CPU (%)', 90, 80], gpu: ['GPU (%)', 95, 85], vram: ['GPU memory (%)', 90, 80],
@@ -78,14 +79,15 @@ export function editPolicy(s, dialog, done) {
 
 export async function backupPanel(box, ask) {
   const path = 'api/settings/backups';
-  const display = (files, message = '') => {
+  const display = ({ files, ...state }, message = '') => {
     if (!files) { box.textContent = 'Backups require a disk database. The demo is in memory.'; return; }
     box.innerHTML = `<div>Save a verified database copy on the server. Includes saved API keys and user accounts. Sessions are removed.</div>
       <div class="pick"><button class="btn main" data-backup>Create backup</button>
-      ${files.length ? `<select aria-label="Backup">${options(files.map((name) => [name, new Date(Number(name.slice(6, -3))).toLocaleString('en-GB')]))}</select>
+      ${files.length ? `<select aria-label="Backup">${options(files.map((name) => [name, (name.startsWith('auto-') ? 'Auto · ' : 'Manual · ') + new Date(Number(name.slice(-16, -3))).toLocaleString('en-GB')]))}</select>
       <button class="btn" data-restore>Restore to new file</button>` : ''}</div>
-      <div class="sub">Keep up to 10 backups beside the database in the backups directory. Move older copies to protected storage.</div>
-      <div role="status" class="said"></div>`;
+      <div class="sub">Keep up to 10 manual backups beside the database. Move older copies to protected storage.</div>
+      <div role="status" class="said"></div><div data-schedule></div>`;
+    scheduleForm(box.querySelector('[data-schedule]'), state);
     const status = box.querySelector('.said');
     status.textContent = message;
     const run = async (action, name) => {
@@ -93,7 +95,7 @@ export async function backupPanel(box, ask) {
       status.textContent = 'Copying and verifying…';
       try {
         const result = await send('POST', path, { action, name });
-        display(result.files, action === 'backup' ? 'Saved and verified ' + result.target :
+        display(result, action === 'backup' ? 'Saved and verified ' + result.target :
           'Restored to ' + result.target + '. Stop the console, set database in fleet.json to this file and restart to switch.');
       } catch (err) {
         status.textContent = err.message;
@@ -107,5 +109,5 @@ export async function backupPanel(box, ask) {
       ask('Restore ' + name + '?', 'Create a separate database. Your live database stays active. Commands, recovery, public viewing and automatic notifications start disabled in the restored copy.', 'Restore copy', () => run('restore', name));
     };
   };
-  try { display((await send('GET', path)).files); } catch (e) { box.textContent = e.message; }
+  try { display(await send('GET', path)); } catch (e) { box.textContent = e.message; }
 }

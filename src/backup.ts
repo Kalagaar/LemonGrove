@@ -4,13 +4,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRequiredModels, serverUrl, type ServerConfig } from './config.ts';
 import { parsePolicy } from './policy.ts';
+import { migrate, version } from './migrations.ts';
 
 function verify(db: DatabaseSync): ServerConfig[] {
   db.exec('PRAGMA trusted_schema = OFF');
+  const schema = version(db);
   const check = db.prepare('PRAGMA integrity_check').all();
   if (check.length !== 1 || check[0]!['integrity_check'] !== 'ok') throw new Error('Database integrity check failed');
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map((r) => r['name']));
-  for (const name of ['setting', 'change', 'session', 'sample', 'minute', 'request', 'command', 'event', 'span']) {
+  const required = ['setting', 'change', 'session', 'sample', 'minute', 'request', 'command', 'event', 'span'];
+  if (schema >= 1) required.push('availability', 'incident', 'incident_log');
+  if (schema >= 2) required.push('delivery');
+  for (const name of required) {
     if (!tables.has(name)) throw new Error('Not a Lemon Grove database');
   }
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')").get()) throw new Error('Unexpected database objects');
@@ -46,8 +51,10 @@ export async function copyDatabase(action: 'backup' | 'restore', source: string,
     const db = new DatabaseSync(temp);
     try {
       const servers = verify(db);
+      if (action === 'restore') migrate(db);
       db.exec('PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; BEGIN; DELETE FROM session;');
       if (action === 'restore') {
+        db.exec("DELETE FROM setting WHERE key IN ('backupSchedule','backupOwner','backupRun','lastBackup')");
         for (const server of servers) {
           delete server.commands;
           if (server.policy) delete server.policy.recovery;

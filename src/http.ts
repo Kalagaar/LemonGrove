@@ -5,6 +5,7 @@ import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
 import { Snapshots } from './snapshots.ts';
+import { diagnostics, ready } from './health.ts';
 import { ranges as availabilityRanges } from './availability.ts';
 import { ranges } from './store.ts';
 import { Refused, type Settings } from './settings.ts';
@@ -23,6 +24,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
+  '/operations.js': ['operations.js', 'text/javascript; charset=utf-8'],
   '/channels.js': ['channels.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -140,11 +142,22 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (method === 'POST' && path === '/api/commands') { await commands.run(await body(req), v.name); return ok; }
     const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
     switch (id ? `${method} server` : `${method} ${path}`) {
+      case 'PUT /api/settings/backups': {
+        const input = await body(req);
+        try { snapshots.configure(input, v.name); }
+        catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid schedule'); }
+        return snapshots.status();
+      }
+      case 'POST /api/settings/deliveries/retry': {
+        const input = await body(req);
+        try { return { ok: await settings.notifications.retry(input['id'], v.name) }; }
+        catch (e) { throw new Refused(e instanceof Error ? e.message : 'Retry failed'); }
+      }
       case 'POST /api/settings/backups': {
         const input = await body(req);
         try {
           const target = await snapshots.create(input['action'], input['name'], v.name);
-          return { target, files: snapshots.list() };
+          return { target, files: snapshots.list(), ...snapshots.status() };
         } catch (e) { throw new Refused(e instanceof Error ? e.message : 'Backup failed'); }
       }
       case 'POST /api/settings/servers': settings.add(await body(req), v.name); break;
@@ -170,7 +183,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         break;
       }
       case 'POST /api/settings/notifications/test':
-        if (!await settings.notifications.test((await body(req))['id'])) throw new Refused('Test delivery failed. Check the channel configuration and receiver');
+        if (!await settings.notifications.test((await body(req))['id'], v.name)) throw new Refused('Test delivery failed. Check the channel configuration and receiver');
         break;
       case 'POST /api/settings/test': return settings.probe(await body(req));
       default: throw new Denied(405, 'Nothing to change here');
@@ -204,15 +217,21 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
 
     const now = Date.now();
     try {
-      if (url.pathname === '/live') return json(res, { status: 'ok' });
+      if (url.pathname === '/live' || url.pathname === '/health') return json(res, { status: 'ok' });
+      if (url.pathname === '/ready') return ready(fleet) ? json(res, { status: 'ok' }) : json(res, { status: 'unavailable' }, 503);
       const v = access.visitor(token(req));
       if (url.pathname === '/api/session') return json(res, { setup: access.setupCode !== null, openView: access.openView, user: v && { name: v.name, role: v.role, mustChange: v.mustChange } });
       if (url.pathname.startsWith('/api/') && !mayLook(v)) return json(res, { error: v ? 'Choose your own password first' : 'Log in first' }, v ? 403 : 401);
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
-        case '/api/settings/backups':
-          if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage backups' }, v ? 403 : 401);
-          return json(res, { files: snapshots.list() });
+        case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': {
+          if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
+          if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
+          if (url.pathname === '/api/settings/backups') return json(res, { files: snapshots.list(), ...snapshots.status() });
+          const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
+          if (!Number.isSafeInteger(before) || before < 1) return json(res, { error: 'Invalid cursor' }, 400);
+          return json(res, fleet.store.deliveries.list(before, url.searchParams.get('channel') ?? '', url.searchParams.get('failed') === '1'));
+        }
         case '/api/settings': case '/api/users':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can see this' }, v ? 403 : 401);
           return json(res, url.pathname === '/api/users' ? access.view() : settings.view());
@@ -277,6 +296,9 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     }
   };
   const server = tls ? createEncrypted(tls, (host) => hostAllowed(host, allowedHosts), handler) : createServer(handler);
+  server.once('listening', () => {
+    server.once('close', snapshots.start(fleet));
+  });
   server.on('close', off);
   server.on('close', () => settings.notifications.stop());
   return server;

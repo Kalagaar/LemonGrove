@@ -21,7 +21,8 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **History by server:** inspect eight metrics for an hour, a day, a week or 30 days, review events and export CSV.
 - **Monitoring and recovery** with thresholds, scheduled maintenance and optional automatic commands.
 - **Availability and incidents** with measured uptime, required model coverage, incident ownership and multi-channel notifications.
-- **Backup and restore** with verified SQLite snapshots stored on the console host.
+- **Backup and restore** with manual or scheduled SQLite snapshots, verification and automatic rotation.
+- **Operations** with console health, storage, collector failures, delivery history and guarded retries.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -111,13 +112,28 @@ capacity require manual review. Other resident models block automatic loads unle
 the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
 including pinned ones. Checks and commands are separate requests. External changes can race them.
 
+## Upgrading to 0.2.0
+
+Keep a verified copy of your current database before upgrading. Lemon Grove uses SQLite
+`user_version` to apply pending migrations in a single transaction on startup. It upgrades
+unversioned databases automatically and refuses newer, unsupported schema versions. A migration
+failure rolls back the transaction and stops startup. To roll back the release, use the previous
+application with the pre-upgrade copy. See the [release notes](CHANGELOG.md).
+
 ## Backup and restore
 
 Administrators can use **Settings → Console → Backup and restore** with a disk database.
 **Create backup** takes an online SQLite snapshot, removes login sessions and checks database integrity.
-The host stores up to ten managed copies in a `backups` directory beside the database. Move older
-copies to protected storage before creating more. The console never deletes them automatically.
+The host stores up to ten manual copies in a `backups` directory beside the database. Move older
+manual copies to protected storage before creating more. Rotation leaves manual copies untouched.
 Keep an off-host copy and back up `fleet.json`, certificates and environment variables separately.
+
+In **Automatic backups**, choose daily or weekly, set a UTC time and retain 1–30 copies (default 7).
+Scheduling starts off. **Save schedule** sets the next future slot. The next run is displayed in
+your browser's local time. The scheduler checks on startup and every 30 seconds. After downtime it
+creates one catch-up copy. Failed jobs retry after 15 minutes. A copy already in progress blocks overlap.
+Only after verification does rotation remove older automatic copies created for this database.
+If cleanup fails, the console reports it separately and keeps the normal schedule.
 
 **Treat snapshots as confidential.** They include saved API keys, password hashes, users, settings
 and history in an unencrypted SQLite file. Restrict the data and backup directories to the service account.
@@ -127,7 +143,7 @@ Only restore trusted files. Models and files stored on Lemonade servers are outs
 2. Stop the console, keep the original database and set `database` in `fleet.json` to the new path
    displayed by the console. For Docker use the path inside the container.
 3. Restart, sign in with an administrator account from the snapshot, check the server addresses and
-   re-enable any desired commands, recovery, anonymous viewing and notifications. These start disabled.
+   re-enable any desired commands, recovery, anonymous viewing, notifications and scheduled backups. These start disabled.
    To roll back, stop the console, point it at the original file and restart.
 
 For offline recovery or a custom destination, run these commands from the project directory.
@@ -135,6 +151,28 @@ The destination must be new, without journal or WAL files, on a volume supportin
 
     node src/backup.ts backup data/fleet.db data/archive.db
     node src/backup.ts restore data/archive.db data/restored.db
+
+## Console health and delivery history
+
+Open **Settings → Operations** as an administrator. **Refresh** updates the process uptime,
+memory, SQLite schema and file size including WAL, disk space, verified backup time and next run.
+Each collector reports its last attempt, last success and failed health checks since it started.
+An unreachable Lemonade server does not make the console itself unavailable.
+
+Use the public `/health` (or existing `/live`) for liveness and `/ready` for readiness. Readiness
+requires the polling service to be running with a readable database at the expected schema version.
+Probes return only status and work over plain HTTP even on the built-in HTTPS listener.
+
+Filter **Delivery history** by channel and outcome. History starts after upgrade, survives restarts
+and follows the configured history period. It records attempt number, event, channel ID, HTTP status
+or connection failure, incident identifiers and the administrator for manual actions. It omits
+credentials, receiver URLs, message bodies, internal notes and provider replies.
+
+**Retry** confirms a fresh attempt of the latest failed delivery. Incident retries must still be
+pending and pass current routing, maintenance, acknowledgement and pause checks. Trying again
+immediately skips the automatic retry delay. A successful retry clears the pending attempt.
+Test messages can be retried even when automatic delivery is off. A receiver may already have
+processed a request whose acknowledgement was lost.
 
 ## Compare servers
 
@@ -352,7 +390,14 @@ The [HTTP API](docs/api.md) supports `/api/v1/` and the existing `/api/` paths.
 The TLS tests require the OpenSSL command-line tool on PATH.
 
     npm ci
-    npm run check    # type check and tests
+    npm run check    # TypeScript and backend tests
+    npx playwright install chromium --only-shell
+    npm run test:ui  # Chromium with temporary databases and loopback servers
+    npm run check:all
+
+On Linux CI, add `--with-deps` to the browser installation command. Playwright is a development
+dependency. The runtime Docker image needs no browser. The UI tests cover login, desktop and mobile
+navigation, backup and restore, delivery retries, CSV download and incident management.
 
 ## Licence
 

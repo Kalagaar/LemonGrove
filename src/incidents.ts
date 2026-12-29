@@ -29,10 +29,6 @@ export class IncidentCenter {
   current = new Map<string, Entry>();
   constructor(db: DatabaseSync) {
     this.#db = db;
-    db.exec(`CREATE TABLE IF NOT EXISTS incident(id INTEGER PRIMARY KEY AUTOINCREMENT, node TEXT, closed INTEGER, data TEXT);
-      CREATE INDEX IF NOT EXISTS incident_closed ON incident(closed);
-      CREATE TABLE IF NOT EXISTS incident_log(id INTEGER PRIMARY KEY, incident INTEGER, t INTEGER, who TEXT, text TEXT);
-      CREATE INDEX IF NOT EXISTS incident_log_issue ON incident_log(incident,id);`);
     for (const row of db.prepare('SELECT data FROM incident WHERE closed IS NULL').all()) {
       const entry: Entry = JSON.parse(String(row['data']));
       this.#open.set(key(entry), entry);

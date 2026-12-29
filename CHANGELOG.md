@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.2.0
+
+- Schedule verified SQLite backups daily or weekly in UTC. Rotate automatic copies separately from manual backups and catch up after downtime.
+- View console health, database and disk usage, collector failures and notification attempts in Settings → Operations. Retry eligible failures with confirmation.
+- Check liveness at `/health` or `/live` and readiness at `/ready`.
+- Upgrade unversioned databases transactionally to schema version 2. Restoring to a separate file disables automatic backups.
+- Run end-to-end Chromium tests locally and on GitHub Actions with simulated servers.
+
+Before upgrading, keep a verified copy of the database. See [upgrade and rollback instructions](README.md#upgrading-to-020).

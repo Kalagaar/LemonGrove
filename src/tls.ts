@@ -19,14 +19,14 @@ const PATIENCE = 10_000;
 
 /**
  * An HTTPS server that also understands who types http:// on the same port, and sends them to https://.
- * Nothing else is served in the clear, except /live for a health check.
+ * The only exceptions are the three minimal health probes.
  */
 export function createEncrypted(tls: Tls, hostAllowed: (host: string | undefined) => boolean, handler: RequestListener): Server {
   const plain = createPlain((req, res) => {
     res.setHeader('connection', 'close');
-    if (req.url === '/live') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end('{"status":"ok"}'); return; }
     const reading = req.method === 'GET' || req.method === 'HEAD';
     if (!reading || !hostAllowed(req.headers.host) || !req.url?.startsWith('/')) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }).end('Use https'); return; }
+    if (['/live', '/health', '/ready'].includes(req.url)) { handler(req, res); return; }
     // Not a permanent redirect: browsers would remember it even after HTTPS is turned off.
     res.writeHead(307, { location: `https://${req.headers.host}${req.url}`, 'cache-control': 'no-store' }).end();
   });
