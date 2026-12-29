@@ -38,13 +38,27 @@ test('the file fills the settings once; after that they live in the database', (
   first.settings.update('bravo', { name: 'Beta', url: '192.0.2.9', machine: 'vm' });
   first.settings.console({ pollSeconds: 5, historyDays: 7 });
   first.store.close();
-  assert.equal(statSync(join(dir, 'fleet.db')).mode & 0o777, 0o600, 'the database can hold keys');
+  // Windows uses ACLs. The POSIX mode reported by stat cannot describe them.
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'fleet.db')).mode & 0o777, 0o600, 'the database can hold keys');
   const again = open();
   const v = again.settings.view();
   assert.deepEqual([v.servers[1]!.name, v.servers[1]!.url, v.servers[1]!.machine, v.pollSeconds, v.historyDays], ['Beta', 'http://192.0.2.9:13305', 'vm', 5, 7]);
   assert.deepEqual(again.fleet.snapshot().nodes.map((n) => n.name), ['Alfa', 'Beta']);
   assert.match(v.changes[1]!.what, /^Changed Bravo: name from Bravo to Beta; address from http:\/\/192\.0\.2\.2:13305 to http:\/\/192\.0\.2\.9:13305; machine from none to vm$/);
   again.store.close();
+});
+
+test('a new server with the same name does not inherit command history', () => {
+  const { store, settings } = open();
+  stop.push(() => store.close());
+  const id = store.startCommand({ node: 'alfa', t: Date.now(), action: 'pin', model: 'old', who: 'demo' });
+  store.endCommand(id, Date.now(), null);
+  settings.remove('alfa');
+  settings.add({ name: 'Alfa', url: 'http://127.0.0.1:12345' });
+  const added = settings.view().servers.find((s) => s.name === 'Alfa')!;
+  assert.notEqual(added.id, 'alfa');
+  assert.deepEqual(store.commands(added.id, 10), []);
+  assert.equal(store.commands('alfa', 10).length, 1);
 });
 
 test('a key is used but never shown, and never follows its server to another address', async () => {

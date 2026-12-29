@@ -49,6 +49,12 @@ export class Store {
     }
   }
 
+  /** Reusing an id would attach a removed server's records to its replacement. */
+  hasHistory(node: string): boolean {
+    return ['sample', 'minute', 'request', 'span', 'command', 'event'].some((table) =>
+      this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
+  }
+
   addMeters(node: string, t: number, m: Meters): void {
     this.#db.prepare(`INSERT OR REPLACE INTO sample (node, t, ${COLS}) VALUES (?,?${',?'.repeat(METERS.length)})`).run(node, t, ...METERS.map((k) => m[k]));
   }
@@ -159,6 +165,9 @@ export class Store {
     const minute = Math.floor(now / 60_000) * 60_000;
     const end = now - this.historyDays * DAY;
     this.#together(() => {
+      // A poll can start in one minute and finish in the next. Rebuild recent
+      // buckets only, never a partial bucket at the raw retention boundary.
+      this.#db.prepare('DELETE FROM minute WHERE t >= ? AND t < ?').run(minute - 120_000, minute);
       this.#db.prepare(`INSERT OR IGNORE INTO minute (node, t, ${COLS}) SELECT node, t / 60000 * 60000 AS m, ${METERS.map((k) => `avg(${k})`).join(', ')} FROM sample WHERE t < ? GROUP BY node, m`).run(minute);
       this.#db.prepare('DELETE FROM sample WHERE t < ?').run(now - 2 * HOUR);
       this.#db.prepare('DELETE FROM minute WHERE t < ?').run(end);

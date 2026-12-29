@@ -70,7 +70,9 @@ export class Commands {
     // Lemonade takes an unload without a name as "unload everything".
     if (typeof model !== 'string' || !model.trim()) throw new Refused('Choose a model');
     if (!node.state.commands) throw new Refused(`Commands are off for ${node.state.name}: turn them on in Settings`);
-    return this.#look(node, action as Action, model);
+    const checked = await this.#look(node, action as Action, model);
+    if (node.retired || !node.state.commands) throw new Refused('Server settings changed. Review the command again');
+    return checked;
   }
 
   /** Checks again, on what the server says now, then sends. It returns at once: loading can take minutes. */
@@ -83,7 +85,11 @@ export class Commands {
       const { plan, loaded } = await this.#check(node, input['action'], input['model']);
       if (plan.refusal) throw new Refused(plan.refusal);
       const seen = Array.isArray(input['unloads']) ? input['unloads'] : [];
-      if (seen.length !== plan.unloads.length || plan.unloads.some((m) => !seen.includes(m))) throw new Refused('Something changed on the server since you looked. Read the effects again, then confirm');
+      const warnings = input['warnings'] ?? [];
+      if (seen.length !== plan.unloads.length || plan.unloads.some((m) => !seen.includes(m))
+        || !Array.isArray(warnings) || warnings.length !== plan.warnings.length || plan.warnings.some((w, i) => warnings[i] !== w)) {
+        throw new Refused('Something changed on the server since you looked. Read the effects again, then confirm');
+      }
       if (plan.confirm && input['confirm'] !== plan.confirm) throw new Refused(`Type ${plan.confirm} to confirm: ${s.production} depends on this server`);
       const pinned = plan.action === 'load' && typeof input['pinned'] === 'boolean' ? input['pinned'] : undefined;
       const t = Date.now();
@@ -140,13 +146,15 @@ export class Commands {
     try { seen = await node.residents(); } catch { return { plan: { ...plan, refusal: `${s.name} does not answer now` }, loaded: [] }; }
     const { loaded, places } = seen;
     const it = loaded.find((m) => m.name === model);
-    const saved = node.catalog.find((m) => m.name === model);
     const no = (refusal: string): { plan: Plan; loaded: Resident[] } => ({ plan: { ...plan, refusal }, loaded });
     const waits = (m: Resident[]): string => `${names(m)} ${m.length === 1 ? 'is' : 'are'} answering now. Lemonade waits for the end of it, and until then it may not answer anyone else.`;
 
     if (action === 'load') {
       if (it) return no(`${model} is already loaded`);
       // Asked to load a model it does not have, Lemonade downloads it.
+      let disk: Awaited<ReturnType<NodeCollector['diskModels']>>;
+      try { disk = await node.diskModels(); } catch { return no('Cannot verify the models on disk. Try again later'); }
+      const saved = disk.find((m) => m.name === model);
       if (!saved) return no(`${model} is not on the disk of ${s.name}`);
       if (!saved.loadable) return no(`${model} is not a model that can be loaded by itself`);
       const limit = places[saved.type] ?? null;
@@ -186,7 +194,7 @@ export class Commands {
       if (limit > 0 && others + 1 >= limit) plan.warnings.push(`Every place for ${word(it.type)} models is then taken: requests for another one will fail.`);
     } else {
       plan.effects.push(`Lemonade can unload it to make room${s.models.find((m) => m.name === model)?.unloadsWhenIdle || node.unloadsWhenIdle ? ', and after a pause without requests' : ''}.`);
-      if (saved?.pinned) plan.effects.push('Its saved options pin it: it is pinned again the next time it loads.');
+      if (node.catalog.find((m) => m.name === model)?.pinned) plan.effects.push('Its saved options pin it: it is pinned again the next time it loads.');
     }
     return { plan, loaded };
   }

@@ -35,7 +35,7 @@ const finished = async (): Promise<void> => { while (node().state.command) await
 /** What the page does: look, then order exactly that. */
 async function order(action: string, name: string, over: object = {}): Promise<void> {
   const plan = await commands.plan('a', action, name);
-  await commands.run({ node: 'a', action, model: name, unloads: plan.unloads, ...over }, 'ada');
+  await commands.run({ node: 'a', action, model: name, unloads: plan.unloads, warnings: plan.warnings, ...over }, 'ada');
   await finished();
 }
 
@@ -116,6 +116,31 @@ test('an order holds only for the effects that were shown', async () => {
   assert.deepEqual(fake.models.map((m) => m.name), ['emb', 'chat']);
 });
 
+for (const state of ['busy', 'pinned'] as const) {
+  test(`an unload needs new confirmation if the model becomes ${state}`, async () => {
+    fake.models = [model('chat')];
+    const plan = await commands.plan('a', 'unload', 'chat');
+    assert.deepEqual(plan.warnings, []);
+    fake.models[0]![state] = true;
+    await assert.rejects(commands.run({ node: 'a', ...plan }, 'ada'), /changed on the server/);
+    assert.deepEqual(fake.orders, []);
+    await order('unload', 'chat');
+    assert.equal(fake.orders.length, 1);
+  });
+}
+
+for (const state of ['missing', 'unreachable']) {
+  test(`a load is refused when the model becomes ${state} after preview`, async () => {
+    const plan = await commands.plan('a', 'load', 'chat');
+    assert.equal(plan.refusal, null);
+    if (state === 'missing') fake.onDisk = [];
+    else fake.broken.add('/v1/models');
+    fake.generation++;
+    await assert.rejects(commands.run({ node: 'a', ...plan }, 'ada'), /not on the disk|Cannot verify/);
+    assert.deepEqual(fake.orders, []);
+  });
+}
+
 test('where production depends on the server, its name must be typed; a pin takes nothing away', async () => {
   allow({ production: 'Search' });
   await assert.rejects(order('unload', 'emb'), /Type Alfa/);
@@ -129,7 +154,7 @@ test('where production depends on the server, its name must be typed; a pin take
 
 test('one command at a time on a server, and the page sees it under way', async () => {
   fake.loadMs = 100;
-  await commands.run({ node: 'a', action: 'load', model: 'chat', unloads: [] }, 'ada');
+  await commands.run({ node: 'a', ...await commands.plan('a', 'load', 'chat') }, 'ada');
   assert.deepEqual([node().state.command?.action, node().state.command?.model, node().state.command?.who], ['load', 'chat', 'ada']);
   assert.equal(store.commands('a', 1)[0]!.ended, null);
   await assert.rejects(commands.run({ node: 'a', action: 'unload', model: 'emb', unloads: ['emb'] }, 'bob'), /another command/);
@@ -199,7 +224,7 @@ test('over HTTP only an administrator can look at a command or give it', async (
     return [res.status, await res.json()];
   };
   const plan = '/api/plan?node=a&action=unload&model=emb';
-  const sent = { node: 'a', action: 'unload', model: 'emb', unloads: ['emb'] };
+  const sent = { node: 'a', action: 'unload', model: 'emb', unloads: ['emb'], warnings: (await ask(ada, 'GET', plan))[1].warnings };
   store.saveSettings({ openView: true }, 0, []);
   assert.deepEqual([(await ask(null, 'GET', plan))[0], (await ask(bob, 'GET', plan))[0], (await ask(ada, 'GET', plan))[1].unloads], [401, 403, ['emb']]);
   assert.deepEqual([(await ask(null, 'POST', '/api/commands', sent))[0], (await ask(bob, 'POST', '/api/commands', sent))[0], (await ask(ada, 'POST', '/api/commands', sent, 'http://evil.example'))[0]], [401, 403, 403]);

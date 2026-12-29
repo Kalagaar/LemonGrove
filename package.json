@@ -10,7 +10,7 @@
     "start": "node src/main.ts",
     "demo": "node test/demo.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test 'test/*.test.ts'",
+    "test": "node --test \"test/*.test.ts\"",
     "check": "npm run typecheck && npm test"
   },
   "devDependencies": {

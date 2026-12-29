@@ -45,7 +45,7 @@ export class Settings {
     const s = this.#read(input);
     const stem = s.name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'server';
     let id = stem;
-    for (let i = 2; this.#servers.some((x) => x.id === id); i++) id = `${stem}-${i}`;
+    for (let i = 2; this.#servers.some((x) => x.id === id) || this.#store.hasHistory(id); i++) id = `${stem}-${i}`;
     this.#servers = [...this.#servers, { ...s, id }];
     this.#save([`Added ${s.name} (${s.url})`], who);
   }

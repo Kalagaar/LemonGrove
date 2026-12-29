@@ -158,7 +158,7 @@ function paintFleet() {
   const models = online.flatMap((n) => n.models);
   const busy = models.filter((m) => m.busy).length;
   const on = online.filter((n) => n.models.some((m) => m.busy)).length;
-  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? 'All servers are waiting' : fleet.nodes.length ? 'No server answers' : 'No server yet';
+  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? (online.length === fleet.nodes.length ? 'All servers are waiting' : 'No activity on the online servers') : fleet.nodes.length ? 'No server answers' : 'No server yet';
   const rates = online.map((n) => n.meters.tps).filter((v) => v != null);
   $('[data-k=tps]').textContent = rates.length ? int(rates.reduce((a, b) => a + b, 0)) : '–';
   $('[data-k=loaded]').textContent = models.length;

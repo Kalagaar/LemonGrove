@@ -218,10 +218,17 @@ export class NodeCollector {
   }
 
   async #readCatalog(generation: number | null): Promise<void> {
-    const res = await this.#optional(this.#json('/v1/models'));
-    if (res === null) return;
+    const catalog = await this.#optional(this.diskModels());
+    if (catalog === null) return;
     this.#generation = generation;
-    this.catalog = list(obj(res)['data']).map(obj).filter((m) => m['downloaded'] === true && str(m['id']))
+    this.catalog = catalog;
+  }
+
+  /** Loads need a fresh catalog. A failed read must never fall back to the display cache. */
+  async diskModels(): Promise<OnDisk[]> {
+    const res = obj(await this.#json('/v1/models'));
+    if (!Array.isArray(res['data'])) throw new Error('Invalid model catalog');
+    return list(res['data']).map(obj).filter((m) => m['downloaded'] === true && str(m['id']))
       .map((m) => {
         const recipe = str(m['recipe']) ?? 'unknown';
         const options = obj(m['recipe_options']);

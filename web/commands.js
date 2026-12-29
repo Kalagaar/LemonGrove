@@ -48,7 +48,7 @@ export async function commandDialog(node, action, model, done) {
     yes.disabled = true;
     said.textContent = '';
     try {
-      await send('POST', 'api/commands', { node: node.id, action, model: plan.model, unloads: plan.unloads, confirm: confirm.value.trim(), ...(pinned && { pinned: pinned.checked }) });
+      await send('POST', 'api/commands', { node: node.id, action, model: plan.model, unloads: plan.unloads, warnings: plan.warnings, confirm: confirm.value.trim(), ...(pinned && { pinned: pinned.checked }) });
     } catch (err) {
       await look();
       said.textContent = `▲ ${err.message}`;

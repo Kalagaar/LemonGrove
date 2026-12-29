@@ -28,6 +28,17 @@ test('opens a database made before the work meters, keeps its history and averag
   }
 });
 
+test('a poll finishing after compaction contributes to the previous minute', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const sample = { gpu: null, npu: null, gpuMem: null, ram: null, tps: null, read: null, requests: null };
+  store.addMeters('n', 55_000, { ...sample, cpu: 20 });
+  store.compact(60_000);
+  store.addMeters('n', 59_900, { ...sample, cpu: 80 });
+  store.compact(120_000);
+  assert.equal(store.minutes('n', 0)[0]!.cpu, 50);
+});
+
 test('the speed of a model is the median of its real answers on one server', () => {
   const store = new Store(':memory:');
   const answer = (node: string, model: string, tps: number | null, outputTokens: number | null): void => store.addRequest({ t: 1, node, model, count: 1, promptTokens: 5, outputTokens, tps, ttft: null });

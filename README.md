@@ -44,7 +44,7 @@ With Docker, start from `compose.example.yaml`.
 | `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |
 | `tls.cert`, `tls.key` | The files (PEM) with the certificate and its key: the console then speaks HTTPS | none |
 | `allowedHosts` | Names, besides `localhost` and IP addresses, by which browsers may reach it | none |
-| `database` | The file with the history, the settings and the users, API keys included: only its owner can read it | `data/fleet.db` |
+| `database` | History, settings, users and saved API keys. File mode 0600 on POSIX. On Windows, restrict the data folder and its files to the service account using NTFS permissions. | `data/fleet.db` |
 | `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
@@ -59,7 +59,7 @@ turn its commands on; then use the buttons in the server's page. Only administra
 
 Before each command the console reads the server and tells what will happen: which models leave the memory, whether the
 new one fits, what is answering now. It sends the command only if that is still true when you confirm. On a server that
-production depends on, you must also type its name. Every command is recorded with who gave it and how it ended.
+production depends on, you must also type its name except when pinning. Every command is recorded with who gave it and how it ended.
 
 Good to know about Lemonade (checked on its version 2026.51.5):
 
@@ -71,7 +71,7 @@ Good to know about Lemonade (checked on its version 2026.51.5):
 - A pin holds until the model is unloaded or the server restarts.
 - Pinning may need Lemonade's administrator key, if the server has one: give that key to the console.
 
-The console never downloads or deletes a model.
+Before a load, the console checks the disk catalog again. It refuses to proceed if the catalog is unavailable or the model is missing. The check and the load are separate requests, so avoid changing the files during a load.
 
 ## Users and login
 
@@ -132,6 +132,8 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 - The time to the idle unload is known only after the console has seen the model used once.
 
 ## Development
+
+The TLS tests require the OpenSSL command-line tool on PATH.
 
     npm ci
     npm run check    # type check and tests
