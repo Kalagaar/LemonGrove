@@ -175,6 +175,57 @@ test('one rejected notification does not block other models or retry on every po
   other.notifications.stop();
 });
 
+test('failed threshold deliveries keep their retry deadline on restart and resolve only with a real reading', async (t) => {
+  const { open, url, messages, fake, read, store, settings } = await setup(t);
+  settings.notifications.stop();
+  const receiver = url + '/reject-first';
+  const first = open(receiver);
+  first.policy('a', { rules: [{ metric: 'cpu', threshold: 80, clear: 70, seconds: 0, severity: 'critical' }] }, 'Ada');
+  fake.models = [model('m', { pinned: true })];
+  fake.stats.cpu = 91;
+  first.notify({ enabled: true }, 'Ada');
+  await read();
+  await until(() => store.setting<unknown[]>('notificationRetries')?.length === 1);
+  first.notifications.stop();
+  const second = open(receiver);
+  await read();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.incident?.rule, 'cpu');
+  second.notify({ enabled: true }, 'Ada');
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  fake.stats.cpu = null;
+  await read();
+  fake.stats.cpu = 73;
+  await read();
+  assert.equal(messages.length, 2);
+  fake.stats.cpu = 68;
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 0);
+  assert.equal(messages[2]?.event, 'resolved');
+  second.notifications.stop();
+});
+
+test('a rule cooldown holds only new webhook openings, including after a restart', async (t) => {
+  const { settings, messages, fake, read, store, open, fleet } = await setup(t);
+  settings.policy('a', { rules: [{ metric: 'cpu', threshold: 80, seconds: 0, cooldown: 300, severity: 'info' }] }, 'Ada');
+  fake.models = [model('m', { pinned: true })];
+  fake.stats.cpu = 91;
+  settings.notify({ enabled: true }, 'Ada');
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  fake.stats.cpu = 60;
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 0);
+  settings.notifications.stop();
+  const again = open();
+  fake.stats.cpu = 91;
+  await read();
+  assert.equal(fleet.snapshot().nodes[0]?.warnings[0]?.rule, 'cpu');
+  await fleet.drain();
+  assert.deepEqual(messages.map((m) => m.event), ['opened', 'resolved']);
+  again.notifications.stop();
+});
+
 test('the receiver must be configured outside the page and use HTTPS outside loopback', async (t) => {
   const { open, settings } = await setup(t);
   assert.throws(() => settings.notify({ enabled: true, muteMinutes: -1 }, 'Ada'));

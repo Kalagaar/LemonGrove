@@ -1,5 +1,6 @@
 import { request as plainRequest } from 'node:http';
 import { newestVersion, warnings, type Warning } from './alerts.ts';
+import { Thresholds, type Performance } from './policy.ts';
 import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
@@ -60,6 +61,32 @@ export class NodeCollector {
   readonly state: NodeState;
   catalog: OnDisk[] = [];
   #server: ServerConfig;
+  #thresholds = new Thresholds();
+  #performance: Performance = { speed: null, ttft: null };
+  readonly recoveryIssues = new Map<string, Warning>();
+  cooldown(rule: string): number { return this.#server.policy?.rules.find((r) => r.metric === rule)?.cooldown ?? 0; }
+  get recovery() { return this.#server.policy?.recovery; }
+  get fresh(): boolean {
+    return this.observed && this.state.online && !this.#failures && Date.now() - (this.state.lastSeen ?? 0) <= this.#pollMs * 2 + TIMEOUT_MS;
+  }
+  tracks(w: Warning): boolean {
+    if (w.rule === 'required') return this.state.requiredModels.includes(w.model ?? '');
+    if (w.rule === 'recovery') return !!this.recovery && this.state.requiredModels.includes(w.model ?? '');
+    return this.state.alerts.some((a) => a === w.rule) || !!this.#server.policy?.rules.some((r) => r.metric === w.rule);
+  }
+  canResolve(w: Warning): boolean {
+    if (w.rule === 'recovery') return this.state.models.some((m) => m.name === w.model && (this.recovery?.mode !== 'pin' || m.pinned));
+    if (w.rule === 'required') return this.state.models.some((m) => m.name === w.model);
+    return this.state.alerts.some((a) => a === w.rule) || this.#thresholds.clearFor(w.rule);
+  }
+  alerts(newest?: string): Warning[] {
+    const defaults = warnings(this.state, newest);
+    if (!this.state.online) return defaults;
+    const custom = this.#server.policy?.rules.some((r) => r.metric === 'required');
+    const result = custom ? defaults.filter((w) => w.rule !== 'required') : defaults;
+    result.push(...this.recoveryIssues.values());
+    return result.concat(this.#thresholds.warnings());
+  }
   #store: Store;
   #pollMs: number;
   #now: () => number;
@@ -90,6 +117,10 @@ export class NodeCollector {
   /** False when the server must be read afresh, as it is another one or needs another key. */
   reconfigure(server: ServerConfig, pollSeconds: number): boolean {
     if (server.url !== this.#server.url || server.apiKey !== this.#server.apiKey) return false;
+    if (this.#server.policy !== server.policy || JSON.stringify(this.state.requiredModels) !== JSON.stringify(server.requiredModels ?? [])) {
+      this.#thresholds.reset();
+      this.recoveryIssues.clear();
+    }
     this.#server = server;
     this.#pollMs = pollSeconds * 1000;
     Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], commands: server.commands === true });
@@ -112,6 +143,8 @@ export class NodeCollector {
     catch (e) { console.error('Could not record maintenance for', this.state.id, e); }
     this.#until = until;
     if (ended) this.#epoch++;
+    this.#thresholds.reset();
+    this.recoveryIssues.clear();
     return ended;
   }
 
@@ -196,18 +229,25 @@ export class NodeCollector {
     const progress = recent?.['is_busy'] === true && HAS_SLOTS.has(recent['recipe']) ? readProgress(await this.#optional(this.#json('/v1/slots'))) : null;
 
     if (this.retired) return OFFLINE_RETRY_MS;
-    const gpu = obj(list(stats['gpus'])[0]);
+    const gpus = list(stats['gpus']).map(obj).map((gpu, i) => ({
+      name: str(gpu['name']) ?? 'GPU ' + (i + 1), total: num(gpu['memory_total_gb']), used: num(gpu['memory_used_gb']),
+    }));
     const s = this.state;
     s.version = str(health['version']);
+    this.#performance = { speed: null, ttft: null };
     this.#readModels(t, loaded, samples, recent, progress);
     s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']), read: total(s.models.map((m) => m.readRate)), requests: total(s.models.map((m) => m.running + (m.waiting ?? 0))) };
-    s.gpuMemTotal = num(gpu['memory_total_gb']);
+    s.gpuCapacity = gpus;
+    s.gpuMemTotal = gpus.length && gpus.every((g) => g.total != null) ? total(gpus.map((g) => g.total)) : null;
+    if (gpus.length && gpus.every((g) => g.used != null)) s.meters.gpuMem = total(gpus.map((g) => g.used));
     s.online = true;
+    for (const [name, issue] of this.recoveryIssues) if (this.canResolve(issue)) this.recoveryIssues.delete(name);
     s.error = null;
     s.lastSeen = t;
     this.#lastPoll = t;
     this.#readingEpoch = started;
     this.#everPolled = true;
+    if (this.observed && !this.maintenance(t).until) this.#thresholds.sample(s, this.#server.policy?.rules ?? [], t, this.#performance);
     this.#store.addMeters(s.id, t, s.meters);
     return this.#pollMs;
   }
@@ -219,6 +259,7 @@ export class NodeCollector {
     // One missed answer is not an outage: a server that is loading a model can be slow once.
     if (++this.#failures < 2 && s.online) return this.#pollMs;
     if (s.online) this.#store.addEvent(this.#now(), s.id, 'offline');
+    this.#thresholds.reset();
     s.online = false;
     s.models = [];
     s.meters = { ...NO_METERS };
@@ -282,7 +323,10 @@ export class NodeCollector {
       const model = c.labels['model_name']!;
       const last = (name: string): number | null => samples.find((x) => x.name === name && JSON.stringify(x.labels) === key)?.value ?? null;
       finished.set(model, (finished.get(model) ?? 0) + count);
-      this.#store.addRequest({ t, node: this.state.id, model, count, promptTokens: last('lemonade_model_prompt_tokens'), outputTokens: last('lemonade_model_output_tokens'), tps: last('lemonade_model_tokens_per_second'), ttft: last('lemonade_model_time_to_first_token_seconds') });
+      const speed = last('lemonade_model_tokens_per_second'), ttft = last('lemonade_model_time_to_first_token_seconds');
+      if (speed != null && speed > 0 && (last('lemonade_model_output_tokens') ?? 0) >= 16) this.#performance.speed = Math.min(this.#performance.speed ?? Infinity, speed);
+      if (ttft != null && ttft >= 0) this.#performance.ttft = Math.max(this.#performance.ttft ?? 0, ttft);
+      this.#store.addRequest({ t, node: this.state.id, model, count, promptTokens: last('lemonade_model_prompt_tokens'), outputTokens: last('lemonade_model_output_tokens'), tps: speed, ttft });
     }
     return finished;
   }
@@ -370,6 +414,17 @@ export class Fleet {
   #compact: NodeJS.Timeout | undefined;
   #boundary: NodeJS.Timeout | undefined;
   #running = false;
+  #pending = new Set<Promise<unknown>>();
+  stopping = false;
+  track(work: Promise<unknown>): void {
+    this.#pending.add(work);
+    void work.then(() => this.#pending.delete(work), () => this.#pending.delete(work));
+  }
+  async drain(): Promise<void> {
+    this.stopping = true;
+    this.stop();
+    while (this.#pending.size) await Promise.allSettled(this.#pending);
+  }
 
   constructor(config: Config, store: Store) {
     this.store = store;
@@ -386,7 +441,7 @@ export class Fleet {
     });
     for (const n of old.values()) { n.retired = true; clearTimeout(this.#timers.get(n)); this.#timers.delete(n); }
     this.#scheduleMaintenance();
-    if (this.#running) for (const n of this.nodes) if (!this.#timers.has(n) && !this.#reading.has(n)) void this.#loop(n);
+    if (this.#running) for (const n of this.nodes) if (!this.#timers.has(n) && !this.#reading.has(n)) this.track(this.#loop(n));
     this.#changed();
   }
   #reading = new Set<NodeCollector>();
@@ -397,7 +452,7 @@ export class Fleet {
     if (!timer || !this.#running) return;
     clearTimeout(timer);
     this.#timers.delete(node);
-    void this.#loop(node);
+    this.track(this.#loop(node));
   }
   #changed(): void { for (const f of this.#listeners) f(); }
 
@@ -421,7 +476,10 @@ export class Fleet {
   start(): void {
     this.#running = true;
     this.#scheduleMaintenance();
-    for (const n of this.nodes) void this.#loop(n);
+    this.nodes.forEach((n, i) => {
+      if (!i) { this.track(this.#loop(n)); return; }
+      this.#timers.set(n, setTimeout(() => { this.#timers.delete(n); this.track(this.#loop(n)); }, i * 1000 / this.nodes.length));
+    });
     const compact = (): void => { try { this.store.compact(Date.now()); } catch (e) { console.error('History clean-up failed:', e); } };
     compact();
     this.#compact = setInterval(compact, 60_000);
@@ -438,7 +496,7 @@ export class Fleet {
     this.#reading.delete(node);
     if (!this.#running || node.retired) return;
     this.#changed();
-    this.#timers.set(node, setTimeout(() => { this.#timers.delete(node); void this.#loop(node); }, wait));
+    this.#timers.set(node, setTimeout(() => { this.#timers.delete(node); this.track(this.#loop(node)); }, wait));
   }
 
   onChange(f: () => void): () => void { this.#listeners.add(f); return () => this.#listeners.delete(f); }
@@ -447,7 +505,7 @@ export class Fleet {
     const newest = newestVersion(this.nodes.map((n) => n.state));
     const nodes = this.nodes.map((n) => {
       const maintenanceUntil = n.maintenance(t).until;
-      return { ...n.state, maintenanceUntil, warnings: n.observed && !maintenanceUntil ? warnings(n.state, newest) : [] };
+      return { ...n.state, maintenanceUntil, warnings: n.observed && !maintenanceUntil ? n.alerts(newest) : [] };
     });
     return { t, historyDays: this.store.historyDays, nodes };
   }

@@ -11,4 +11,7 @@ dist/
 build/
 coverage/
 data/
+*.db
+*.db-*
+backups/
 fleet.json

@@ -1,7 +1,8 @@
 import type { Alert } from './config.ts';
 import type { NodeState } from './types.ts';
+import type { Metric, Rule } from './policy.ts';
 
-export interface Warning { rule: Alert | 'required'; model?: string; message: string }
+export interface Warning { rule: Alert | Metric | 'recovery'; model?: string; message: string; severity?: Rule['severity'] }
 
 const gb = (bytes: number): string => bytes < 1e12 ? Math.round(bytes / 1e9) + ' GB' : (bytes / 1e12).toFixed(1) + ' TB';
 const time = (s: number): string => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');

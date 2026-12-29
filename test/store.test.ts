@@ -65,6 +65,24 @@ test('comparison uses one measurement per reading, separates models and refreshe
   assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 30, best: 30, answers: 1, ttft: 0.6, ttftAnswers: 1, last: 2 * day }]);
 });
 
+test('indexed medians match independently sorted values including ties, missing latency and short replies', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const rates: number[] = [], times: number[] = [];
+  for (let i = 1; i <= 5000; i++) {
+    const tps = 1 + (i * 31) % 99, ttft = i % 3 ? (i * 17) % 233 / 10 : null;
+    const outputTokens = i % 4 ? 25 : 4;
+    store.addRequest({ node: 'a', model: 'chat', t: i, count: 1, promptTokens: 10, outputTokens, tps, ttft });
+    if (outputTokens >= 16) { rates.push(tps); if (ttft != null) times.push(ttft); }
+  }
+  const median = (a: number[]) => {
+    a.sort((x, y) => x - y);
+    return (a[Math.floor((a.length - 1) / 2)]! + a[Math.floor(a.length / 2)]!) / 2;
+  };
+  const speed = store.speeds()[0]!;
+  assert.deepEqual([speed.typical, speed.ttft, speed.answers, speed.ttftAnswers], [median(rates), median(times), rates.length, times.length]);
+});
+
 test('the speed of a model is the median of its real answers on one server', () => {
   const store = new Store(':memory:');
   const answer = (node: string, model: string, tps: number | null, outputTokens: number | null): void => store.addRequest({ t: 1, node, model, count: 1, promptTokens: 5, outputTokens, tps, ttft: null });

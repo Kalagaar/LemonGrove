@@ -31,6 +31,7 @@ export class FakeLemonade {
   /** Replaces parts of the system-info answer. */
   info: Record<string, unknown> = {};
   gpuTotal = 64;
+  gpus?: Record<string, unknown>[];
   ramTotal = 16;
   stats = { cpu: 5 as number | null, gpu: 0 as number | null, npu: null as number | null, vram: 1 as number | null, ram: 0.1 as number | null, tps: 0 };
   slots: unknown[] = [];
@@ -49,7 +50,7 @@ export class FakeLemonade {
     const recent = this.models.toSorted((a, b) => b.lastUse - a.lastUse)[0];
     const routes: Record<string, () => unknown> = {
       '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, max_models: Object.fromEntries(['llm', 'embedding', 'reranking', 'transcription'].map((t) => [t, this.places])), model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
-      '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
+      '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: this.gpus ?? [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
       '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } }, recipes: { llamacpp: { backends: { vulkan: { state: 'installed' } } }, ...Object.fromEntries(Object.entries(this.npuBackends).map(([r, state]) => [r, { backends: { npu: { state } } }])) }, ...this.info }),
       '/internal/config': () => ({ auto_evict: this.autoEvict, private_setting: 'must-not-leak' }),

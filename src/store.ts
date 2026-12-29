@@ -20,20 +20,18 @@ export const ranges = {
 /** Over two or three tokens a speed means nothing: shorter answers do not count for it. */
 const MIN_TOKENS_FOR_SPEED = 16;
 const pair = (node: string, model: string): string => JSON.stringify([node, model]);
-function median(sorted: number[]): number {
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
-}
 const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
 const COLS = METERS.join(', ');
 
 /** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
+  readonly path: string;
   #db: DatabaseSync;
   #speeds = new Map<string, Speed>();
   #dirty: Map<string, { node: string; model: string }> | undefined;
   historyDays = 30;
   constructor(path: string) {
+    this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path, { timeout: 3_000 });
     // It holds passwords' hashes and can hold API keys. The files SQLite puts beside it take the same permissions.
@@ -54,8 +52,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, user TEXT, created INTEGER, seen INTEGER, address TEXT, agent TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
       CREATE INDEX IF NOT EXISTS request_node ON request (node, t);
-      CREATE INDEX IF NOT EXISTS request_speed ON request (node, model, tps)
-        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED};`);
+      CREATE INDEX IF NOT EXISTS request_expiry ON request(t);
+      CREATE INDEX IF NOT EXISTS request_ttft ON request(node, model, ttft)
+        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED} AND ttft >= 0;
+      CREATE INDEX IF NOT EXISTS request_speed_time ON request (node, model, tps, t)
+        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED};
+      DROP INDEX IF EXISTS request_speed;`);
     // A meter added after this database was made gets its column now; its past stays empty.
     const columns = (table: string): Set<string> => new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
     if (!columns('change').has('who')) this.#db.exec('ALTER TABLE change ADD COLUMN who TEXT');
@@ -196,6 +198,11 @@ export class Store {
   /** At the start: nobody waits any more for the answers to the commands of the previous run. */
   interruptCommands(t: number): void { this.#db.prepare(`UPDATE command SET ended = ?, error = 'The console stopped before the answer' WHERE ended IS NULL`).run(t); }
 
+  recentAttempts(node: string, model: string, who: string, since: number): number[] {
+    return this.#db.prepare('SELECT t FROM command WHERE node = ? AND model = ? AND who = ? AND t > ? ORDER BY t DESC LIMIT 5')
+      .all(node, model, who, since).map((r) => Number(r['t']));
+  }
+
   commands(node: string, limit: number): CommandRecord[] {
     return this.#db.prepare('SELECT t, node, model, action, who, ended, error FROM command WHERE node = ? ORDER BY id DESC LIMIT ?').all(node, limit) as unknown as CommandRecord[];
   }
@@ -214,20 +221,26 @@ export class Store {
       this.#speeds.clear();
     }
     if (this.#dirty.size) {
-      const query = this.#db.prepare(`SELECT t, tps, ttft FROM request WHERE node = ? AND model = ? AND ${filter} ORDER BY tps`);
+      // Only the middle one or two values cross into JS. Both orderings have partial indexes.
+      const where = `WHERE node = ? AND model = ? AND ${filter}`;
+      const base = 'FROM request ' + where;
+      const summary = this.#db.prepare(`SELECT count(*) n, max(tps) best, max(t) last ${base}`);
+      // The planner can pick the rate index here and look up every row just to check ttft.
+      const timed = this.#db.prepare(`SELECT count(*) n FROM request INDEXED BY request_ttft ${where} AND ttft >= 0`);
+      const median = (column: 'tps' | 'ttft') => {
+        const query = this.#db.prepare(`SELECT avg(v) value FROM (SELECT ${column} v ${base}
+          ${column === 'ttft' ? 'AND ttft >= 0' : ''} ORDER BY ${column} LIMIT ? OFFSET ?)`);
+        return (node: string, model: string, count: number) =>
+          Number(query.get(node, model, 2 - count % 2, Math.floor((count - 1) / 2))!['value']);
+      };
+      const rate = median('tps'), latency = median('ttft');
       for (const [id, { node, model }] of this.#dirty) {
-        const rates: number[] = [], times: number[] = [];
-        let last = 0;
-        // A poll can see multiple completions but only the last one's measurements.
-        for (const row of query.iterate(node, model)) {
-          rates.push(Number(row['tps']));
-          const ttft = row['ttft'];
-          if (typeof ttft === 'number' && ttft >= 0) times.push(ttft);
-          last = Math.max(last, Number(row['t']));
-        }
-        times.sort((a, b) => a - b);
-        if (rates.length) this.#speeds.set(id, { node, model, typical: median(rates), best: rates.at(-1)!, answers: rates.length,
-          ttft: times.length ? median(times) : null, ttftAnswers: times.length, last });
+        const result = summary.get(node, model)!;
+        const answers = Number(result['n']);
+        if (!answers) { this.#speeds.delete(id); continue; }
+        const ttftAnswers = Number(timed.get(node, model)!['n']);
+        this.#speeds.set(id, { node, model, typical: rate(node, model, answers), best: Number(result['best']),
+          answers, ttft: ttftAnswers ? latency(node, model, ttftAnswers) : null, ttftAnswers, last: Number(result['last']) });
       }
       this.#dirty.clear();
     }
@@ -248,7 +261,11 @@ export class Store {
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM command WHERE t < ?').run(end);
-      if (this.#db.prepare('DELETE FROM request WHERE t < ?').run(end).changes) this.#dirty = undefined;
+      if (this.#dirty) for (const row of this.#db.prepare('SELECT DISTINCT node, model FROM request WHERE t < ?').iterate(end)) {
+        const node = String(row['node']), model = String(row['model']);
+        this.#dirty.set(pair(node, model), { node, model });
+      }
+      this.#db.prepare('DELETE FROM request WHERE t < ?').run(end);
     });
   }
 

@@ -71,7 +71,8 @@ function status(n) {
   return n.models.some((m) => m.busy) ? ['ok', '● Working'] : ['ok', '○ Ready'];
 }
 function warnings(n) {
-  return n.warnings.map((w) => w.rule === 'offline' && n.error ? `This server does not answer: ${n.error}.` : w.message);
+  return n.warnings.map((w) => w.rule === 'offline' && n.error ? `This server does not answer: ${n.error}.` :
+    (w.severity ? w.severity.toUpperCase() + ' · ' : '') + w.message);
 }
 
 function activity(m) {
@@ -253,7 +254,8 @@ function paintNode(n) {
       const state = !n.online ? ['off', 'Unknown'] : loaded.has(name) ? ['ok', '● Loaded'] : n.maintenanceUntil ? ['sub', 'Not loaded'] : ['warn', '▲ Missing'];
       return `<span>${esc(name)} <strong class="${state[0]}">${state[1]}</strong></span>`;
     }).join('')}</div>` : '');
-  $('[data-about]').innerHTML = about(n, true);
+  $('[data-about]').innerHTML = about(n, true) + (n.gpuCapacity?.length > 1 ? n.gpuCapacity.map((g) =>
+    `<div class="sub">${esc(g.name)} · ${g.used == null ? '' : g.used + ' / '}${g.total ?? '–'} GB</div>`).join('') : '');
   $('#engines').innerHTML = engineTable(n);
   const own = speeds.filter((s) => s.node === n.id).sort((a, b) => b.typical - a.typical);
   const top = Math.max(...own.map((s) => s.best));
@@ -320,19 +322,30 @@ function render() {
   if (settings) paintSettings(fleet); else if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
 }
 
-const get = async (path) => { const r = await fetch(path); if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); };
+const get = async (path) => { const r = await fetch(path, { signal: AbortSignal.timeout(30000) }); if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); };
+let refreshId = 0;
+let fetching = null;
 async function refresh() {
+  if (fetching === location.hash) return;
+  const id = ++refreshId;
   if (!fleet || paused) return;
   if (refreshHistory) return refreshHistory();
   const { models, node, settings } = current();
   if (settings) return;
+  fetching = location.hash;
   try {
-    speeds = await get('api/speeds');
-    if (models) catalog = await get('api/models');
-    else if (node) [requests, orders] = await Promise.all(['requests', 'commands'].map((x) => get(`api/${x}?node=${encodeURIComponent(node.id)}`)));
-    else { history = await get('api/history'); paintTimeline(); }
+    const details = models ? get('api/models') : node
+      ? Promise.all(['requests', 'commands'].map((x) => get(`api/${x}?node=${encodeURIComponent(node.id)}`)))
+      : get('api/history');
+    const [measurements, result] = await Promise.all([get('api/speeds'), details]);
+    if (paused || refreshId !== id || node?.id !== current().node?.id) return;
+    speeds = measurements;
+    if (models) catalog = result;
+    else if (node) [requests, orders] = result;
+    else { history = result; paintTimeline(); }
     render();
   } catch (e) { console.warn(e); }
+  finally { if (id === refreshId) fetching = null; }
 }
 function take(snapshot) {
   if (paused) return;
@@ -376,6 +389,8 @@ async function start() {
   session = await get('api/session');
   const closed = barrier();
   addEventListener('hashchange', () => {
+    fetching = null;
+    ++refreshId;
     if (barrier() !== closed) { location.reload(); return; }
     if (closed) return;
     requests = [];

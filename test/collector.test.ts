@@ -20,6 +20,17 @@ beforeEach(async () => {
 });
 afterEach(async () => { await fake.stop(); store.close(); });
 
+test('multi-GPU capacity includes all devices and an incomplete total stays unknown', async () => {
+  fake.gpus = [{ name: 'A', memory_total_gb: 8, memory_used_gb: 4 }, { name: 'B', memory_total_gb: 24, memory_used_gb: 10 }];
+  await node.poll();
+  assert.equal(node.state.gpuMemTotal, 32);
+  assert.equal(node.state.meters.gpuMem, 14);
+  assert.equal(node.state.gpuCapacity?.[1]?.total, 24);
+  fake.gpus[1] = { name: 'B' };
+  await node.poll();
+  assert.equal(node.state.gpuMemTotal, null);
+});
+
 test('reads meters and models, and only ever sends GET', async () => {
   fake.models = [model('emb', { type: 'embedding', pinned: true, ctx: 32768 })];
   fake.stats = { cpu: 12, gpu: 80, npu: null, vram: 5.5, ram: 0.1, tps: 41 };

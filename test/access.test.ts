@@ -106,12 +106,14 @@ test('over HTTP: what each visitor may see and change', async () => {
   const send = (method: string, path: string, cookie = '', body?: unknown, headers: Record<string, string> = {}) => fetch(base + path, { method, headers: { cookie, 'content-type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const status = async (...a: Parameters<typeof send>) => { const r = await send(...a); await r.body?.cancel(); return r.status; };
   const LOOK = ['/api/fleet', '/api/models', '/api/history', '/api/trends?node=a', '/api/meters', '/api/speeds', '/api/requests?node=a', '/api/stream'];
-  const ADMIN = ['/api/settings', '/api/users'];
+  const ADMIN = ['/api/settings', '/api/users', '/api/settings/backups', '/api/v1/settings/backups'];
   const CHANGES: [string, string, object?][] = [['POST', '/api/settings/servers', { name: 'N', url: 'x' }], ['PUT', '/api/settings/servers/a', {}], ['DELETE', '/api/settings/servers/a'], ['PUT', '/api/settings/order', { ids: ['a'] }], ['PUT', '/api/settings/console', { pollSeconds: 9 }], ['POST', '/api/settings/test', { url: 'x' }],
     ['POST', '/api/users', { name: 'Eve' }], ['PUT', '/api/users/00000000-0000-0000-0000-000000000000', {}], ['DELETE', '/api/users/00000000-0000-0000-0000-000000000000'], ['PUT', '/api/access', { openView: true }], ['POST', '/api/anything', {}]];
 
   CHANGES.push(['PUT', '/api/settings/notifications', { enabled: true }], ['POST', '/api/settings/notifications/test', {}]);
   CHANGES.push(['POST', '/api/settings/maintenance', { node: 'a', action: 'start', minutes: 60 }]);
+  CHANGES.push(['PUT', '/api/settings/policy', { node: 'a', rules: [] }], ['POST', '/api/settings/backups', { action: 'backup' }],
+    ['POST', '/api/v1/settings/backups', { action: 'restore', name: 'copy.db' }]);
   for (const p of [...LOOK, ...ADMIN, '/api/account']) assert.equal(await status('GET', p), 401, p);
   for (const [m, p, b] of CHANGES) assert.equal(await status(m, p, '', b), 401, p);
   for (const p of ['/', '/login.js', '/live', '/api/session']) assert.equal(await status('GET', p), 200, p);

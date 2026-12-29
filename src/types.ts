@@ -88,6 +88,7 @@ export interface NodeState {
   version: string | null;
   specs: Specs | null;
   gpuMemTotal: number | null;
+  gpuCapacity?: { name: string; total: number | null; used: number | null }[];
   ramTotal: number | null;
   hasNpu: boolean;
   /** False when the server says that none of its backends can run on this NPU. */

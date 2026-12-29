@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { send } from './login.js';
+import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -55,6 +56,7 @@ const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">Wh
   <ul class="sub notes">${ALERTS.map(([, short, long]) => `<li><b>${short}:</b> ${long[0].toLowerCase()}${long.slice(1)}.</li>`).join('')}</ul>
   <div class="sh later"><h2>Required models</h2><span class="sub">Alert when a named model is missing from memory, even if other models are loaded.</span></div>
   <div class="card"><ul class="log">${data.servers.map((s) => `<li data-id="${s.id}"><span><button class="btn" data-edit aria-label="Edit required models for ${esc(s.name)}">${esc(s.name)}</button></span><span>${s.requiredModels?.length ? esc(s.requiredModels.join(', ')) : '<span class="sub">None required</span>'}</span></li>`).join('') || '<li>No servers yet.</li>'}</ul></div>
+  ${policyList(data.servers)}
   ${notificationPanel(data.notifications)}`;
 
 function notificationPanel({ configured, enabled, muteUntil, last }) {
@@ -74,6 +76,7 @@ function notificationPanel({ configured, enabled, muteUntil, last }) {
 const consoleSection = () => `<div class="sh"><h2>Console</h2></div>
   <form class="card fields" id="console"><label>Seconds between readings<input name="pollSeconds" type="number" min="1" max="60" step="1" required value="${data.pollSeconds}"><span class="sub">Each reading asks a server a few questions. Two seconds make the meters move smoothly.</span></label>
   <label>Days of history<input name="historyDays" type="number" min="1" max="365" step="1" required value="${data.historyDays}"><span class="sub">Requests, speeds and events older than this are deleted.</span></label><div><button class="btn main">Save</button></div></form>
+  <div class="sh later"><h2>Backup and restore</h2></div><div class="card fields" id="backups">Reading backups…</div>
   <div class="sh later"><h2>Latest changes</h2></div><div class="card">${data.changes.length ? `<ul class="log">${data.changes.map((c) => `<li><span class="sub num">${new Date(c.t).toLocaleString('en-GB')}</span><span>${esc(c.what)}${c.who ? ` <span class="sub">by ${esc(c.who)}</span>` : ''}</span></li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}</div>`;
 
 const when = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
@@ -270,6 +273,12 @@ function draw() {
     $(`tr[data-id="${s.id}"] [data-alert="${c.dataset.alert}"]`)?.focus();
   };
   const form = $('#console');
+  if (form) void backupPanel($('#backups'), ask);
+  for (const b of box.querySelectorAll('[data-policy]')) b.onclick = () => editPolicy(server(b), dialog, (result) => {
+    data = result;
+    draw();
+    say('Monitoring saved');
+  });
   for (const b of box.querySelectorAll('[data-notify]')) b.onclick = async () => {
     const mode = b.dataset.notify;
     for (const other of box.querySelectorAll('[data-notify]')) other.disabled = true;
@@ -307,7 +316,7 @@ function edit(s) {
     <label>Used in production by<input name="production" maxlength="80" placeholder="Leave empty if nothing depends on it" value="${esc(s?.production ?? '')}"></label>
     <div class="fields tight">
       <label>Required models<textarea name="requiredModels" rows="3" spellcheck="false" placeholder="One exact model name per line">${esc((s?.requiredModels ?? []).join('\n'))}</textarea></label>
-      <span class="sub">One name per line, case-sensitive. Missing models raise alerts. The console never loads them automatically.</span>
+      <span class="sub">One name per line, case-sensitive. Set up optional recovery under Alerts. Changing the list, address, key or production setting turns recovery off.</span>
       <select aria-label="Add a required model" data-suggest hidden><option value="">Add from this server…</option></select>
     </div>
     <div class="fields tight"><label class="line"><input type="checkbox" name="commands"${s?.commands ? ' checked' : ''}> Let administrators load, unload and pin models from here</label><span class="sub">Off, this console only reads the server.</span></div>

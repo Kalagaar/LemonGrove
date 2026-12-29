@@ -27,13 +27,16 @@ app.listen(config.port, config.host, () => {
   if (access.setupCode) console.log(`No user yet. Open the page and create the first one with this code: ${access.setupCode}`);
   fleet.start();
 });
-const stop = (): void => {
+const stop = async (): Promise<void> => {
+  if (fleet.stopping) return;
+  const deadline = setTimeout(() => { console.error('Shutdown timed out. Pending commands will be marked interrupted on restart.'); process.exit(1); }, 30_000);
   settings.notifications.stop();
   fleet.stop();
   app.close();
   app.closeAllConnections();
+  await fleet.drain();
   store.close();
-  process.exit(0);
+  clearTimeout(deadline);
 };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

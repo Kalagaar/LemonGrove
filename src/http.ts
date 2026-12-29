@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
+import { Snapshots } from './snapshots.ts';
 import { ranges } from './store.ts';
 import { Refused, type Settings } from './settings.ts';
 import { createEncrypted, type Tls } from './tls.ts';
@@ -18,6 +19,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
@@ -68,6 +70,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access, tls?: Tls): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
   const commands = new Commands(fleet);
+  const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
   let queued = false;
@@ -76,6 +79,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     queued = true;
     setTimeout(() => {
       queued = false;
+      if (fleet.stopping || !streams.size) return;
       const data = `data: ${JSON.stringify(fleet.snapshot())}\n\n`;
       // A browser that stopped reading must not make us keep its messages in memory.
       // One whose session ended meanwhile gets no more figures.
@@ -94,7 +98,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     else res.end();
   };
 
-  /** The requests that change something: the console's own settings and, with `/api/commands` alone, a Lemonade server. */
+  /** Configuration changes include recovery policies. Direct server commands use /api/commands. */
   const change = async (req: IncomingMessage, res: ServerResponse): Promise<unknown> => {
     const { method = '', url: path = '' } = req;
     const address = req.socket.remoteAddress ?? '';
@@ -123,12 +127,24 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (method === 'POST' && path === '/api/commands') { await commands.run(await body(req), v.name); return ok; }
     const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
     switch (id ? `${method} server` : `${method} ${path}`) {
+      case 'POST /api/settings/backups': {
+        const input = await body(req);
+        try {
+          const target = await snapshots.create(input['action'], input['name'], v.name);
+          return { target, files: snapshots.list() };
+        } catch (e) { throw new Refused(e instanceof Error ? e.message : 'Backup failed'); }
+      }
       case 'POST /api/settings/servers': settings.add(await body(req), v.name); break;
       case 'PUT server': settings.update(id!, await body(req), v.name); break;
       case 'DELETE server': settings.remove(id!, v.name); break;
       case 'PUT /api/settings/order': settings.order((await body(req))['ids'], v.name); break;
       case 'PUT /api/settings/console': settings.console(await body(req), v.name); break;
       case 'PUT /api/settings/notifications': settings.notify(await body(req), v.name); break;
+      case 'PUT /api/settings/policy': {
+        const input = await body(req);
+        settings.policy(String(input['node'] ?? ''), input, v.name);
+        break;
+      }
       case 'POST /api/settings/maintenance': {
         const input = await body(req);
         settings.maintenance(String(input['node'] ?? ''), input, v.name);
@@ -145,20 +161,22 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   };
 
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
+    // Keep unversioned URLs working for existing clients.
+    if (req.url?.startsWith('/api/v1/')) req.url = '/api/' + req.url.slice(8);
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     if (!hostAllowed(req.headers.host, allowedHosts)) return json(res, { error: 'Host not allowed: add it to allowedHosts' }, 403);
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (!sameOrigin(req)) return json(res, { error: 'This request comes from another site' }, 403);
-      change(req, res).then(
+      fleet.track(change(req, res).then(
         (done) => json(res, done),
         (e: unknown) => {
           const status = e instanceof Denied ? e.status : e instanceof TooMany ? 429 : e instanceof Refused ? 400 : 0;
           if (status) return json(res, { error: (e as Error).message }, status); 
           console.error('A change failed:', e);
           return json(res, { error: 'Internal error' }, 500);
-        });
+        }));
       return;
     }
     let url: URL;
@@ -174,13 +192,16 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       if (url.pathname.startsWith('/api/') && !mayLook(v)) return json(res, { error: v ? 'Choose your own password first' : 'Log in first' }, v ? 403 : 401);
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
+        case '/api/settings/backups':
+          if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage backups' }, v ? 403 : 401);
+          return json(res, { files: snapshots.list() });
         case '/api/settings': case '/api/users':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can see this' }, v ? 403 : 401);
           return json(res, url.pathname === '/api/users' ? access.view() : settings.view());
         case '/api/commands': return json(res, commands.view(url.searchParams.get('node') ?? ''));
         case '/api/plan':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can do this' }, v ? 403 : 401);
-          commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e));
+          fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
           return;
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/models': return json(res, fleet.catalog());

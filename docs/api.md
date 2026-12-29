@@ -1,0 +1,55 @@
+# Console HTTP API v1
+
+Use the prefix `/api/v1/` for the endpoints below. The unversioned `/api/` prefix is an alias.
+Requests use the console session cookie. Changes require same-origin checks and JSON request bodies
+up to 64,000 bytes. Login sets an HTTP-only cookie. Successful responses are JSON except for
+the event stream. Errors return `{"error":"message"}` with HTTP 400 for invalid input, 401 for a missing
+session, 403 for insufficient access, 404 for an unknown read path, 405 for an unknown change and
+429 for login throttling. Timestamps are Unix milliseconds.
+
+| Method and path | Access | Result |
+|---|---|---|
+| GET session | Public | Setup state, anonymous access and signed-in user |
+| POST login, logout | Public login, signed-in logout | Send name and password for login. Logout clears the cookie. |
+| GET fleet | Viewer | Snapshot with server readings, warnings and maintenance end times |
+| GET stream | Viewer | Server-sent events carrying fleet snapshots |
+| GET models, speeds, meters, history | Viewer | Catalog, performance summaries, recent readings or fleet activity |
+| GET trends?node=ID&range=24h | Viewer | Points and events over 1h, 24h, 7d or 30d |
+| GET requests?node=ID, commands?node=ID | Viewer | Latest requests or available models and recent commands |
+| GET plan?node=ID&action=load&model=NAME | Administrator | Proposed command, side effects, warnings and required confirmation |
+| POST commands | Administrator | Send node, action, model, unloads, warnings and any required confirm from the preview. Check commands for the final result. |
+| GET settings | Administrator | Server configuration without API keys, notification status and recent changes |
+| PUT settings/policy | Administrator | Replace one server's thresholds and automatic recovery policy. Returns settings. |
+| POST settings/maintenance | Administrator | Send node and action start, schedule, end or remove. Start and schedule take minutes, zone and optional note. Schedule also takes start and repeat (once, daily, weekly). Remove takes id. |
+| GET settings/backups | Administrator | Array of managed names under files, or null for an in-memory database |
+| POST settings/backups | Administrator | Send action backup or restore. Restore requires a managed name. Returns target and files after verification. |
+
+Viewer routes also allow anonymous access when the administrator has enabled it.
+Settings, backups, user management and command execution remain restricted.
+
+## Monitoring policy example
+
+Send the full policy for the selected node. An empty rules array clears custom rules.
+Omitting recovery selects monitor-only mode.
+
+```json
+{
+  "node": "alfa",
+  "rules": [
+    { "metric": "cpu", "threshold": 90, "clear": 80, "seconds": 120, "severity": "critical", "cooldown": 600 },
+    { "metric": "required", "seconds": 60, "severity": "warning" }
+  ]
+}
+```
+
+Choose one rule per metric from `cpu`, `gpu`, `vram`, `ram`, `queue`, `freeDisk`, `speed`, `ttft` and
+`required`. Thresholds are percentages, queued request counts, decimal GB free, tokens/s or seconds.
+Free disk and generation speed trigger below the threshold. Other numeric metrics trigger above it.
+Clear defaults to threshold. Required models use presence instead of a numeric threshold.
+Choose info, warning or critical. Duration and optional cooldown are whole seconds from 0 to 86400.
+
+To authorize automatic commands also include `confirm` equal to the exact server name, `url` equal
+to its saved address, `models` equal to its ordered requiredModels array and a `recovery` object.
+Use mode reload or pin, delay of 10–86400 seconds, attempts of 1–5 per hour and an optional boolean
+shared. Setting shared to true accepts the risk of losing other resident models if a load fails.
+Review [recovery and backup behavior](../README.md#automatic-model-recovery) before enabling writes.

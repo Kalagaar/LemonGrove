@@ -1,6 +1,7 @@
 import type { Fleet } from './collector.ts';
 import { Notifications } from './notifications.ts';
 import { changeWindows, occurrence } from './maintenance.ts';
+import { parsePolicy, type Policy } from './policy.ts';
 import { ALERTS, defaultAlerts, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
@@ -62,6 +63,24 @@ export class Settings {
     this.#save([server.name + ' · ' + update.change], who);
   }
 
+  policy(id: string, input: Obj, who: string): void {
+    const server = this.#find(id);
+    let policy: Policy;
+    try { policy = parsePolicy(input); }
+    catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid policy'); }
+    if (policy.recovery) {
+      if (!server.commands || !server.requiredModels?.length) throw new Refused('Enable commands and choose required models first');
+      if (input['confirm'] !== server.name || input['url'] !== server.url ||
+          JSON.stringify(input['models']) !== JSON.stringify(server.requiredModels)) {
+        throw new Refused('Review the server and required models, then type the server name to enable recovery');
+      }
+    }
+    this.#servers = this.#servers.map((s) => s === server ? { ...s, policy } : s);
+    this.#save([server.name + ' · Monitoring rules ' + (policy.rules.map((r) => r.metric).join(', ') || 'none') +
+      ' · Recovery ' + (policy.recovery ? policy.recovery.mode + ', ' + policy.recovery.delay + 's delay, ' +
+        policy.recovery.attempts + '/hour' + (policy.recovery.shared ? ', other idle models allowed' : '') : 'off')], who);
+  }
+
   notify(input: Obj, who: string): void {
     const enabled = input['enabled'];
     const minutes = input['muteMinutes'] ?? 0;
@@ -86,6 +105,7 @@ export class Settings {
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
     const what = (['name', 'url', 'machine', 'production', 'alerts', 'commands'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
+    if (old.policy?.recovery && !now.policy?.recovery) what.push('automatic recovery disabled');
     if (JSON.stringify(old.requiredModels ?? []) !== JSON.stringify(now.requiredModels ?? [])) {
       what.push('required models from ' + JSON.stringify(old.requiredModels ?? []) + ' to ' + JSON.stringify(now.requiredModels ?? []));
     }
@@ -187,6 +207,11 @@ export class Settings {
       // Kept only for the same address: a new address must not be able to collect the key of the old one.
       if (old.apiKey) out.apiKey = old.apiKey;
       if (old.apiKeyEnv) out.apiKeyEnv = old.apiKeyEnv;
+    }
+    if (old?.policy) {
+      const unchanged = out.commands && old.url === out.url && old.apiKey === out.apiKey && old.apiKeyEnv === out.apiKeyEnv &&
+        JSON.stringify(old.requiredModels) === JSON.stringify(out.requiredModels) && old.production === out.production;
+      out.policy = unchanged ? old.policy : { rules: old.policy.rules };
     }
     return out;
   }

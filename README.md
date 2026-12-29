@@ -19,6 +19,8 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days, or as long as you set.
 - **Every model on every server:** on disk or loaded.
 - **History by server:** inspect eight metrics for an hour, a day, a week or 30 days, review events and export CSV.
+- **Monitoring and recovery** with thresholds, webhook delivery, scheduled maintenance and optional automatic commands.
+- **Backup and restore** with verified SQLite snapshots stored on the console host.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -61,8 +63,77 @@ name that appears under **Loaded models**. Clear the list to stop monitoring req
 Each missing model raises its own Fleet warning, even if other models are loaded. A copy on disk alone
 does not satisfy the requirement. The server page shows the current state of every required model.
 An offline server has unknown model state until it answers again. Removing a requirement retires its
-alert silently. No models are loaded or pinned automatically. The command preview warns before
+alert silently. Automatic commands are off by default. The command preview warns before
 unpinning, unloading or making room at the expense of a required model.
+
+## Custom alerts
+
+Open **Settings → Alerts → Thresholds and recovery → Configure** next to a server. Select a metric,
+its alert and recovery thresholds, severity and duration in seconds. For example, alert when CPU usage
+stays above 90% for 120 seconds and clear when it falls to 80% or less. Zero seconds triggers on the
+first qualifying observation. **Between alerts** limits repeated webhook openings for the same
+server, metric and optional model. Recovery notices go through immediately. Dashboard alerts remain visible.
+
+| Metric | Condition | Measurement |
+|---|---|---|
+| CPU, GPU, GPU memory, RAM | Above | Percent. GPU memory totals include all reported devices when every capacity is known. |
+| Free disk | Below | Decimal GB on the model disk. Independent of the default 10% alert. |
+| Queued requests | Above | Total across loaded models when all report queue length. |
+| Generation | Below | Lowest positive tokens/s measured on new responses with at least 16 output tokens. |
+| First token | Above | Longest reported first-token delay in seconds among new completed responses. |
+| Missing required model | Absent | Override severity and delay for each required model. Clear on return. |
+
+Durations require successive qualifying readings. Missing data resets the pending timer and cannot
+close a delivered incident. Speed and latency may be sparse, so start with zero duration.
+Maintenance and confirmed outages reset pending timers. Settings and webhook delivery history
+survive restarts. Pending durations start over. Threshold alerts include info, warning or critical severity.
+
+## Automatic model recovery
+
+1. In **Settings → Servers → Edit**, choose required models and enable commands.
+2. In **Settings → Alerts → Configure**, choose **Auto reload** or **Auto reload & pin**. The second
+   option also pins required models that are already resident. **Monitor only** disables automation.
+3. Set a delay of 10 to 86,400 seconds and a limit of 1 to 5 commands per model per rolling hour.
+   Review the model list and type the server name to authorize future automatic commands.
+
+The console runs this policy without an open browser. It waits for fresh readings, rechecks the
+catalog and model slots, avoids busy servers and planned evictions, verifies the result and records
+commands under `[automatic recovery]`. Failed or blocked recovery raises a critical alert.
+Attempts are at least one minute apart. The hourly cap uses the command log and survives restarts.
+Changing the server address, key, required models or production setting, or turning off commands, disables recovery.
+Start maintenance before deliberately unloading or unpinning models. Pausing webhooks alone leaves recovery active.
+
+Automatic loads require a local model, known slot capacity and a single GPU with reported memory,
+no reported shared memory and at least 120% of the model's disk size free. This is a conservative
+estimate. Context and backend overhead can still exceed available memory. NPU loads and uncertain
+capacity require manual review. Other resident models block automatic loads unless you explicitly accept
+the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
+including pinned ones. Checks and commands are separate requests. External changes can race them.
+
+## Backup and restore
+
+Administrators can use **Settings → Console → Backup and restore** with a disk database.
+**Create backup** takes an online SQLite snapshot, removes login sessions and checks database integrity.
+The host stores up to ten managed copies in a `backups` directory beside the database. Move older
+copies to protected storage before creating more. The console never deletes them automatically.
+Keep an off-host copy and back up `fleet.json`, certificates and environment variables separately.
+
+**Treat snapshots as confidential.** They include saved API keys, password hashes, users, settings
+and history in an unencrypted SQLite file. Restrict the data and backup directories to the service account.
+Only restore trusted files. Models and files stored on Lemonade servers are outside this backup.
+
+1. Select the snapshot and choose **Restore to new file**. The live database stays active.
+2. Stop the console, keep the original database and set `database` in `fleet.json` to the new path
+   displayed by the console. For Docker use the path inside the container.
+3. Restart, sign in with an administrator account from the snapshot, check the server addresses and
+   re-enable any desired commands, recovery, anonymous viewing and webhook delivery. These start disabled.
+   To roll back, stop the console, point it at the original file and restart.
+
+For offline recovery or a custom destination, run these commands from the project directory.
+The destination must be new, without journal or WAL files, on a volume supporting hard links.
+
+    node src/backup.ts backup data/fleet.db data/archive.db
+    node src/backup.ts restore data/archive.db data/restored.db
 
 ## Compare servers
 
@@ -128,7 +199,8 @@ The receiver gets a JSON POST like this. Times are Unix milliseconds.
 
 An `unpinned` or `required` incident also has a `model`. A `resolved` event carries the original incident.
 A `test` has no incident. Acknowledge with HTTP 2xx within five seconds. Redirects are refused.
-After a failure the console rechecks outstanding conditions on a reading at least a minute later.
+Failed deliveries are retried while relevant, after 1, 2, 4, 8 and then 15 minutes between attempts.
+Retry deadlines survive restarts. Explicitly changing the notification mode resets pending retry delays.
 Successful openings survive restarts. A lost acknowledgement can cause a repeat.
 Removing a server or deselecting a rule drops its incident without claiming a recovery.
 
@@ -193,7 +265,7 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 
 ## Good to know
 
-- To the servers it sends only `GET` requests, except for the commands you give, and it is not a proxy: if it stops, your models keep answering.
+- The console reads with `GET` and sends commands only when manually requested or authorized by a recovery policy. Your models keep answering if the console stops.
 - Lemonade counts a read of `/v1/slots` as a use of the model, which would keep idle models loaded. The console asks for
   it only while that model is already answering.
 - `/v1/slots` describes only the model used last, so the progress of a request is shown for that one. The others show
@@ -214,6 +286,8 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 - The time to the idle unload is known only after the console has seen the model used once.
 
 ## Development
+
+The [HTTP API](docs/api.md) supports `/api/v1/` and the existing `/api/` paths.
 
 The TLS tests require the OpenSSL command-line tool on PATH.
 

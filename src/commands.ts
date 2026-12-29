@@ -1,5 +1,7 @@
-import type { Fleet, NodeCollector, Resident } from './collector.ts';
+import type { Fleet, NodeCollector, OnDisk, Resident } from './collector.ts';
 import { Refused } from './settings.ts';
+import { RecoveryMonitor, AUTOMATIC } from './recovery.ts';
+import type { Recovery } from './policy.ts';
 import type { CommandRecord } from './types.ts';
 
 export const ACTIONS = ['load', 'unload', 'pin', 'unpin'] as const;
@@ -52,6 +54,8 @@ export class Commands {
   constructor(fleet: Fleet) {
     this.#fleet = fleet;
     fleet.store.interruptCommands(Date.now());
+    const monitor = new RecoveryMonitor(fleet, (n, model, action, policy) => this.#recover(n, model, action, policy));
+    fleet.onChange(() => monitor.check());
   }
 
   view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean }[]; recent: CommandRecord[] } {
@@ -74,9 +78,11 @@ export class Commands {
     if (node.retired || !node.state.commands) throw new Refused('Server settings changed. Review the command again');
     for (const name of checked.plan.unloads) if (node.state.requiredModels.includes(name)) {
       checked.plan.warnings.push(name + ' is required on this server. Removing it will trigger an alert.');
+      if (node.recovery) checked.plan.warnings.push('Automatic recovery will try to reload ' + name + ' after the configured delay.');
     }
     if (action === 'unpin' && node.state.requiredModels.includes(model)) {
       checked.plan.warnings.push(model + ' is required on this server. Unpinning allows Lemonade to unload it.');
+      if (node.recovery?.mode === 'pin') checked.plan.warnings.push('Automatic recovery will try to pin this model again.');
     }
     return checked;
   }
@@ -97,25 +103,69 @@ export class Commands {
         throw new Refused('Something changed on the server since you looked. Read the effects again, then confirm');
       }
       if (plan.confirm && input['confirm'] !== plan.confirm) throw new Refused(`Type ${plan.confirm} to confirm: ${s.production} depends on this server`);
+      if (this.#fleet.stopping) throw new Refused('Console is stopping');
       const pinned = plan.action === 'load' && typeof input['pinned'] === 'boolean' ? input['pinned'] : undefined;
       const t = Date.now();
       const record = this.#fleet.store.startCommand({ t, node: s.id, model: plan.model, action: plan.action, who });
       s.command = { action: plan.action, model: plan.model, who, since: t };
       this.#fleet.changed();
-      void this.#send(node, plan, pinned, loaded, record);
+      this.#fleet.track(this.#send(node, plan, pinned, loaded, record));
     } catch (e) {
       this.#busy.delete(s.id);
       throw e;
     }
   }
 
-  async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number): Promise<void> {
+  async #recover(node: NodeCollector, model: string, action: 'load' | 'pin', policy: Recovery): Promise<void> {
+    const s = node.state;
+    if (this.#busy.has(s.id)) return;
+    this.#busy.add(s.id);
+    try {
+      const { plan, loaded, saved } = await this.#look(node, action, model);
+      const allowed = () => !this.#fleet.stopping && !node.retired && s.commands && node.recovery === policy &&
+        node.fresh && !node.maintenance(Date.now()).until && s.requiredModels.includes(model);
+      if (!allowed()) return;
+      if (plan.refusal) throw new Refused(plan.refusal);
+      if (plan.unloads.length || loaded.some((m) => m.busy) || s.models.some((m) => m.running || m.waiting)) {
+        throw new Refused('Would evict a model or interrupt work');
+      }
+      if (action === 'load') {
+        if (loaded.length && !policy.shared) throw new Refused('Other models are resident');
+        if (!saved || saved.npu) throw new Refused('Cannot verify memory for this device');
+        const { sizeGb } = saved;
+        const current = await node.residents();
+        if (!allowed()) return;
+        const limit = current.places[saved.type];
+        if (limit == null || !Number.isInteger(limit)) throw new Refused('Unknown model capacity');
+        const room = makeRoom(saved, current.loaded, limit);
+        if (room.full || room.unloads.length || current.loaded.length !== loaded.length ||
+            current.loaded.some((m) => m.busy || !loaded.some((old) => old.name === m.name)) ||
+            s.models.some((m) => m.running || m.waiting)) throw new Refused('Server changed during preflight');
+        const total = s.gpuMemTotal, used = s.meters.gpuMem;
+        if (!sizeGb || sizeGb <= 0 || !total || used == null || used < 0 || total - used < sizeGb * 1.2 ||
+            !s.specs || s.specs.sharedMemory || s.gpuCapacity?.length !== 1) {
+          throw new Refused('Insufficient or uncertain dedicated GPU memory');
+        }
+      }
+      const t = Date.now();
+      const record = this.#fleet.store.startCommand({ t, node: s.id, model, action, who: AUTOMATIC });
+      s.command = { action, model, who: AUTOMATIC, since: t };
+      this.#fleet.changed();
+      await this.#send(node, plan, policy.mode === 'pin' ? true : undefined, loaded, record, true);
+    } finally { this.#busy.delete(s.id); }
+  }
+
+  async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number, automatic = false): Promise<void> {
     let error: string | null = null;
     try {
       const body = { model_name: plan.model };
       if (plan.action === 'load') await node.order('/v1/load', pinned === undefined ? body : { ...body, pinned }, LOAD_MS);
       else if (plan.action === 'unload') await node.order('/v1/unload', body, OTHER_MS);
       else await node.order('/internal/pin', { ...body, pinned: plan.action === 'pin' }, OTHER_MS);
+      if (automatic) {
+        const model = (await node.residents()).loaded.find((m) => m.name === plan.model);
+        if (!model || (pinned && !model.pinned)) throw new Error('Recovery could not be verified');
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       if (plan.action === 'load') error += await this.#lost(node, before);
@@ -124,9 +174,10 @@ export class Commands {
       this.#fleet.store.endCommand(record, Date.now(), error);
     } catch (e) { console.error('A command could not be recorded:', e); }
     node.state.command = null;
-    this.#busy.delete(node.state.id);
+    if (!automatic) this.#busy.delete(node.state.id);
     this.#fleet.readNow(node);
     this.#fleet.changed();
+    if (automatic && error) throw new Error('Verification or command failed. Check the command log');
   }
 
   /** A failed load can have emptied the server: say what is missing, as nobody else will. */
@@ -145,7 +196,7 @@ export class Commands {
     return node;
   }
 
-  async #look(node: NodeCollector, action: Action, model: string): Promise<{ plan: Plan; loaded: Resident[] }> {
+  async #look(node: NodeCollector, action: Action, model: string): Promise<{ plan: Plan; loaded: Resident[]; saved?: OnDisk }> {
     const s = node.state;
     const plan: Plan = { action, model, refusal: null, effects: [], warnings: [], unloads: [], confirm: s.production && action !== 'pin' ? s.name : null };
     let seen: Awaited<ReturnType<NodeCollector['residents']>>;
@@ -181,7 +232,7 @@ export class Commands {
       if (s.specs?.sharedMemory) plan.effects.push('This GPU uses the RAM of the machine, which other programs use too: this console does not see how much of it they take.');
       const risk = loaded.filter((m) => m.recipe !== 'cloud' && !room.unloads.includes(m));
       if (risk.length) plan.warnings.push(`If the loading fails, Lemonade unloads everything, pinned models too, and tries once more. At risk: ${names(risk)}.`);
-      return { plan, loaded };
+      return { plan, loaded, saved };
     }
 
     if (!it) return no(`${model} is not loaded`);

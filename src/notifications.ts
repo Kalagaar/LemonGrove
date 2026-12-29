@@ -24,9 +24,11 @@ export class Notifications {
   #muteUntil: number;
   #open = new Map<string, Incident>();
   #last: Delivery | null = null;
-  #retryAt = new Map<string, number>();
+  #retryAt = new Map<string, { at: number; count: number }>();
   #storageRetry = 0;
+  #cooldowns = new Map<string, number>();
   #busy = false;
+  #pending = false;
   #stopped = false;
   #off: () => void;
 
@@ -36,6 +38,8 @@ export class Notifications {
     this.#enabled = fleet.store.setting<boolean>('notify') ?? false;
     this.#muteUntil = fleet.store.setting<number>('muteUntil') ?? 0;
     for (const n of fleet.store.setting<Incident[]>('notified') ?? []) this.#open.set(key(n), n);
+    this.#retryAt = new Map(fleet.store.setting<[string, { at: number; count: number }][]>('notificationRetries') ?? []);
+    this.#cooldowns = new Map(fleet.store.setting<[string, number][]>('notificationCooldowns') ?? []);
     this.#off = fleet.onChange(() => this.check());
   }
 
@@ -47,7 +51,7 @@ export class Notifications {
     const t = Date.now();
     const muteUntil = enabled && muteMinutes ? t + muteMinutes * 60_000 : 0;
     const what = !enabled ? 'off' : muteUntil ? 'paused for ' + muteMinutes + ' minutes' : 'on';
-    this.#fleet.store.saveSettings({ notify: enabled, muteUntil }, t, ['Webhook notifications ' + what], who);
+    this.#fleet.store.saveSettings({ notify: enabled, muteUntil, notificationRetries: [] }, t, ['Webhook notifications ' + what], who);
     this.#enabled = enabled;
     this.#muteUntil = muteUntil;
     this.#retryAt.clear();
@@ -84,10 +88,7 @@ export class Notifications {
     }
     for (const [id, incident] of this.#open) {
       const node = this.#fleet.nodes.find((n) => n.state.id === incident.node);
-      const tracked = incident.rule === 'required'
-        ? node?.state.requiredModels.includes(incident.model ?? '')
-        : node?.state.alerts.includes(incident.rule);
-      if (!node || !tracked) {
+      if (!node?.tracks(incident)) {
         this.#open.delete(id);
         removed = true;
         continue;
@@ -96,25 +97,43 @@ export class Notifications {
       if (node.maintenance(t).until !== null || !node.observed || (!node.state.online && incident.rule !== 'offline')) continue;
       if (incident.rule === 'disk' && (node.state.specs?.diskFree == null || !node.state.specs.diskTotal)) continue;
       if (incident.rule === 'outdated' && (!node.state.version || this.#fleet.nodes.some((n) => !n.state.version))) continue;
-      if (!active.has(id)) changes.push({ event: 'resolved', incident });
+      if (!active.has(id) && node.canResolve(incident)) changes.push({ event: 'resolved', incident });
     }
     if (removed) this.#save();
-    for (const [id, incident] of active) if (!this.#open.has(id)) changes.push({ event: 'opened', incident });
-    for (const [id, at] of this.#retryAt) if (at <= t) this.#retryAt.delete(id);
-    return changes.filter((c) => !this.#retryAt.has(key(c.incident)));
+    for (const [id, at] of this.#cooldowns) if (at + 86_400_000 <= t) this.#cooldowns.delete(id);
+    for (const [id, incident] of active) if (!this.#open.has(id)) {
+      const last = this.#cooldowns.get(id);
+      const seconds = this.#fleet.nodes.find((n) => n.state.id === incident.node)?.cooldown(incident.rule) ?? 0;
+      if (last == null || t - last >= seconds * 1000) changes.push({ event: 'opened', incident });
+    }
+    let trimmed = false;
+    for (const id of this.#retryAt.keys()) if (!this.#open.has(id) && !active.has(id)) {
+      const [nodeId] = JSON.parse(id) as string[];
+      const node = this.#fleet.nodes.find((n) => n.state.id === nodeId);
+      if (node && (!node.observed || !node.state.online || node.maintenance(t).until)) continue;
+      this.#retryAt.delete(id);
+      trimmed = true;
+    }
+    if (trimmed) this.#save();
+    return changes.filter((c) => (this.#retryAt.get(key(c.incident))?.at ?? 0) <= t);
   }
 
   #save(): void {
-    this.#fleet.store.saveSettings({ notified: [...this.#open.values()] }, Date.now(), []);
+    this.#fleet.store.saveSettings({ notified: [...this.#open.values()], notificationRetries: [...this.#retryAt],
+      notificationCooldowns: [...this.#cooldowns] }, Date.now(), []);
   }
 
   check(): void {
-    if (this.#busy || this.#stopped || !this.#enabled || !this.#url || Date.now() < Math.max(this.#muteUntil, this.#storageRetry)) return;
+    if (this.#stopped || !this.#enabled || !this.#url || Date.now() < Math.max(this.#muteUntil, this.#storageRetry)) return;
+    if (this.#busy) { this.#pending = true; return; }
     this.#busy = true;
-    void this.#deliver().catch(() => {
+    this.#fleet.track(this.#deliver().catch(() => {
       this.#storageRetry = Date.now() + 60_000;
       console.error('Could not update notification state');
-    }).finally(() => { this.#busy = false; });
+    }).finally(() => {
+      this.#busy = false;
+      if (this.#pending) { this.#pending = false; this.check(); }
+    }));
   }
 
   async #deliver(): Promise<void> {
@@ -124,9 +143,17 @@ export class Notifications {
       const ok = await this.#post(change);
       if (this.#stopped) return;
       const id = key(change.incident);
-      if (!ok) { this.#retryAt.set(id, Date.now() + 60_000); continue; }
-      if (change.event === 'opened') this.#open.set(id, change.incident);
-      else this.#open.delete(id);
+      if (!ok) {
+        const count = Math.min(5, (this.#retryAt.get(id)?.count ?? 0) + 1);
+        this.#retryAt.set(id, { count, at: Date.now() + 60_000 * Math.min(15, 2 ** (count - 1)) });
+        this.#save();
+        continue;
+      }
+      this.#retryAt.delete(id);
+      if (change.event === 'opened') {
+        this.#open.set(id, change.incident);
+        if (change.incident.severity) this.#cooldowns.set(id, Date.now());
+      } else this.#open.delete(id);
       this.#save();
     }
   }
