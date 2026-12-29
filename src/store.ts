@@ -120,6 +120,19 @@ export class Store {
     this.#db.prepare(`INSERT INTO event (t, node, kind, model) VALUES (?,?,?,?)`).run(t, node, kind, model);
   }
 
+  /** Remember the planned end so a restart neither repeats a start nor loses an expiry. */
+  recordMaintenance(node: string, now: number, until: number | null): void {
+    const key = 'maintenance:' + node;
+    const previous = this.setting<number>(key);
+    if (previous === until) return;
+    this.#together(() => {
+      if (previous && (!until || previous < now)) this.addEvent(Math.min(previous, now), node, 'maintenance-end');
+      if (until && (!previous || previous < now)) this.addEvent(now, node, 'maintenance-start');
+      if (until) this.#db.prepare('INSERT OR REPLACE INTO setting VALUES (?,?)').run(key, JSON.stringify(until));
+      else this.#db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+    });
+  }
+
   events(since: number): FleetEvent[] {
     return this.#db.prepare(`SELECT t, node, kind, model FROM event WHERE t >= ? ORDER BY t DESC LIMIT 500`).all(since) as unknown as FleetEvent[];
   }

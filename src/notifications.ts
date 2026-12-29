@@ -93,7 +93,7 @@ export class Notifications {
         continue;
       }
       // An unreachable server cannot tell us whether the disk or a model recovered.
-      if (!node.observed || (!node.state.online && incident.rule !== 'offline')) continue;
+      if (node.maintenance(t).until !== null || !node.observed || (!node.state.online && incident.rule !== 'offline')) continue;
       if (incident.rule === 'disk' && (node.state.specs?.diskFree == null || !node.state.specs.diskTotal)) continue;
       if (incident.rule === 'outdated' && (!node.state.version || this.#fleet.nodes.some((n) => !n.state.version))) continue;
       if (!active.has(id)) changes.push({ event: 'resolved', incident });

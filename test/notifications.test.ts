@@ -42,6 +42,40 @@ async function setup(t: TestContext) {
   return { messages, fake, settings, fleet, store, read, open, url };
 }
 
+test('maintenance holds incidents until a fresh reading and leaves other servers monitored', async (t) => {
+  const { messages, fake, settings, fleet, store, read } = await setup(t);
+  settings.notify({ enabled: true }, 'Ada');
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  settings.maintenance('a', { action: 'start', minutes: 30 }, 'Ada');
+  fake.models = [model('chat')];
+  await read();
+  assert.equal(fleet.snapshot().nodes[0]!.models[0]!.name, 'chat');
+  assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, []);
+  settings.add({ name: 'B', url: settings.view().servers[0]!.url, requiredModels: ['Other'] });
+  await fleet.nodes[1]!.poll();
+  fleet.changed();
+  await until(() => store.setting<unknown[]>('notified')?.length === 2);
+  assert.deepEqual(messages.map((m) => m.incident?.rule), ['empty', 'required']);
+  const during = fleet.nodes[0]!.poll();
+  settings.maintenance('a', { action: 'end' }, 'Ada');
+  await during;
+  assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, [], 'an in-flight reading cannot trigger a stale alert');
+  fake.models = [model('chat', { pinned: true })];
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  assert.deepEqual(messages.map((m) => [m.event, m.incident?.rule]), [['opened', 'empty'], ['opened', 'required'], ['resolved', 'empty']]);
+  settings.maintenance('a', { action: 'start', minutes: 30 }, 'Ada');
+  fake.models = [];
+  await read();
+  settings.maintenance('a', { action: 'end' }, 'Ada');
+  assert.equal(messages.length, 3);
+  await read();
+  await until(() => messages.length === 4);
+  assert.equal(messages[3]!.event, 'opened');
+  assert.deepEqual(fake.orders, []);
+});
+
 test('required models alert separately and resolve only when the exact model returns', async (t) => {
   const { messages, fake, settings, fleet, store, read } = await setup(t);
   fake.models = [model('other'), model('chat')];

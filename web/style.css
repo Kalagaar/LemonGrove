@@ -108,6 +108,10 @@ summary{cursor:pointer;color:var(--ink3);font-size:14px;padding:4px 0}
 .servers li{display:grid;grid-template-columns:24px minmax(140px,1.3fr) 1fr 76px auto;gap:8px 14px;align-items:center;padding:12px 0}.servers li+li{border-top:1px solid var(--line)}
 .servers .il .ic{width:22px;height:22px;color:var(--accink)}.who span{display:block;overflow-wrap:anywhere}.tags{display:grid;gap:2px}
 .acts{display:flex;gap:8px;align-items:center}.gap{flex:1}
+.windows{list-style:none;padding-block:0}.windows li{padding:16px 0}.windows li+li{border-top:1px solid var(--line)}
+.about>.maintenance{grid-column:1/-1}
+.window{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;overflow-wrap:anywhere}
+.window+.window{padding:10px 0 0 14px;font-size:14px}.window .acts{flex-wrap:wrap}
 .log li{display:grid;grid-template-columns:210px 1fr;gap:4px 14px;padding:7px 0;overflow-wrap:anywhere}
 .checks th:not(:first-child),.checks td:not(:first-child){text-align:center}input[type=checkbox],input[type=radio]{accent-color:var(--prog);width:18px;height:18px;margin:0}
 .fields{display:grid;gap:16px}.fields>label:not(.line){display:grid;gap:5px;font-weight:550}.fields .sub{font-weight:400}.line{display:flex;gap:9px;align-items:center}

@@ -1,5 +1,6 @@
 import type { Fleet } from './collector.ts';
 import { Notifications } from './notifications.ts';
+import { changeWindows, occurrence } from './maintenance.ts';
 import { ALERTS, defaultAlerts, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
@@ -9,7 +10,7 @@ type Obj = Record<string, unknown>;
 const MAX_SERVERS = 50;
 
 export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
-export interface SettingsView { servers: ServerView[]; pollSeconds: number; historyDays: number; notifications: ReturnType<Notifications['view']>; changes: { t: number; what: string; who: string | null }[] }
+export interface SettingsView { asOf: number; servers: ServerView[]; pollSeconds: number; historyDays: number; notifications: ReturnType<Notifications['view']>; changes: { t: number; what: string; who: string | null }[] }
 
 /** What can be changed from the page. It lives in the console's database: the file only fills it the first time. */
 export class Settings {
@@ -37,11 +38,28 @@ export class Settings {
   }
 
   view(): SettingsView {
+    const now = Date.now();
     return {
-      servers: this.#servers.map(({ apiKey, apiKeyEnv, ...s }) => ({ ...s, key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none' })),
+      asOf: now,
+      servers: this.#servers.map(({ apiKey, apiKeyEnv, maintenance, ...s }) => ({
+        ...s, key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none',
+        maintenance: (maintenance ?? []).flatMap((w) => {
+          const current = occurrence(w, now);
+          return current ? [{ ...w, start: current.start }] : [];
+        }).sort((a, b) => a.start - b.start),
+      })),
       pollSeconds: this.#pollSeconds, historyDays: this.#historyDays, changes: this.#store.changes(20),
       notifications: this.notifications.view(),
     };
+  }
+
+  maintenance(id: string, input: Obj, who: string): void {
+    const server = this.#find(id);
+    let update: ReturnType<typeof changeWindows>;
+    try { update = changeWindows(server.maintenance ?? [], input, Date.now()); }
+    catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid window'); }
+    this.#servers = this.#servers.map((s) => s === server ? { ...s, maintenance: update.windows } : s);
+    this.#save([server.name + ' · ' + update.change], who);
   }
 
   notify(input: Obj, who: string): void {
@@ -80,6 +98,7 @@ export class Settings {
     const old = this.#find(id);
     this.#servers = this.#servers.filter((s) => s.id !== id);
     this.#save([`Removed ${old.name} (${old.url})`], who);
+    if (old.maintenance) this.#store.recordMaintenance(old.id, Date.now(), null);
   }
 
   order(ids: unknown, who?: string): void {
@@ -151,6 +170,7 @@ export class Settings {
     const given = input['alerts'] ?? old?.alerts ?? defaultAlerts(production);
     if (!Array.isArray(given) || given.some((a) => !ALERTS.includes(a))) throw new Refused('Unknown alert');
     const out: Omit<ServerConfig, 'id'> = { name, url, alerts: ALERTS.filter((a) => (given as Alert[]).includes(a)) };
+    if (old?.maintenance) out.maintenance = old.maintenance;
     const required = input['requiredModels'] === undefined ? old?.requiredModels : input['requiredModels'];
     if (required !== undefined) {
       try { out.requiredModels = parseRequiredModels(required); }

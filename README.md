@@ -96,6 +96,21 @@ compaction. The summary shows the mean and highest of the displayed intervals. M
 are omitted, and empty intervals leave gaps. Export CSV includes all eight metrics, UTC interval starts
 and empty fields for missing values. Periods beyond the retention set in **Settings → Console** are hidden.
 
+## Server maintenance
+
+Administrators can open **Settings → Maintenance** and choose **Start now** or **Schedule** beside a server.
+Set a duration in minutes and, optionally, a note visible to administrators in the schedule and change log.
+Viewers see the active status and end time. The server keeps running, readings and history continue,
+and only its dashboard warnings and webhook alerts pause. Open incidents stay open until a fresh reading
+after maintenance confirms their status. No Lemonade command is sent.
+
+Schedule a single window or repeat it daily or weekly. The start follows the browser's time zone at
+creation, even after a restart. Times skipped by daylight saving are skipped for that occurrence.
+A repeated clock time runs once, at its first occurrence. Durations use elapsed minutes.
+Overlapping windows keep alerts paused until the last active window ends. **End now** ends all active
+windows on that server and keeps future occurrences. **Cancel series** removes that schedule entirely.
+The history records when the server enters and leaves maintenance.
+
 ## Webhook notifications
 
 Set `LEMON_GROVE_WEBHOOK` in the console process environment to an HTTPS receiver and restart.

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { MaintenanceWindow } from './maintenance.ts';
 
 /** What a Lemonade server runs in. Lemonade does not tell, so it is written in the configuration. */
 export const MACHINES = ['bare-metal', 'vm', 'lxc', 'container'] as const;
@@ -18,6 +19,8 @@ export interface ServerConfig {
   alerts: Alert[];
   /** Exact model names expected in memory, even when other models are loaded. */
   requiredModels?: string[];
+  /** Managed by the console. Kept in settings, never exposed in public snapshots. */
+  maintenance?: MaintenanceWindow[];
   apiKey?: string;
   /** Name of the environment variable that holds the key instead. */
   apiKeyEnv?: string;

@@ -1,5 +1,6 @@
 import { request as plainRequest } from 'node:http';
 import { newestVersion, warnings, type Warning } from './alerts.ts';
+import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
@@ -71,6 +72,9 @@ export class NodeCollector {
   #autoUnload = false;
   #lastPoll: number | null = null;
   #everPolled = false;
+  #epoch = 0;
+  #readingEpoch = 0;
+  #until: number | null | undefined;
 
   constructor(server: ServerConfig, store: Store, pollSeconds: number, now: () => number = Date.now) {
     this.#server = server;
@@ -96,7 +100,20 @@ export class NodeCollector {
   retired = false;
 
   get unloadsWhenIdle(): boolean { return this.#autoUnload; }
-  get observed(): boolean { return this.#everPolled; }
+  get observed(): boolean { return this.#everPolled && !this.#until && this.#readingEpoch === this.#epoch; }
+
+  maintenance(now: number) { return maintenanceState(this.#server.maintenance ?? [], now); }
+
+  /** A reading taken during maintenance must never be the reason we notify afterwards. */
+  transition(now: number, until: number | null): boolean {
+    if (this.#until === until || (!this.#server.maintenance && !this.#until)) return false;
+    const ended = !!this.#until && !until;
+    try { this.#store.recordMaintenance(this.state.id, now, until); }
+    catch (e) { console.error('Could not record maintenance for', this.state.id, e); }
+    this.#until = until;
+    if (ended) this.#epoch++;
+    return ended;
+  }
 
   /** What is in memory now, asked now, and how many models of each type the server keeps. */
   async residents(): Promise<{ loaded: Resident[]; places: Record<string, number> }> {
@@ -149,11 +166,12 @@ export class NodeCollector {
 
   /** Reads the server once and returns how long to wait before the next time. */
   async poll(): Promise<number> {
+    const started = this.#epoch;
     let health: Obj;
     try {
       health = await this.#health();
     } catch (e) {
-      return this.retired ? OFFLINE_RETRY_MS : this.#failed(e);
+      return this.retired ? OFFLINE_RETRY_MS : this.#failed(e, started);
     }
     const t = this.#now();
     if (!this.state.online && this.#everPolled && !this.retired) this.#store.addEvent(t, this.state.id, 'online');
@@ -188,12 +206,13 @@ export class NodeCollector {
     s.error = null;
     s.lastSeen = t;
     this.#lastPoll = t;
+    this.#readingEpoch = started;
     this.#everPolled = true;
     this.#store.addMeters(s.id, t, s.meters);
     return this.#pollMs;
   }
 
-  #failed(e: unknown): number {
+  #failed(e: unknown, started: number): number {
     const s = this.state;
     const cause = e instanceof Error && e.cause instanceof Error ? e.cause.message : null;
     s.error = e instanceof Error ? (e.name === 'TimeoutError' ? 'No answer in time' : (cause ?? e.message)) : String(e);
@@ -205,6 +224,7 @@ export class NodeCollector {
     s.meters = { ...NO_METERS };
     this.#seen.clear();
     this.#lastPoll = null;
+    this.#readingEpoch = started;
     this.#everPolled = true;
     return OFFLINE_RETRY_MS;
   }
@@ -348,6 +368,7 @@ export class Fleet {
   #listeners = new Set<() => void>();
   #timers = new Map<NodeCollector, NodeJS.Timeout>();
   #compact: NodeJS.Timeout | undefined;
+  #boundary: NodeJS.Timeout | undefined;
   #running = false;
 
   constructor(config: Config, store: Store) {
@@ -364,6 +385,7 @@ export class Fleet {
       return new NodeCollector(s, this.store, pollSeconds);
     });
     for (const n of old.values()) { n.retired = true; clearTimeout(this.#timers.get(n)); this.#timers.delete(n); }
+    this.#scheduleMaintenance();
     if (this.#running) for (const n of this.nodes) if (!this.#timers.has(n) && !this.#reading.has(n)) void this.#loop(n);
     this.#changed();
   }
@@ -379,8 +401,26 @@ export class Fleet {
   }
   #changed(): void { for (const f of this.#listeners) f(); }
 
+  #scheduleMaintenance(): void {
+    clearTimeout(this.#boundary);
+    const now = Date.now();
+    let next = Infinity;
+    for (const n of this.nodes) {
+      const state = n.maintenance(now);
+      if (state.next !== null) next = Math.min(next, state.next);
+      if (n.transition(now, state.until)) this.readNow(n);
+    }
+    if (this.#running && Number.isFinite(next)) {
+      this.#boundary = setTimeout(() => {
+        this.#scheduleMaintenance();
+        this.#changed();
+      }, Math.min(next - now, 2_147_483_647));
+    }
+  }
+
   start(): void {
     this.#running = true;
+    this.#scheduleMaintenance();
     for (const n of this.nodes) void this.#loop(n);
     const compact = (): void => { try { this.store.compact(Date.now()); } catch (e) { console.error('History clean-up failed:', e); } };
     compact();
@@ -402,10 +442,14 @@ export class Fleet {
   }
 
   onChange(f: () => void): () => void { this.#listeners.add(f); return () => this.#listeners.delete(f); }
-  snapshot(): { t: number; historyDays: number; nodes: (NodeState & { warnings: Warning[] })[] } {
+  snapshot(): { t: number; historyDays: number; nodes: (NodeState & { warnings: Warning[]; maintenanceUntil: number | null })[] } {
+    const t = Date.now();
     const newest = newestVersion(this.nodes.map((n) => n.state));
-    const nodes = this.nodes.map((n) => ({ ...n.state, warnings: n.observed ? warnings(n.state, newest) : [] }));
-    return { t: Date.now(), historyDays: this.store.historyDays, nodes };
+    const nodes = this.nodes.map((n) => {
+      const maintenanceUntil = n.maintenance(t).until;
+      return { ...n.state, maintenanceUntil, warnings: n.observed && !maintenanceUntil ? warnings(n.state, newest) : [] };
+    });
+    return { t, historyDays: this.store.historyDays, nodes };
   }
 
   catalog(): CatalogModel[] {
@@ -421,6 +465,7 @@ export class Fleet {
   stop(): void {
     this.#running = false;
     clearInterval(this.#compact);
+    clearTimeout(this.#boundary);
     for (const t of this.#timers.values()) clearTimeout(t);
   }
 }

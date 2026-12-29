@@ -129,6 +129,11 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'PUT /api/settings/order': settings.order((await body(req))['ids'], v.name); break;
       case 'PUT /api/settings/console': settings.console(await body(req), v.name); break;
       case 'PUT /api/settings/notifications': settings.notify(await body(req), v.name); break;
+      case 'POST /api/settings/maintenance': {
+        const input = await body(req);
+        settings.maintenance(String(input['node'] ?? ''), input, v.name);
+        break;
+      }
       case 'POST /api/settings/notifications/test':
         await body(req);
         if (!await settings.notifications.test()) throw new Refused('Test delivery failed. Check the webhook address and receiver');

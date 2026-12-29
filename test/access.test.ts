@@ -111,6 +111,7 @@ test('over HTTP: what each visitor may see and change', async () => {
     ['POST', '/api/users', { name: 'Eve' }], ['PUT', '/api/users/00000000-0000-0000-0000-000000000000', {}], ['DELETE', '/api/users/00000000-0000-0000-0000-000000000000'], ['PUT', '/api/access', { openView: true }], ['POST', '/api/anything', {}]];
 
   CHANGES.push(['PUT', '/api/settings/notifications', { enabled: true }], ['POST', '/api/settings/notifications/test', {}]);
+  CHANGES.push(['POST', '/api/settings/maintenance', { node: 'a', action: 'start', minutes: 60 }]);
   for (const p of [...LOOK, ...ADMIN, '/api/account']) assert.equal(await status('GET', p), 401, p);
   for (const [m, p, b] of CHANGES) assert.equal(await status(m, p, '', b), 401, p);
   for (const p of ['/', '/login.js', '/live', '/api/session']) assert.equal(await status('GET', p), 200, p);

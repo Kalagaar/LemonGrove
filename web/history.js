@@ -5,7 +5,8 @@ const metrics = [
   ['ram', 'RAM', ' GB'], ['read', 'Tokens read', ' tokens/s'], ['tps', 'Tokens written', ' tokens/s'], ['requests', 'Requests', ''],
 ];
 const periods = [['1h', '1 hour', 0], ['24h', '24 hours', 1], ['7d', '7 days', 7], ['30d', '30 days', 30]];
-const descriptions = { online: 'Back online', offline: 'Offline', loaded: 'Loaded', unloaded: 'Unloaded', 'unloaded-idle': 'Unloaded after inactivity' };
+const descriptions = { online: 'Back online', offline: 'Offline', loaded: 'Loaded', unloaded: 'Unloaded', 'unloaded-idle': 'Unloaded after inactivity',
+  'maintenance-start': 'Maintenance started', 'maintenance-end': 'Maintenance ended' };
 const stamp = (t) => new Date(t).toLocaleString('en-GB');
 const number = new Intl.NumberFormat('en', { maximumFractionDigits: 2 });
 

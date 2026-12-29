@@ -70,8 +70,9 @@ export function comparison(root) {
       const max = Math.max(1, ...rows.map((r) => r.speed ?? 0));
       body.innerHTML = rows.map(({ n, s, state, speed, latency, queue, gpu, ram }) => {
         const required = n.requiredModels.includes(selected);
-        const missing = required && (state === 'On disk' || state === 'Not listed');
+        const missing = required && !n.maintenanceUntil && (state === 'On disk' || state === 'Not listed');
         return `<tr class="num"><td><a href="#node-${n.id}">${esc(n.name)}</a>
+          ${n.maintenanceUntil ? '<div class="sub">Maintenance</div>' : ''}
           ${s ? `<div class="sub">Last sample ${new Date(s.last).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>` : ''}</td>
           <td><span class="${state === 'Loaded' ? 'ok' : missing ? 'warn' : 'sub'}">${state}</span>
           ${required ? `<div class="${missing ? 'warn' : 'sub'}">${missing ? '▲ Required' : 'Required'}</div>` : ''}</td>

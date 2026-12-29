@@ -65,6 +65,7 @@ function drawChart(root, node, key, max) {
 }
 
 function status(n) {
+  if (n.maintenanceUntil) return ['warn', n.online ? 'Maintenance' : 'Maintenance · Offline'];
   if (!n.online) return ['off', '○ Offline'];
   if (warnings(n).length) return ['warn', '▲ Check'];
   return n.models.some((m) => m.busy) ? ['ok', '● Working'] : ['ok', '○ Ready'];
@@ -165,7 +166,7 @@ function paintFleet() {
   for (const n of fleet.nodes) {
     const card = $(`[data-node="${n.id}"]`);
     setPill($('.pill', card), n);
-    $('[data-about]', card).innerHTML = n.specs || n.version ? about(n) : '';
+    $('[data-about]', card).innerHTML = maintenanceNotice(n) + (n.specs || n.version ? about(n) : '');
     if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
     paintMeters(card, n, (el) => el.lastElementChild);
     $('.models', card).innerHTML = underWay(n) + (n.models.map((m) => `<div class="mod"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub">${speedOf(n.id, m.name) ? `${icon('speed', 'Typical speed reached')}<span class="num"> ${rate(speedOf(n.id, m.name).typical)}</span> · ` : ''}${facts(m)}</span></div>${activity(m)}</div>`).join('') || '<div class="mod sub">No model loaded</div>');
@@ -240,12 +241,16 @@ function nodeView(n) {
     plot.onpointerleave = () => { cur.style.display = 'none'; tip.style.display = 'none'; };
   }
 }
+function maintenanceNotice(n) {
+  if (!n.maintenanceUntil) return '';
+  return `<div class="sub maintenance">${icon('maintenance')} Alerts paused until ${new Date(n.maintenanceUntil).toLocaleString('en-GB')}</div>`;
+}
 function paintNode(n) {
   setPill($('.head .pill'), n);
-  const missing = new Set(n.warnings.filter((w) => w.rule === 'required').map((w) => w.model));
-  $('#alerts').innerHTML = (n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`) +
+  const loaded = new Set(n.models.map((m) => m.name));
+  $('#alerts').innerHTML = maintenanceNotice(n) + (n.online || n.maintenanceUntil ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`) +
     (n.requiredModels.length ? `<div class="required"><b>Required models</b>${n.requiredModels.map((name) => {
-      const state = !n.online ? ['off', 'Unknown'] : missing.has(name) ? ['warn', '▲ Missing'] : ['ok', '● Loaded'];
+      const state = !n.online ? ['off', 'Unknown'] : loaded.has(name) ? ['ok', '● Loaded'] : n.maintenanceUntil ? ['sub', 'Not loaded'] : ['warn', '▲ Missing'];
       return `<span>${esc(name)} <strong class="${state[0]}">${state[1]}</strong></span>`;
     }).join('')}</div>` : '');
   $('[data-about]').innerHTML = about(n, true);

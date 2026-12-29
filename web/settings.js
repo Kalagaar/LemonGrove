@@ -3,7 +3,7 @@ import { send } from './login.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['alerts', 'Alerts', 'alert'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -154,11 +154,96 @@ function editUser(u) {
   };
 }
 
+const maintenancePath = 'api/settings/maintenance';
+const localTime = (date) => new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+function drawMaintenance(box) {
+  // Use the time of this response even if live updates are paused.
+  const now = data.asOf;
+  let next = Infinity;
+  const rows = data.servers.map((s) => {
+    let until = 0;
+    const windows = s.maintenance.map((w) => {
+      const end = w.start + w.minutes * 60000;
+      const active = w.start <= now && end > now;
+      if (active) until = Math.max(until, end);
+      next = Math.min(next, w.start > now ? w.start : end);
+      const date = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: w.zone });
+      const repeat = { once: 'Once', daily: 'Daily', weekly: 'Weekly' }[w.repeat];
+      return `<div class="window"><div><b>${repeat}</b> · ${date(w.start)} – ${date(end)} (${esc(w.zone)})
+        ${w.note ? `<div class="sub">${esc(w.note)}</div>` : ''}</div>
+        <button class="btn" data-cancel-window="${w.id}">${w.repeat === 'once' ? 'Cancel window' : 'Cancel series'}</button></div>`;
+    }).join('');
+    return `<li data-id="${s.id}"><div class="window"><div><b>${esc(s.name)}</b>
+      <div class="${until ? 'warn' : 'sub'}">${until ? 'Active until ' + when(until) + ' (local)' : windows ? 'Scheduled' : 'No windows scheduled'}</div></div>
+      <div class="acts">${until ? '<button class="btn" data-end>End now</button>' : '<button class="btn" data-start>Start now</button>'}
+        <button class="btn" data-schedule>${icon('maintenance')} Schedule</button></div></div>${windows}</li>`;
+  }).join('');
+  box.innerHTML = `<div class="sh"><h2>Maintenance</h2><button class="btn" data-refresh>Refresh</button></div>
+    <p class="sub">Pause warnings and webhook notifications for one server. Readings and history continue. Alerts resume after a fresh reading.</p>
+    <ul class="card windows" data-next="${next}">${rows || '<li>No servers yet.</li>'}</ul>`;
+  $('[data-refresh]', box).onclick = () => save('GET', 'api/settings', undefined, 'Schedule updated');
+  for (const row of box.querySelectorAll('[data-id]')) {
+    const s = data.servers.find((item) => item.id === row.dataset.id);
+    $('[data-schedule]', row).onclick = () => maintenanceDialog(s, true);
+    const start = $('[data-start]', row);
+    if (start) start.onclick = () => maintenanceDialog(s, false);
+    else $('[data-end]', row).onclick = () => ask(`End maintenance on ${s.name}?`,
+      'End all active windows now. Future windows and repeats stay scheduled.', 'End now',
+      () => save('POST', maintenancePath, { node: s.id, action: 'end' }, 'Maintenance ended'));
+    for (const b of row.querySelectorAll('[data-cancel-window]')) b.onclick = () => {
+      const id = b.dataset.cancelWindow;
+      const w = s.maintenance.find((item) => item.id === id);
+      ask(`${b.textContent} on ${s.name}?`, `Starts ${when(w.start)} (local). This removes the window and all of its repeats.`,
+        b.textContent, () => save('POST', maintenancePath, { node: s.id, action: 'remove', id }, 'Schedule updated'));
+    };
+  }
+}
+
+function maintenanceDialog(s, scheduled) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const action = scheduled ? 'Schedule' : 'Start now';
+  const d = dialog(`<form class="fields"><h2>${esc(s.name)} · Maintenance</h2>
+    ${scheduled ? `<label>Starts (${esc(zone)})<input type="datetime-local" name="start" required value="${localTime(new Date(Date.now() + 3600000))}"></label>
+    <label>Repeat<select name="repeat"><option value="once">Once</option><option value="daily">Every day</option><option value="weekly">Every week</option></select></label>` : ''}
+    <label>Duration in minutes<input type="number" name="minutes" min="1" max="10080" required value="60"></label>
+    <div class="sub" data-preview></div>
+    <label>Note for administrators (optional)<input name="note" maxlength="120" placeholder="e.g. GPU driver update"></label>
+    <div class="said bad" role="alert"></div>
+    <div class="acts"><span class="gap"></span><button type="button" class="btn" data-cancel>Cancel</button><button class="btn main">${action}</button></div></form>`);
+  const form = $('form', d);
+  const fields = form.elements;
+  function preview() {
+    const start = scheduled ? new Date(fields.start.value) : new Date();
+    const max = { once: 10080, daily: 1380, weekly: 10020 }[fields.repeat?.value ?? 'once'];
+    fields.minutes.max = max;
+    const valid = Number.isFinite(+start) && (!scheduled || localTime(start) === fields.start.value);
+    if (scheduled) fields.start.setCustomValidity(valid ? '' : 'Choose a valid local time.');
+    $('[data-preview]', d).textContent = valid && fields.minutes.validity.valid
+      ? 'Ends ' + when(+start + fields.minutes.valueAsNumber * 60000) + ' (' + zone + ')' : '';
+  }
+  form.oninput = preview;
+  preview();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const button = $('.main', form);
+    button.disabled = true;
+    const input = { node: s.id, zone, minutes: fields.minutes.valueAsNumber, note: fields.note.value, action: scheduled ? 'schedule' : 'start' };
+    if (scheduled) Object.assign(input, { start: +new Date(fields.start.value), repeat: fields.repeat.value });
+    try { data = await send('POST', maintenancePath, input); }
+    catch (err) { $('.said', d).textContent = err.message; button.disabled = false; return; }
+    d.close();
+    draw();
+    say(scheduled ? 'Maintenance scheduled' : 'Maintenance started');
+  };
+}
+
 let fleetNow = () => ({ nodes: [] });
 function draw() {
   const box = $('#section');
   if (!box) return;
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
+  if (section === 'maintenance') { drawMaintenance(box); return; }
   if (section === 'account') { box.innerHTML = accountSection(); drawAccount(); return; }
   box.innerHTML = section === 'alerts' ? alertsSection() : section === 'console' ? consoleSection() : serversSection(fleetNow);
   const server = (el) => data.servers.find((s) => s.id === el.closest('[data-id]').dataset.id);
@@ -290,6 +375,14 @@ export async function settingsView(root, name, fleet, user) {
   } catch (e) { $('#section').innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 export function paintSettings(fleet) {
+  const list = $('.windows[data-next]');
+  if (list && Number(list.dataset.next) <= fleet.t) {
+    delete list.dataset.next;
+    const previous = data;
+    void send('GET', 'api/settings').then((fresh) => {
+      if (list.isConnected && previous === data) { data = fresh; draw(); }
+    }).catch((e) => say(e.message, true));
+  }
   for (const pill of document.querySelectorAll('.servers [data-live]')) {
     const on = fleet.nodes.find((n) => n.id === pill.closest('[data-id]').dataset.id)?.online;
     pill.className = `pill ${on ? 'ok' : 'off'}`;

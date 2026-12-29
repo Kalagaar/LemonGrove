@@ -32,6 +32,40 @@ async function lemonade(): Promise<[FakeLemonade, string]> {
   return [f, url];
 }
 
+test('a window expiring while the console is down ends at its scheduled time', (t) => {
+  const now = Date.parse('2026-03-28T10:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const first = open();
+  first.settings.maintenance('alfa', { action: 'start', minutes: 1 }, 'Ada');
+  first.store.close();
+  t.mock.timers.tick(120000);
+  const again = open();
+  assert.deepEqual(again.settings.view().servers[0]!.maintenance, []);
+  assert.deepEqual(again.store.events(0).map((e) => [e.kind, e.t]), [['maintenance-end', now + 60000], ['maintenance-start', now]]);
+  again.store.close();
+});
+
+test('maintenance is saved per server, audited, private and independent of regular server edits', () => {
+  const first = open();
+  first.settings.maintenance('alfa', { action: 'start', minutes: 30, note: 'Private ticket' }, 'Ada');
+  const window = first.settings.view().servers[0]!.maintenance![0]!;
+  assert.ok(first.settings.view().asOf >= window.start);
+  assert.ok(window.id);
+  assert.equal(first.settings.view().changes[0]!.who, 'Ada');
+  assert.match(first.settings.view().changes[0]!.what, /Private ticket/);
+  first.settings.update('alfa', { ...first.settings.view().servers[0], name: 'Updated', maintenance: [] });
+  first.store.close();
+  const again = open();
+  assert.deepEqual(again.settings.view().servers[0]!.maintenance, [window]);
+  assert.deepEqual(again.store.events(0).map((e) => e.kind), ['maintenance-start']);
+  assert.deepEqual(again.fleet.snapshot().nodes.map((n) => n.maintenanceUntil), [window.start + 1800000, null]);
+  assert.doesNotMatch(JSON.stringify(again.fleet.snapshot()), /Private ticket/);
+  assert.throws(() => again.settings.maintenance('bravo', { action: 'remove', id: window.id }, 'Bob'));
+  again.settings.maintenance('alfa', { action: 'end' }, 'Ada');
+  assert.equal(again.fleet.snapshot().nodes[0]!.maintenanceUntil, null);
+  again.store.close();
+});
+
 test('the file fills the settings once; after that they live in the database', () => {
   const first = open();
   assert.deepEqual(first.settings.view().servers.map((s) => [s.id, s.key, s.alerts]), [['alfa', 'environment', ['offline', 'unpinned', 'empty']], ['bravo', 'none', []]]);
@@ -196,6 +230,10 @@ test('changes over HTTP: accepted from the page, refused from another site', asy
   const r = await send('POST', '/api/settings/servers', add);
   assert.deepEqual([r.status, (await r.json() as { servers: unknown[] }).servers.length], [200, 3]);
   assert.equal((await send('PUT', '/api/settings/servers/charlie', { ...add, name: 'C' })).status, 200);
+  const maintenance = (value: object) => send('POST', '/api/settings/maintenance', { node: 'charlie', ...value });
+  assert.equal((await maintenance({ action: 'schedule', start: 1, minutes: 15 })).status, 400);
+  assert.equal((await maintenance({ action: 'start', minutes: 15 })).status, 200);
+  assert.equal((await maintenance({ action: 'end' })).status, 200);
   assert.equal((await send('PUT', '/api/settings/order', { ids: ['charlie', 'alfa', 'bravo'] })).status, 200);
   assert.equal((await send('DELETE', '/api/settings/servers/alfa', undefined)).status, 200);
   assert.equal((await send('PUT', '/api/settings/console', { historyDays: 0 })).status, 400);
