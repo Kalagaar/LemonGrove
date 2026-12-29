@@ -6,6 +6,23 @@
 --series:light-dark(#B28612,#E8C66B);--fill:light-dark(#B2861226,#E8C66B26);--idle:light-dark(#e3d08c,#5b4f25);
 --ok:light-dark(#2C702F,#78A86B);--warn:light-dark(#8a5200,#F2B94F);--bad:light-dark(#C62828,#EF8D7F);--warnbg:light-dark(#fdf0cc,#3a2f16)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+.history-tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.history-tools select{width:auto;max-width:100%}.history-tools .pick{margin-right:auto}
+.history-series{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px}
+.history-series button{background:transparent;border:1px solid transparent;border-radius:8px;padding:7px 10px;color:var(--ink2)}
+.history-series button:hover{border-color:var(--line)}
+.history-series [aria-pressed=true]{background:var(--warnbg);border-color:var(--series);color:var(--accink);font-weight:600}
+.history-chart{height:clamp(170px,26vh,300px);position:relative;margin:12px 0 8px;touch-action:pan-y}
+.history-chart svg{width:100%;height:100%;overflow:visible}
+.history-chart .ln{stroke-linecap:round;stroke-width:1.75}
+.history-chart input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:crosshair}
+.history-chart:has(input:focus-visible){outline:2px solid var(--accink)}
+.history-chart .cur{display:block;pointer-events:none}
+.trend-head{display:flex;align-items:baseline;gap:8px 26px;flex-wrap:wrap}
+.trend-head b{font-size:22px}.trend-head .sub:last-child{margin-left:auto}
+.trend-readout{min-height:1.5em;margin-top:12px;display:block;font-weight:550}
+.history-events{max-height:350px;overflow:auto}
+@media(max-width:420px){.top nav a{padding-inline:6px;font-size:14px}.history-tools .pick label>span{padding:7px 8px}.history-series button{padding:6px}}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Inter,sans-serif;overflow-x:clip}
 button{font:inherit;color:inherit;cursor:pointer}

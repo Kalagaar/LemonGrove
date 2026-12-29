@@ -18,6 +18,7 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
   Lemonade than elsewhere, a model disk filling up.
 - **The last hour:** which model was loaded where, and when it was answering. History is kept for 30 days, or as long as you set.
 - **Every model on every server:** on disk or loaded.
+- **History by server:** inspect eight metrics for an hour, a day, a week or 30 days, review events and export CSV.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -49,6 +50,25 @@ With Docker, start from `compose.example.yaml`.
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
+
+## History
+
+Open **History** or follow the link on a server's page. Choose a server, period and metric.
+Move the pointer over the chart or focus it and use the arrow keys to inspect intervals.
+The page uses local time and refreshes once a minute while you are away from the plot.
+The event list shows up to 100 recent events from that server during the selected period.
+
+| Period | Each point |
+|---|---|
+| 1 hour | 10 seconds of raw readings |
+| 24 hours | 2 minutes |
+| 7 days | 15 minutes |
+| 30 days | 1 hour |
+
+Longer periods use the mean of the available minute averages, including recent readings still awaiting
+compaction. The summary shows the mean and highest of the displayed intervals. Missing measurements
+are omitted, and empty intervals leave gaps. Export CSV includes all eight metrics, UTC interval starts
+and empty fields for missing values. Periods beyond the retention set in **Settings → Console** are hidden.
 
 ## Webhook notifications
 

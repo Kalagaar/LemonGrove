@@ -80,6 +80,15 @@ test('the service answers, streams, and refuses to write', async (t) => {
   assert.match(await page.text(), /<title>Lemon Grove</);
   for (const path of ['/api/fleet', '/api/models', '/api/history', '/api/meters', '/api/requests?node=a', '/app.js', '/style.css']) assert.equal((await fetch(base + path)).status, 200, path);
   assert.equal((await fetch(`${base}/api/requests?node=zz`)).status, 404);
+  assert.equal((await fetch(`${base}/api/trends?node=zz`)).status, 404);
+  for (const range of ['1d', 'constructor', '0']) assert.equal((await fetch(`${base}/api/trends?node=a&range=${range}`)).status, 400);
+  for (const range of ['1h', '24h', '7d', '30d']) {
+    const r = await fetch(`${base}/api/trends?node=a&range=${range}`);
+    assert.equal(r.status, 200);
+    const data = await r.json() as { points: { cpu: number }[] };
+    assert.ok(data.points.length > 0);
+    assert.equal(data.points.at(-1)?.cpu, 5);
+  }
   assert.equal((await fetch(`${base}/../src/main.ts`)).status, 404);
   assert.equal((await fetch(`${base}/api/fleet`, { method: 'POST' })).status, 401);
   const status = await new Promise((done) => request({ port, path: '/api/fleet', headers: { host: 'evil.example' } }, (r) => { r.resume(); done(r.statusCode); }).end());

@@ -11,6 +11,12 @@ export type MeterRow = Meters & { t: number };
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+export const ranges = {
+  '1h': { duration: HOUR, step: 10_000 },
+  '24h': { duration: DAY, step: 120_000 },
+  '7d': { duration: 7 * DAY, step: 15 * 60_000 },
+  '30d': { duration: 30 * DAY, step: HOUR },
+};
 /** Over two or three tokens a speed means nothing: shorter answers do not count for it. */
 const MIN_TOKENS_FOR_SPEED = 16;
 const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
@@ -34,6 +40,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS span_end ON span ("end");
       CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, kind TEXT, model TEXT);
       CREATE INDEX IF NOT EXISTS event_t ON event (t);
+      CREATE INDEX IF NOT EXISTS event_node_t ON event (node, t);
       CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS change (id INTEGER PRIMARY KEY, t INTEGER, what TEXT);
       CREATE TABLE IF NOT EXISTS command (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, action TEXT, who TEXT, ended INTEGER, error TEXT);
@@ -65,6 +72,28 @@ export class Store {
 
   minutes(node: string, since: number): MeterRow[] {
     return this.#db.prepare(`SELECT t, ${COLS} FROM minute WHERE node = ? AND t >= ? ORDER BY t`).all(node, since) as unknown as MeterRow[];
+  }
+
+  /** Bound the number of points before crossing the SQLite boundary. Missing values stay null. */
+  trends(node: string, range: keyof typeof ranges, now: number) {
+    const { duration, step } = ranges[range];
+    const since = now - Math.min(duration, this.historyDays * DAY);
+    const avg = METERS.map((m) => `avg(${m}) AS ${m}`).join(', ');
+    // For longer views, append the minutes that compact() has not processed yet.
+    const source = range === '1h'
+      ? 'SELECT * FROM sample WHERE node = $node AND t BETWEEN $since AND $now'
+      : `SELECT t, ${COLS} FROM minute WHERE node = $node AND t BETWEEN $since AND $now
+         UNION ALL
+         SELECT t / 60000 * 60000 AS minuteStart, ${avg} FROM sample
+         WHERE node = $node AND t BETWEEN $since AND $now
+           AND t >= coalesce((SELECT max(t) + 60000 FROM minute WHERE node = $node AND t <= $now), $since)
+         GROUP BY minuteStart`;
+    const rows = this.#db.prepare(`SELECT CAST(t / $step AS INTEGER) * $step AS bucket, ${avg}
+      FROM (${source}) GROUP BY bucket ORDER BY bucket`).all({ $step: step, $node: node, $since: since, $now: now }) as unknown as (Meters & { bucket: number })[];
+    const points = rows.map(({ bucket, ...values }) => ({ t: Math.max(since, bucket), ...values }));
+    const events = this.#db.prepare('SELECT t, kind, model FROM event WHERE node = ? AND t BETWEEN ? AND ? ORDER BY t DESC, id DESC LIMIT 101')
+      .all(node, since, now);
+    return { node, since, now, step, points, events: events.slice(0, 100), moreEvents: events.length > 100 };
   }
 
   /** Extends the model's last span to `t`, or opens one from `from` when more than `gap` ms went by without it. */

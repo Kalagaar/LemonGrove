@@ -57,6 +57,20 @@ const config = parseConfig({
 // The first three take orders; Delta only shows itself, as every server does until someone allows more.
 for (const s of config.servers.slice(0, 3)) s.commands = true;
 const store = new Store(config.database);
+// Give the history page a month of simulated readings, including a maintenance gap.
+const now = Math.floor(Date.now() / 60_000) * 60_000;
+for (const [i, s] of servers.entries()) {
+  const id = config.servers[i]!.id;
+  for (let age = 10; age <= 30 * 86400; age += age < 3600 ? 10 : age < 86400 ? 60 : age < 7 * 86400 ? 900 : 3600) {
+    if (age >= 6 * 3600 && age < 7 * 3600) continue;
+    const load = Math.max(0, Math.sin(age / 980 + i) * 0.3 + Math.cos(age / 4800) * 0.2 + 0.35 + between(-0.15, 0.15));
+    store.addMeters(id, now - age * 1000, { cpu: 4 + 55 * load, gpu: 95 * load, npu: i === 2 ? load * 80 : null,
+      ram: s.ramTotal * (0.25 + 0.3 * load), gpuMem: s.gpuTotal * (0.15 + 0.1 * load), read: load * 900, tps: i >= 2 ? load * 45 : 0, requests: Math.round(3 * load) });
+  }
+  store.addEvent(now - 7 * 3600_000, id, 'offline');
+  store.addEvent(now - 6 * 3600_000, id, 'online');
+  store.addEvent(now - 18 * 60_000, id, 'loaded', s.models[0]!.name);
+}
 const fleet = new Fleet(config, store);
 const access = new Access(store);
 if (!process.env['DEMO_SETUP']) await access.setup({ code: access.setupCode, name: 'demo', password: 'lemonade-demo' }, '', '');

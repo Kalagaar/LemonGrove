@@ -1,4 +1,5 @@
 import { commandDialog } from './commands.js';
+import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
 import { paintSettings, settingsView } from './settings.js';
@@ -21,6 +22,7 @@ let orders = { models: [], recent: [] }; // what can be loaded on the server sho
 let paused = false;
 let session = null; // who is looking
 let drawn = '';
+let refreshHistory;
 const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
 
 /** The meters of a node: key, label, scale and unit. The scale is null when there is no total; `full` adds those of the server's page. */
@@ -203,7 +205,7 @@ function paintTimeline() {
 }
 
 function nodeView(n) {
-  $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
+  $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><a class="btn" href="#history-${n.id}">History</a><span class="pill"></span></div>
     <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
     <div class="card about full" data-about></div>
     ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
@@ -279,6 +281,18 @@ const current = () => { const h = location.hash.slice(1); return { models: h ===
 /** Rebuilds the page only when its structure changes; the figures are then updated in place. */
 function render() {
   if (!fleet) return;
+  if (/^#history(-|$)/.test(location.hash)) {
+    const shape = JSON.stringify([location.hash, fleet.historyDays, fleet.nodes.map((n) => [n.id, n.name])]);
+    if (shape !== drawn) {
+      drawn = shape;
+      refreshHistory = historyView($('#main'), fleet, location.hash.slice(9));
+      for (const a of document.querySelectorAll('.top nav a')) {
+        if (a.hash === '#history') a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      }
+    }
+    return;
+  }
+  refreshHistory = undefined;
   const { models, node, settings } = current();
   const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
@@ -293,6 +307,7 @@ function render() {
 const get = async (path) => { const r = await fetch(path); if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.json(); };
 async function refresh() {
   if (!fleet || paused) return;
+  if (refreshHistory) return refreshHistory();
   const { models, node, settings } = current();
   if (settings) return;
   try {

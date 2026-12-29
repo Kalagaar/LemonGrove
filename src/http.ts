@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
+import { ranges } from './store.ts';
 import { Refused, type Settings } from './settings.ts';
 import { createEncrypted, type Tls } from './tls.ts';
 
@@ -11,6 +12,7 @@ const web = new URL('../web/', import.meta.url);
 const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/history.js': ['history.js', 'text/javascript; charset=utf-8'],
   '/commands.js': ['commands.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
@@ -176,6 +178,13 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
           return;
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/models': return json(res, fleet.catalog());
+        case '/api/trends': {
+          const node = url.searchParams.get('node') ?? '';
+          const range = url.searchParams.get('range') ?? '24h';
+          if (!fleet.nodes.some((n) => n.state.id === node)) return json(res, { error: 'Unknown node' }, 404);
+          if (!Object.hasOwn(ranges, range)) return json(res, { error: 'Unknown history range' }, 400);
+          return json(res, fleet.store.trends(node, range as keyof typeof ranges, now));
+        }
         case '/api/history': {
           const since = now - 3_600_000;
           return json(res, { since, now, spans: fleet.store.spans(since), events: fleet.store.events(now - DAY), idleUnloads: fleet.store.countEvents('unloaded-idle', now - DAY) });
