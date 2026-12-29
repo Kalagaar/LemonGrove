@@ -50,6 +50,32 @@ With Docker, start from `compose.example.yaml`.
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
+| `servers[].requiredModels` | Exact names of models expected in memory, e.g. `["Qwen3-4B", "Qwen3-Embedding-0.6B"]` | `[]` |
+
+## Required models
+
+In **Settings → Servers → Edit**, choose from the server's catalog or enter one model name per line.
+The same editor is available under **Settings → Alerts**. Names are case-sensitive. Use the exact
+name that appears under **Loaded models**. Clear the list to stop monitoring requirements on that server.
+
+Each missing model raises its own Fleet warning, even if other models are loaded. A copy on disk alone
+does not satisfy the requirement. The server page shows the current state of every required model.
+An offline server has unknown model state until it answers again. Removing a requirement retires its
+alert silently. No models are loaded or pinned automatically. The command preview warns before
+unpinning, unloading or making room at the expense of a required model.
+
+## Compare servers
+
+Open **Models → Compare servers** and select a model. Order by median generation speed, median
+time to first token, current queue for that model, or free GPU memory or RAM on the server.
+The inventory below still shows all models. Historical samples remain visible when a server goes
+offline or unloads the model. A dash means no measurement, including for unavailable live values.
+
+Each retained reading with at least 16 output tokens and positive speed counts once. When several
+answers finish together only the last has measurements. First-token times use the subset reporting
+a nonnegative duration. The table shows both sample counts and flags speeds based on fewer than
+five samples. Different prompts, settings and workloads can affect comparisons. The console sends
+no benchmark requests. On integrated GPUs the memory figures can describe shared resources.
 
 ## History
 
@@ -85,7 +111,7 @@ The receiver gets a JSON POST like this. Times are Unix milliseconds.
 
     {"source":"Lemon Grove","t":1780000000000,"event":"opened","incident":{"node":"alfa","name":"Alfa","rule":"empty","opened":1780000000000,"message":"No model is loaded. The next request will wait while one loads."}}
 
-An `unpinned` incident also has a `model`. A `resolved` event carries the original incident.
+An `unpinned` or `required` incident also has a `model`. A `resolved` event carries the original incident.
 A `test` has no incident. Acknowledge with HTTP 2xx within five seconds. Redirects are refused.
 After a failure the console rechecks outstanding conditions on a reading at least a minute later.
 Successful openings survive restarts. A lost acknowledgement can cause a repeat.
@@ -164,7 +190,7 @@ Browsers send a site's cookies to every port of the same host: do not share the 
   configuration (`bare-metal`, `vm`, `lxc` or `container`). Names are cleaned up, because each system words them differently.
 - A server's page also shows the work done: tokens read and written per second, and the requests now running or waiting.
   Only llama.cpp reports the tokens it reads and its queue.
-- The speed of a model is the one it really reached on that server: the median over the answers of the last 30 days, as
+- The speed of a model is the one it really reached on that server: the median over the retained answers, as
   Lemonade measured them. Answers shorter than 16 tokens do not count. When several end between two readings, only the
   last one is measured. Embedding and reranking models write no tokens, so they have no speed.
 - Some Lemonade versions find an NPU but cannot measure its use. The console then says so, and shows no meter for it.

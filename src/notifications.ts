@@ -84,7 +84,10 @@ export class Notifications {
     }
     for (const [id, incident] of this.#open) {
       const node = this.#fleet.nodes.find((n) => n.state.id === incident.node);
-      if (!node || !node.state.alerts.includes(incident.rule)) {
+      const tracked = incident.rule === 'required'
+        ? node?.state.requiredModels.includes(incident.model ?? '')
+        : node?.state.alerts.includes(incident.rule);
+      if (!node || !tracked) {
         this.#open.delete(id);
         removed = true;
         continue;

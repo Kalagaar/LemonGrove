@@ -80,6 +80,7 @@ export interface NodeState {
   machine: Machine | null;
   /** Conditions the page warns about on this server. */
   alerts: Alert[];
+  requiredModels: string[];
   online: boolean;
   /** Epoch ms of the last good answer. */
   lastSeen: number | null;
@@ -123,6 +124,10 @@ export interface Speed {
   typical: number;
   best: number;
   answers: number;
+  /** Median seconds to first token, if reported for the qualifying answers. */
+  ttft: number | null;
+  ttftAnswers: number;
+  last: number;
 }
 export interface RequestRecord {
   t: number;

@@ -39,6 +39,32 @@ test('a poll finishing after compaction contributes to the previous minute', (t)
   assert.equal(store.minutes('n', 0)[0]!.cpu, 50);
 });
 
+test('comparison uses one measurement per reading, separates models and refreshes after inserts and expiry', (t) => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const day = 86_400_000;
+  const add = (node: string, model: string, tps: number, ttft: number | null, time = day, outputTokens = 50) =>
+    store.addRequest({ node, model, tps, ttft, t: time, outputTokens, count: 8, promptTokens: 10 });
+  assert.deepEqual(store.speeds(), []);
+  add('a', 'chat', 20, 2);
+  add('a', 'chat', 60, 0.4);
+  add('a', 'chat', 50, null);
+  add('a', 'chat', 100, 8, day, 15);
+  add('b', 'chat', 70, 0.5);
+  add('a', 'other', 2, 0);
+  const original = store.speeds();
+  assert.equal(original.length, 3);
+  assert.deepEqual(original[0], { node: 'a', model: 'chat', typical: 50, best: 60, answers: 3, ttft: 1.2, ttftAnswers: 2, last: day });
+  assert.equal(original[2]!.ttft, 0);
+  add('a', 'chat', 30, 0.6, day * 2);
+  const updated = store.speeds();
+  assert.deepEqual([updated[0]!.typical, updated[0]!.ttft, updated[0]!.last], [40, 0.6, day * 2]);
+  assert.equal(updated[1]!.typical, 70);
+  store.historyDays = 1;
+  store.compact(3 * day);
+  assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 30, best: 30, answers: 1, ttft: 0.6, ttftAnswers: 1, last: 2 * day }]);
+});
+
 test('the speed of a model is the median of its real answers on one server', () => {
   const store = new Store(':memory:');
   const answer = (node: string, model: string, tps: number | null, outputTokens: number | null): void => store.addRequest({ t: 1, node, model, count: 1, promptTokens: 5, outputTokens, tps, ttft: null });
@@ -48,6 +74,9 @@ test('the speed of a model is the median of its real answers on one server', () 
   answer('a', 'emb', null, null);
   answer('b', 'chat', 10, 16);
   answer('b', 'chat', 20, 100);
-  assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 50, best: 90, answers: 3 }, { node: 'b', model: 'chat', typical: 15, best: 20, answers: 2 }]);
+  assert.deepEqual(store.speeds(), [
+    { node: 'a', model: 'chat', typical: 50, best: 90, answers: 3, ttft: null, ttftAnswers: 0, last: 1 },
+    { node: 'b', model: 'chat', typical: 15, best: 20, answers: 2, ttft: null, ttftAnswers: 0, last: 1 },
+  ]);
   store.close();
 });

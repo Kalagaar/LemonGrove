@@ -52,7 +52,7 @@ setInterval(() => {
 const names = ['Alfa', 'Bravo', 'Charlie', 'Delta'];
 const config = parseConfig({
   listen: { port: Number(process.env['PORT'] ?? 13400) }, database: ':memory:',
-  servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), machine: ['lxc', 'container', 'vm', 'bare-metal'][i], ...(i === 1 ? { production: 'Search service' } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
+  servers: [...await Promise.all(servers.map(async (s, i) => ({ id: names[i]!.toLowerCase(), name: names[i], url: await s.start(), machine: ['lxc', 'container', 'vm', 'bare-metal'][i], ...(i === 1 ? { production: 'Search service', requiredModels: ['Qwen3-Embedding-0.6B', 'Qwen3-4B'] } : {}) }))), { id: 'echo', name: 'Echo', url: 'http://127.0.0.1:13999' }],
 });
 // The first three take orders; Delta only shows itself, as every server does until someone allows more.
 for (const s of config.servers.slice(0, 3)) s.commands = true;
@@ -61,6 +61,12 @@ const store = new Store(config.database);
 const now = Math.floor(Date.now() / 60_000) * 60_000;
 for (const [i, s] of servers.entries()) {
   const id = config.servers[i]!.id;
+  // The same model was used on all four machines. Charlie has only a few samples.
+  for (let j = 0; j < [18, 12, 3, 26][i]!; j++) {
+    store.addRequest({ node: id, model: 'Qwen3-4B', t: now - (j + 1) * 3_600_000, count: 1,
+      promptTokens: 512, outputTokens: 128, tps: [28, 37, 45, 59][i]! + (j % 5) - 2,
+      ttft: i === 2 ? null : [0.7, 0.3, 0, 0.45][i]! + (j % 3) * 0.03 });
+  }
   for (let age = 10; age <= 30 * 86400; age += age < 3600 ? 10 : age < 86400 ? 60 : age < 7 * 86400 ? 900 : 3600) {
     if (age >= 6 * 3600 && age < 7 * 3600) continue;
     const load = Math.max(0, Math.sin(age / 980 + i) * 0.3 + Math.cos(age / 4800) * 0.2 + 0.35 + between(-0.15, 0.15));

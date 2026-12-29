@@ -95,6 +95,39 @@ test('the service answers, streams, and refuses to write', async (t) => {
   assert.equal(status, 403);
 });
 
+test('one model on two servers: compare measured speeds, first token, queues and required load state', async (t) => {
+  const servers = [new FakeLemonade(), new FakeLemonade()];
+  const store = new Store(':memory:');
+  const config = parseConfig({ servers: await Promise.all(servers.map(async (server, i) => ({
+    id: 's' + i, url: await server.start(), requiredModels: ['chat'],
+  }))) });
+  const fleet = new Fleet(config, store);
+  const app = createApp(fleet, [], new Settings(store, fleet, config), new Access(store));
+  t.after(async () => {
+    app.closeAllConnections();
+    app.close();
+    for (const fake of servers) await fake.stop();
+    store.close();
+  });
+  store.saveSettings({ openView: true }, 0, []);
+  await new Promise<void>((done) => app.listen(0, '127.0.0.1', done));
+  const base = 'http://127.0.0.1:' + (app.address() as AddressInfo).port;
+  const read = async () => Promise.all(fleet.nodes.map((n) => n.poll()));
+  servers.forEach((s, i) => { s.models = [model('chat', { tps: 20 + i, outputTokens: 32, ttft: 0.3 + i, waiting: i })]; });
+  await read();
+  for (const s of servers) s.models[0]!.requests += 3;
+  await read();
+  const stats = await (await fetch(base + '/api/speeds')).json() as ReturnType<Store['speeds']>;
+  assert.deepEqual(stats.map((r) => [r.node, r.model, r.typical, r.ttft, r.answers]), [['s0', 'chat', 20, 0.3, 1], ['s1', 'chat', 21, 1.3, 1]]);
+  assert.deepEqual(fleet.snapshot().nodes.map((n) => n.models[0]!.waiting), [0, 1]);
+  servers[1]!.models = [model('other')];
+  await read();
+  const state = await (await fetch(base + '/api/fleet')).json() as ReturnType<Fleet['snapshot']>;
+  assert.deepEqual(state.nodes.map((n) => n.warnings.map((w) => w.model)), [[], ['chat']]);
+  assert.deepEqual(await (await fetch(base + '/api/speeds')).json(), stats);
+  assert.ok(servers.every((s) => s.calls.every((r) => r.method === 'GET')));
+});
+
 test('the machine type comes from the configuration, and a wrong one is refused', () => {
   const server = { id: 'a', url: 'http://192.0.2.1:13305' };
   const read = (machine?: unknown) => new Fleet(parseConfig({ servers: [{ ...server, ...(machine === undefined ? {} : { machine }) }] }), new Store(':memory:')).snapshot().nodes[0]!.machine;

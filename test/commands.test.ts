@@ -39,6 +39,19 @@ async function order(action: string, name: string, over: object = {}): Promise<v
   await finished();
 }
 
+test('a new requirement invalidates an old plan and is shown before direct or indirect removal', async () => {
+  fake.models.push(model('chat'));
+  const old = await commands.plan('a', 'unload', 'chat');
+  allow({ requiredModels: ['chat', 'emb'] });
+  await assert.rejects(commands.run({ node: 'a', ...old }, 'ada'), /changed on the server/);
+  for (const [action, target, required] of [['unload', 'chat', 'chat'], ['load', 'chat2', 'chat'], ['unpin', 'emb', 'emb']]) {
+    const plan = await commands.plan('a', action, target);
+    assert.equal(plan.refusal, null);
+    assert.ok(plan.warnings.some((w) => w.includes(required + ' is required')));
+  }
+  assert.deepEqual(fake.orders, []);
+});
+
 test('commands are off until someone turns them on for that server', async () => {
   allow({ commands: false });
   assert.equal(node().state.commands, false);

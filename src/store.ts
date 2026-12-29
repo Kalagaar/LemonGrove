@@ -19,12 +19,19 @@ export const ranges = {
 };
 /** Over two or three tokens a speed means nothing: shorter answers do not count for it. */
 const MIN_TOKENS_FOR_SPEED = 16;
+const pair = (node: string, model: string): string => JSON.stringify([node, model]);
+function median(sorted: number[]): number {
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
 const METERS = ['cpu', 'gpu', 'npu', 'gpuMem', 'ram', 'tps', 'read', 'requests'] as const satisfies (keyof Meters)[];
 const COLS = METERS.join(', ');
 
 /** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
   #db: DatabaseSync;
+  #speeds = new Map<string, Speed>();
+  #dirty: Map<string, { node: string; model: string }> | undefined;
   historyDays = 30;
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -46,7 +53,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS command (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, action TEXT, who TEXT, ended INTEGER, error TEXT);
       CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, user TEXT, created INTEGER, seen INTEGER, address TEXT, agent TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS request (id INTEGER PRIMARY KEY, t INTEGER, node TEXT, model TEXT, count INTEGER, promptTokens INTEGER, outputTokens INTEGER, tps REAL, ttft REAL);
-      CREATE INDEX IF NOT EXISTS request_node ON request (node, t);`);
+      CREATE INDEX IF NOT EXISTS request_node ON request (node, t);
+      CREATE INDEX IF NOT EXISTS request_speed ON request (node, model, tps)
+        WHERE tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED};`);
     // A meter added after this database was made gets its column now; its past stays empty.
     const columns = (table: string): Set<string> => new Set((this.#db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
     if (!columns('change').has('who')) this.#db.exec('ALTER TABLE change ADD COLUMN who TEXT');
@@ -121,6 +130,9 @@ export class Store {
 
   addRequest(r: RequestRecord): void {
     this.#db.prepare(`INSERT INTO request (t, node, model, count, promptTokens, outputTokens, tps, ttft) VALUES (?,?,?,?,?,?,?,?)`).run(r.t, r.node, r.model, r.count, r.promptTokens, r.outputTokens, r.tps, r.ttft);
+    if ((r.tps ?? 0) > 0 && (r.outputTokens ?? 0) >= MIN_TOKENS_FOR_SPEED) {
+      this.#dirty?.set(pair(r.node, r.model), { node: r.node, model: r.model });
+    }
   }
 
   requests(node: string, limit: number): RequestRecord[] {
@@ -181,12 +193,32 @@ export class Store {
   }
 
   speeds(): Speed[] {
-    const rows = this.#db.prepare(`SELECT node, model, tps FROM request WHERE tps > 0 AND outputTokens >= ? ORDER BY node, model, tps`).all(MIN_TOKENS_FOR_SPEED) as unknown as { node: string; model: string; tps: number }[];
-    const groups = Map.groupBy(rows, (r) => JSON.stringify([r.node, r.model]));
-    return [...groups.values()].map((g) => {
-      const mid = g.length >> 1;
-      return { node: g[0]!.node, model: g[0]!.model, typical: g.length % 2 ? g[mid]!.tps : (g[mid - 1]!.tps + g[mid]!.tps) / 2, best: g.at(-1)!.tps, answers: g.length };
-    });
+    // All dashboards share the same summaries. Revisit only pairs with new measurements.
+    const filter = `tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED}`;
+    if (!this.#dirty) {
+      const pairs = this.#db.prepare(`SELECT DISTINCT node, model FROM request WHERE ${filter} ORDER BY node, model`).all() as { node: string; model: string }[];
+      this.#dirty = new Map(pairs.map((p) => [pair(p.node, p.model), p]));
+      this.#speeds.clear();
+    }
+    if (this.#dirty.size) {
+      const query = this.#db.prepare(`SELECT t, tps, ttft FROM request WHERE node = ? AND model = ? AND ${filter} ORDER BY tps`);
+      for (const [id, { node, model }] of this.#dirty) {
+        const rates: number[] = [], times: number[] = [];
+        let last = 0;
+        // A poll can see multiple completions but only the last one's measurements.
+        for (const row of query.iterate(node, model)) {
+          rates.push(Number(row['tps']));
+          const ttft = row['ttft'];
+          if (typeof ttft === 'number' && ttft >= 0) times.push(ttft);
+          last = Math.max(last, Number(row['t']));
+        }
+        times.sort((a, b) => a - b);
+        if (rates.length) this.#speeds.set(id, { node, model, typical: median(rates), best: rates.at(-1)!, answers: rates.length,
+          ttft: times.length ? median(times) : null, ttftAnswers: times.length, last });
+      }
+      this.#dirty.clear();
+    }
+    return [...this.#speeds.values()];
   }
 
   /** Averages finished minutes, then drops what is past its keeping time. */
@@ -203,7 +235,7 @@ export class Store {
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM command WHERE t < ?').run(end);
-      this.#db.prepare('DELETE FROM request WHERE t < ?').run(end);
+      if (this.#db.prepare('DELETE FROM request WHERE t < ?').run(end).changes) this.#dirty = undefined;
     });
   }
 

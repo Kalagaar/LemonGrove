@@ -1,7 +1,7 @@
 import type { Alert } from './config.ts';
 import type { NodeState } from './types.ts';
 
-export interface Warning { rule: Alert; model?: string; message: string }
+export interface Warning { rule: Alert | 'required'; model?: string; message: string }
 
 const gb = (bytes: number): string => bytes < 1e12 ? Math.round(bytes / 1e9) + ' GB' : (bytes / 1e12).toFixed(1) + ' TB';
 const time = (s: number): string => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -15,6 +15,9 @@ export function warnings(n: NodeState, newest?: string): Warning[] {
   const on = (rule: Alert): boolean => n.alerts.includes(rule);
   if (!n.online) return on('offline') ? [{ rule: 'offline', message: 'This server does not answer.' }] : [];
   const out: Warning[] = [];
+  for (const model of n.requiredModels) if (!n.models.some((m) => m.name === model)) {
+    out.push({ rule: 'required', model, message: 'Required model ' + model + ' is not loaded.' });
+  }
   if (on('unpinned')) for (const m of n.models) if (m.unloadsWhenIdle) {
     const when = m.unloadsIn === null ? 'after a pause' : 'in ' + time(m.unloadsIn);
     out.push({ rule: 'unpinned', model: m.name, message: m.name + ' is not pinned and unloads ' + when + '.' });

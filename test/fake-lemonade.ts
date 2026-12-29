@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export interface FakeModel {
+  ttft?: number;
   name: string; type: string; pinned: boolean; busy: boolean; lastUse: number;
   promptTokens: number; requests: number; outputTokens: number; tps?: number; running?: number; waiting?: number; device?: string; recipe?: string; ctx?: number; options?: Record<string, unknown>; launch?: string[];
 }
@@ -94,7 +95,9 @@ export class FakeLemonade {
     return ['lemonade_server_up 1', ...[...this.models, ...this.past].flatMap((m) => {
       const l = `{model_name="${m.name}",type="${m.type}"}`;
       const llamacpp = [`lemonade_llamacpp_prompt_tokens_total${l} ${m.promptTokens}`, `lemonade_llamacpp_requests_processing${l} ${m.running ?? (m.busy ? 1 : 0)}`, `lemonade_llamacpp_requests_deferred${l} ${m.waiting ?? 0}`];
-      return [`lemonade_model_requests_total${l} ${m.requests}`, `lemonade_model_prompt_tokens${l} ${m.promptTokens}`, `lemonade_model_output_tokens${l} ${m.outputTokens}`, `lemonade_model_tokens_per_second${l} ${m.tps ?? 40.5}`, ...((m.recipe ?? 'llamacpp') === 'llamacpp' ? llamacpp : [])];
+      return [`lemonade_model_requests_total${l} ${m.requests}`, `lemonade_model_prompt_tokens${l} ${m.promptTokens}`, `lemonade_model_output_tokens${l} ${m.outputTokens}`, `lemonade_model_tokens_per_second${l} ${m.tps ?? 40.5}`,
+        ...(m.ttft === undefined ? [] : [`lemonade_model_time_to_first_token_seconds${l} ${m.ttft}`]),
+        ...((m.recipe ?? 'llamacpp') === 'llamacpp' ? llamacpp : [])];
     })].join('\n');
   }
 

@@ -78,7 +78,7 @@ export class NodeCollector {
     this.#pollMs = pollSeconds * 1000;
     this.#now = now;
     this.state = {
-      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, online: false, lastSeen: null, error: 'Not read yet',
+      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], online: false, lastSeen: null, error: 'Not read yet',
       version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [], commands: server.commands === true, command: null,
     };
   }
@@ -88,7 +88,7 @@ export class NodeCollector {
     if (server.url !== this.#server.url || server.apiKey !== this.#server.apiKey) return false;
     this.#server = server;
     this.#pollMs = pollSeconds * 1000;
-    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, commands: server.commands === true });
+    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], commands: server.commands === true });
     return true;
   }
 
@@ -100,7 +100,7 @@ export class NodeCollector {
 
   /** What is in memory now, asked now, and how many models of each type the server keeps. */
   async residents(): Promise<{ loaded: Resident[]; places: Record<string, number> }> {
-    const health = obj(await this.#json('/v1/health'));
+    const health = await this.#health();
     return {
       places: Object.fromEntries(Object.entries(obj(health['max_models'])).filter(([, v]) => num(v) !== null)),
       loaded: list(health['all_models_loaded']).map(obj).filter((m) => str(m['model_name'])).map((m) => ({
@@ -139,13 +139,19 @@ export class NodeCollector {
     return res;
   }
   async #json(path: string): Promise<unknown> { return (await this.#get(path)).json(); }
+  async #health(): Promise<Obj> {
+    const health = obj(await this.#json('/v1/health'));
+    const models = health['all_models_loaded'];
+    if (!Array.isArray(models) || models.some((m) => !str(obj(m)['model_name']))) throw new Error('No valid list of loaded models');
+    return health;
+  }
   async #optional<T>(read: Promise<T>): Promise<T | null> { try { return await read; } catch { return null; } }
 
   /** Reads the server once and returns how long to wait before the next time. */
   async poll(): Promise<number> {
     let health: Obj;
     try {
-      health = obj(await this.#json('/v1/health'));
+      health = await this.#health();
     } catch (e) {
       return this.retired ? OFFLINE_RETRY_MS : this.#failed(e);
     }

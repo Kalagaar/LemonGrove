@@ -16,6 +16,8 @@ export interface ServerConfig {
   production?: string;
   machine?: Machine;
   alerts: Alert[];
+  /** Exact model names expected in memory, even when other models are loaded. */
+  requiredModels?: string[];
   apiKey?: string;
   /** Name of the environment variable that holds the key instead. */
   apiKeyEnv?: string;
@@ -49,6 +51,18 @@ export function parseMachine(v: unknown): Machine {
   const machine = MACHINES.find((m) => m === v);
   if (!machine) throw new Error(`machine must be one of: ${MACHINES.join(', ')}`);
   return machine;
+}
+
+export function parseRequiredModels(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 50) throw new Error('Provide a list of up to 50 required models');
+  const names = new Set<string>();
+  for (const name of value) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 256 || /[\x00-\x1f\x7f]/.test(name)) {
+      throw new Error('Each required model needs a name of 1 to 256 characters on a single line');
+    }
+    names.add(name.trim());
+  }
+  return [...names];
 }
 
 /** Accepts "192.0.2.10" as well as a full address: http and Lemonade's own port are understood. */
@@ -87,7 +101,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   const servers = given.map((s: unknown, i): ServerConfig => {
     const where = `servers[${i}]`;
     if (!isObj(s)) throw new Error(`${where} must be an object`);
-    known(where, s, ['id', 'name', 'url', 'production', 'machine', 'apiKeyEnv']);
+    known(where, s, ['id', 'name', 'url', 'production', 'machine', 'apiKeyEnv', 'requiredModels']);
     const id = text(`${where}.id`, s['id']);
     if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`${where}.id may hold only a-z, 0-9 and "-"`);
     if (seen.has(id)) throw new Error(`${where}.id "${id}" is used twice`);
@@ -99,6 +113,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
     if (s['machine'] !== undefined) {
       out.machine = checked(() => parseMachine(s['machine']));
     }
+    if (s['requiredModels'] !== undefined) out.requiredModels = checked(() => parseRequiredModels(s['requiredModels']));
     if (s['apiKeyEnv'] !== undefined) {
       const name = text(`${where}.apiKeyEnv`, s['apiKeyEnv']);
       if (!env[name]) throw new Error(`${where}: environment variable ${name} is not set`);

@@ -48,6 +48,25 @@ test('the file fills the settings once; after that they live in the database', (
   again.store.close();
 });
 
+test('required models are per server, validated, preserved on edits and replaceable after a restart', () => {
+  const first = open({ servers: [{ ...file.servers[0], requiredModels: [' Chat ', 'Chat', 'emb'] }, file.servers[1]] });
+  assert.deepEqual(first.fleet.snapshot().nodes.map((n) => n.requiredModels), [['Chat', 'emb'], []]);
+  first.settings.update('alfa', { name: 'Alfa', url: file.servers[0]!.url, requiredModels: ['new', 'new'] }, 'Ada');
+  assert.match(first.settings.view().changes[0]!.what, /required models/);
+  first.settings.update('alfa', { name: 'A', url: file.servers[0]!.url });
+  first.store.close();
+  const { store, fleet, settings } = open();
+  stop.push(() => store.close());
+  assert.deepEqual(fleet.nodes[0]!.state.requiredModels, ['new']);
+  const change = (requiredModels: unknown) => settings.update('alfa', { ...settings.view().servers[0], requiredModels });
+  for (const invalid of [null, 'x', [false], [' '], ['a\nb'], ['a'.repeat(257)], Array(51).fill('x')]) {
+    assert.throws(() => change(invalid), /required model/);
+    assert.throws(() => parseConfig({ servers: [{ id: 'a', url: 'a', requiredModels: invalid }] }), /required model/);
+  }
+  change([]);
+  assert.deepEqual(fleet.nodes[0]!.state.requiredModels, []);
+});
+
 test('a new server with the same name does not inherit command history', () => {
   const { store, settings } = open();
   stop.push(() => store.close());

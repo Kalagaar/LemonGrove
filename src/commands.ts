@@ -72,6 +72,12 @@ export class Commands {
     if (!node.state.commands) throw new Refused(`Commands are off for ${node.state.name}: turn them on in Settings`);
     const checked = await this.#look(node, action as Action, model);
     if (node.retired || !node.state.commands) throw new Refused('Server settings changed. Review the command again');
+    for (const name of checked.plan.unloads) if (node.state.requiredModels.includes(name)) {
+      checked.plan.warnings.push(name + ' is required on this server. Removing it will trigger an alert.');
+    }
+    if (action === 'unpin' && node.state.requiredModels.includes(model)) {
+      checked.plan.warnings.push(model + ' is required on this server. Unpinning allows Lemonade to unload it.');
+    }
     return checked;
   }
 

@@ -42,6 +42,34 @@ async function setup(t: TestContext) {
   return { messages, fake, settings, fleet, store, read, open, url };
 }
 
+test('required models alert separately and resolve only when the exact model returns', async (t) => {
+  const { messages, fake, settings, fleet, store, read } = await setup(t);
+  fake.models = [model('other'), model('chat')];
+  fake.onDisk = [{ id: 'Chat', labels: ['chat'], size: 2 }];
+  const requireModels = (requiredModels: string[]) => settings.update('a', { ...settings.view().servers[0], alerts: [], requiredModels });
+  requireModels(['Chat', 'emb']);
+  settings.notify({ enabled: true }, 'Ada');
+  assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, []);
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 2);
+  assert.deepEqual(messages.map((m) => [m.event, m.incident?.rule, m.incident?.model]), [['opened', 'required', 'Chat'], ['opened', 'required', 'emb']]);
+  await read();
+  fake.broken.add('/v1/health');
+  await read();
+  await read();
+  assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, []);
+  assert.equal(messages.length, 2);
+  fake.broken.clear();
+  fake.models.push(model('emb'));
+  await read();
+  await until(() => store.setting<unknown[]>('notified')?.length === 1);
+  assert.deepEqual(messages.slice(2).map((m) => [m.event, m.incident?.model]), [['resolved', 'emb']]);
+  requireModels(['emb']);
+  await until(() => store.setting<unknown[]>('notified')?.length === 0);
+  assert.equal(messages.length, 3, 'removing a requirement is not a recovery');
+  assert.deepEqual(fake.orders, []);
+});
+
 test('delivery is opt-in, deduplicated across polls and restarts, and resolves once', async (t) => {
   const { messages, fake, settings, store, read, open, fleet } = await setup(t);
   await read();

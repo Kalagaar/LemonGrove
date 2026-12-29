@@ -42,7 +42,7 @@ function serversSection(fleet) {
   const rows = data.servers.map((s, i) => {
     const n = live(s.id);
     return `<li data-id="${s.id}">${icon(s.machine ?? 'unknown', (MACHINES.find(([k]) => k === (s.machine ?? '')) ?? MACHINES[0])[1])}
-      <div class="who"><b>${esc(s.name)}</b><span class="sub">${esc(s.url)}</span></div>
+      <div class="who"><b>${esc(s.name)}</b><span class="sub">${esc(s.url)}</span>${s.requiredModels?.length ? `<span class="sub">Required: ${esc(s.requiredModels.join(', '))}</span>` : ''}</div>
       <div class="sub tags">${s.production ? `<span>${icon('production', 'Production')} ${esc(s.production)}</span>` : ''}${s.key === 'none' ? '' : `<span>${icon('key', 'API key')} ${s.key === 'saved' ? 'key saved' : 'key from the environment'}</span>`}${s.commands ? `<span>${icon('play', 'Commands')} commands on</span>` : ''}</div>
       <span class="pill ${n?.online ? 'ok' : 'off'}" data-live>${n?.online ? '● Online' : '○ Offline'}</span>
       <div class="acts"><button class="btn sq" data-up aria-label="Move ${esc(s.name)} up" title="Move up"${i ? '' : ' disabled'}>${icon('up')}</button><button class="btn sq" data-down aria-label="Move ${esc(s.name)} down" title="Move down"${i < data.servers.length - 1 ? '' : ' disabled'}>${icon('down')}</button><button class="btn" data-edit>Edit</button><button class="btn" data-remove>Remove</button></div></li>`;
@@ -53,6 +53,8 @@ function serversSection(fleet) {
 const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">What puts a warning at the top of the Fleet page</span></div>
   <div class="card scroll"><table class="checks"><thead><tr><th>Server</th>${ALERTS.map(([, short, long]) => `<th title="${long}">${short}</th>`).join('')}</tr></thead><tbody>${data.servers.map((s) => `<tr data-id="${s.id}"><td>${esc(s.name)}</td>${ALERTS.map(([k, , long]) => `<td><input type="checkbox" data-alert="${k}" aria-label="${esc(s.name)}: ${long}"${s.alerts.includes(k) ? ' checked' : ''}></td>`).join('')}</tr>`).join('') || '<tr><td class="sub">No server yet.</td></tr>'}</tbody></table></div>
   <ul class="sub notes">${ALERTS.map(([, short, long]) => `<li><b>${short}:</b> ${long[0].toLowerCase()}${long.slice(1)}.</li>`).join('')}</ul>
+  <div class="sh later"><h2>Required models</h2><span class="sub">Alert when a named model is missing from memory, even if other models are loaded.</span></div>
+  <div class="card"><ul class="log">${data.servers.map((s) => `<li data-id="${s.id}"><span><button class="btn" data-edit aria-label="Edit required models for ${esc(s.name)}">${esc(s.name)}</button></span><span>${s.requiredModels?.length ? esc(s.requiredModels.join(', ')) : '<span class="sub">None required</span>'}</span></li>`).join('') || '<li>No servers yet.</li>'}</ul></div>
   ${notificationPanel(data.notifications)}`;
 
 function notificationPanel({ configured, enabled, muteUntil, last }) {
@@ -218,6 +220,11 @@ function edit(s) {
     <label>Address<input name="url" required maxlength="300" placeholder="192.0.2.10" value="${esc(s?.url ?? '')}"><span class="sub">The IP address is enough when Lemonade uses its own port, 13305.</span></label>
     <fieldset><legend>Machine</legend><div class="pick">${MACHINES.map(([k, label, ic]) => `<label><input type="radio" name="machine" value="${k}"${(s?.machine ?? '') === k ? ' checked' : ''}><span>${icon(ic)}${label}</span></label>`).join('')}</div></fieldset>
     <label>Used in production by<input name="production" maxlength="80" placeholder="Leave empty if nothing depends on it" value="${esc(s?.production ?? '')}"></label>
+    <div class="fields tight">
+      <label>Required models<textarea name="requiredModels" rows="3" spellcheck="false" placeholder="One exact model name per line">${esc((s?.requiredModels ?? []).join('\n'))}</textarea></label>
+      <span class="sub">One name per line, case-sensitive. Missing models raise alerts. The console never loads them automatically.</span>
+      <select aria-label="Add a required model" data-suggest hidden><option value="">Add from this server…</option></select>
+    </div>
     <div class="fields tight"><label class="line"><input type="checkbox" name="commands"${s?.commands ? ' checked' : ''}> Let administrators load, unload and pin models from here</label><span class="sub">Off, this console only reads the server.</span></div>
     <label>API key<input name="apiKey" type="password" maxlength="500" autocomplete="new-password" placeholder="${s && s.key !== 'none' ? 'Saved. Leave empty to keep it' : 'Only if the server asks for one'}">${s && s.key !== 'none' ? '<span class="sub">With a new address the key must be written again.</span>' : ''}</label>
     ${s && s.key !== 'none' ? '<label class="line"><input type="checkbox" name="removeKey"> Remove the saved key</label>' : ''}
@@ -226,7 +233,25 @@ function edit(s) {
   const form = $('form', d);
   const said = $('.said', d);
   const tell = (text, cls) => { said.textContent = text; said.className = `said ${cls}`; };
-  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, production: form.elements.production.value, commands: form.elements.commands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
+  const field = form.elements.requiredModels;
+  const required = () => [...new Set(field.value.split('\n').map((name) => name.trim()).filter(Boolean))];
+  if (s) {
+    const select = $('[data-suggest]', d);
+    const loaded = fleetNow().nodes.find((n) => n.id === s.id)?.models.map((m) => m.name) ?? [];
+    const suggest = (models) => {
+      const names = new Set([...loaded, ...models.filter((m) => m.nodes.includes(s.id)).map((m) => m.name)]);
+      select.length = 1;
+      for (const name of [...names].sort()) select.add(new Option(name, name));
+      select.hidden = names.size === 0;
+    };
+    suggest([]);
+    void send('GET', 'api/models').then(suggest).catch(() => {});
+    select.onchange = () => {
+      if (select.value) field.value = [...new Set([...required(), select.value])].join('\n');
+      select.value = '';
+    };
+  }
+  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
   $('[data-test]', d).onclick = async (e) => {
     if (!form.elements.url.reportValidity()) return;
     e.target.disabled = true;

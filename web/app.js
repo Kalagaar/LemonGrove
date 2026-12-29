@@ -1,4 +1,5 @@
 import { commandDialog } from './commands.js';
+import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
@@ -241,6 +242,12 @@ function nodeView(n) {
 }
 function paintNode(n) {
   setPill($('.head .pill'), n);
+  const missing = new Set(n.warnings.filter((w) => w.rule === 'required').map((w) => w.model));
+  $('#alerts').innerHTML = (n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`) +
+    (n.requiredModels.length ? `<div class="required"><b>Required models</b>${n.requiredModels.map((name) => {
+      const state = !n.online ? ['off', 'Unknown'] : missing.has(name) ? ['warn', '▲ Missing'] : ['ok', '● Loaded'];
+      return `<span>${esc(name)} <strong class="${state[0]}">${state[1]}</strong></span>`;
+    }).join('')}</div>` : '');
   $('[data-about]').innerHTML = about(n, true);
   $('#engines').innerHTML = engineTable(n);
   const own = speeds.filter((s) => s.node === n.id).sort((a, b) => b.typical - a.typical);
@@ -264,11 +271,15 @@ function paintNode(n) {
   $('#requests').innerHTML = requests.map((r) => `<tr class="num"><td>${esc(r.model)}</td><td>${new Date(r.t).toLocaleString('en-GB')}</td><td>${r.count}</td><td>${r.promptTokens == null ? NONE : int(r.promptTokens)}</td><td>${r.outputTokens == null ? NONE : int(r.outputTokens)}</td><td>${r.tps == null ? NONE : `${r.tps.toFixed(1)} tokens/s`}</td><td>${r.ttft == null ? NONE : `${r.ttft.toFixed(2)} s`}</td></tr>`).join('') || '<tr><td colspan="7" class="sub">None recorded yet.</td></tr>';
 }
 
+let paintComparison;
 function modelsView() {
   $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, where they are loaded now, and the typical speed each one really reached.</p></div></div>
+    <div id="comparison"></div><div class="sh later"><h2>Model inventory</h2></div>
     <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th>${esc(n.name)}${n.online ? '' : ' (offline)'}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
+  paintComparison = comparison($('#comparison'));
 }
 function paintModels() {
+  paintComparison(fleet, catalog, speeds);
   const top = Math.max(...speeds.map((s) => s.typical));
   $('#matrix').innerHTML = catalog.map((m) => `<tr><td>${esc(m.name)}</td><td>${icon(m.type)}${esc(TYPE[m.type] ?? m.type)}</td><td class="num">${m.sizeGb == null ? NONE : `${m.sizeGb.toFixed(1)} GB`}</td>${fleet.nodes.map((n) => {
     const x = n.models.find((y) => y.name === m.name);

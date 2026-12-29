@@ -1,6 +1,6 @@
 import type { Fleet } from './collector.ts';
 import { Notifications } from './notifications.ts';
-import { ALERTS, defaultAlerts, limits, parseMachine, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
+import { ALERTS, defaultAlerts, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
 /** A change the page asked for that cannot be made; its message is for the person who asked. */
@@ -68,6 +68,9 @@ export class Settings {
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
     const what = (['name', 'url', 'machine', 'production', 'alerts', 'commands'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
+    if (JSON.stringify(old.requiredModels ?? []) !== JSON.stringify(now.requiredModels ?? [])) {
+      what.push('required models from ' + JSON.stringify(old.requiredModels ?? []) + ' to ' + JSON.stringify(now.requiredModels ?? []));
+    }
     if (!what.length) return;
     this.#servers = this.#servers.map((s) => (s.id === id ? now : s));
     this.#save([`Changed ${old.name}: ${what.join('; ')}`], who);
@@ -148,6 +151,11 @@ export class Settings {
     const given = input['alerts'] ?? old?.alerts ?? defaultAlerts(production);
     if (!Array.isArray(given) || given.some((a) => !ALERTS.includes(a))) throw new Refused('Unknown alert');
     const out: Omit<ServerConfig, 'id'> = { name, url, alerts: ALERTS.filter((a) => (given as Alert[]).includes(a)) };
+    const required = input['requiredModels'] === undefined ? old?.requiredModels : input['requiredModels'];
+    if (required !== undefined) {
+      try { out.requiredModels = parseRequiredModels(required); }
+      catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid required models'); }
+    }
     if (machine) out.machine = machine;
     if (production) out.production = production;
     if (input['commands'] === undefined ? old?.commands : input['commands'] === true) out.commands = true;
