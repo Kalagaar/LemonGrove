@@ -1,6 +1,6 @@
 # In fleet.json set "listen": { "host": "0.0.0.0" }, so that the port below can reach the console in its container.
 services:
-  lemon-tree:
+  lemon-grove:
     build: .
     restart: unless-stopped
     # The first start writes in the log the code to create the first user. Before opening the port to the network, turn on HTTPS

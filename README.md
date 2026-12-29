@@ -1,4 +1,4 @@
-# Lemon-Tree
+# Lemon Grove
 
 A web console that shows several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers in one place: what is
 running, where, and how. This is an independent project, not affiliated with Lemonade's authors.
@@ -88,7 +88,7 @@ An administrator can also let anyone look without logging in. Changing anything 
 An administrator can give a new password to who lost theirs. If the only administrator lost it, run this on the machine:
 
     node src/recover.ts fleet.json <name>
-    docker compose exec lemon-tree node src/recover.ts /config/fleet.json <name>    # with Docker
+    docker compose exec lemon-grove node src/recover.ts /config/fleet.json <name>    # with Docker
 
 ### HTTPS
 
@@ -97,7 +97,7 @@ same port; who still types `http://` is sent to `https://`. Without a certificat
 
     mkdir -m 700 tls
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 800 -keyout tls/fleet.key -out tls/fleet.crt \
-      -subj "/CN=Lemon-Tree" -addext "subjectAltName=IP:192.0.2.5" -addext "basicConstraints=critical,CA:FALSE" \
+      -subj "/CN=Lemon Grove" -addext "subjectAltName=IP:192.0.2.5" -addext "basicConstraints=critical,CA:FALSE" \
       -addext "extendedKeyUsage=serverAuth"
 
 Then write `"tls": { "cert": "tls/fleet.crt", "key": "tls/fleet.key" }` in the configuration. With Docker, mount the folder and
@@ -138,7 +138,7 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 
 ## Licence
 
-Copyright 2026 Kalagaar. Lemon-Tree is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, change
+Copyright 2026 Kalagaar. Lemon Grove is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, change
 and share it for any noncommercial purpose, such as at home, for study or research, or in a school, a charity or a public
 institution. The source is public, but this is not an open source licence as the Open Source Initiative defines it.
 
@@ -147,4 +147,4 @@ an issue titled "Commercial licence"; do not write anything confidential there.
 
 By proposing a change you agree that it is published under this licence, and that the author may also license it commercially.
 
-Lemonade is a project of its own authors, under its own licence. Lemon-Tree contains none of its code.
+Lemonade is a project of its own authors, under its own licence. Lemon Grove contains none of its code.

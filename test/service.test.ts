@@ -77,7 +77,7 @@ test('the service answers, streams, and refuses to write', async (t) => {
 
   const page = await fetch(base);
   assert.match(page.headers.get('content-security-policy')!, /default-src 'none'/);
-  assert.match(await page.text(), /<title>Lemon-Tree</);
+  assert.match(await page.text(), /<title>Lemon Grove</);
   for (const path of ['/api/fleet', '/api/models', '/api/history', '/api/meters', '/api/requests?node=a', '/app.js', '/style.css']) assert.equal((await fetch(base + path)).status, 200, path);
   assert.equal((await fetch(`${base}/api/requests?node=zz`)).status, 404);
   assert.equal((await fetch(`${base}/../src/main.ts`)).status, 404);
