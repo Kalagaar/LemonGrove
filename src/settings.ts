@@ -81,6 +81,29 @@ export class Settings {
         policy.recovery.attempts + '/hour' + (policy.recovery.shared ? ', other idle models allowed' : '') : 'off')], who);
   }
 
+  performance(input: Obj, who: string): void {
+    const s = this.#find(String(input['node'] ?? ''));
+    const { deviation, minutes, model, url, confirm } = input;
+    if (typeof deviation !== 'number' || !Number.isInteger(deviation) || (deviation !== 0 && (deviation < 10 || deviation > 90))) {
+      throw new Refused('Choose 10–90% deviation, or zero to disable alerts');
+    }
+    if (typeof minutes !== 'number' || ![0, 5, 15, 30, 60, 360, 1440].includes(minutes)) throw new Refused('Invalid check interval');
+    const updated = { ...s, deviation };
+    delete updated.synthetic;
+    if (minutes) {
+      const node = this.#fleet.nodes.find((n) => n.state.id === s.id);
+      if (!s.commands || url !== s.url || confirm !== s.name || typeof model !== 'string' ||
+          !node?.state.models.some((m) => m.name === model && m.type === 'llm')) {
+        throw new Refused('Enable commands, select a loaded chat model and confirm the server name');
+      }
+      updated.synthetic = s.synthetic?.model === model && s.synthetic.minutes === minutes
+        ? s.synthetic : { model, minutes, since: Date.now() };
+    }
+    this.#servers = this.#servers.map((server) => server === s ? updated : server);
+    this.#save([s.name + ' · Anomaly alerts ' + (deviation ? deviation + '%' : 'off') +
+      ' · Synthetic checks ' + (updated.synthetic ? updated.synthetic.model + ' every ' + minutes + ' min' : 'off')], who);
+  }
+
   notify(input: Obj, who: string): void {
     const enabled = input['enabled'];
     const minutes = input['muteMinutes'] ?? 0;
@@ -106,6 +129,7 @@ export class Settings {
     const what = (['name', 'url', 'machine', 'production', 'alerts', 'commands'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
     if (old.policy?.recovery && !now.policy?.recovery) what.push('automatic recovery disabled');
+    if (old.synthetic && !now.synthetic) what.push('synthetic checks disabled');
     if (JSON.stringify(old.requiredModels ?? []) !== JSON.stringify(now.requiredModels ?? [])) {
       what.push('required models from ' + JSON.stringify(old.requiredModels ?? []) + ' to ' + JSON.stringify(now.requiredModels ?? []));
     }
@@ -208,6 +232,9 @@ export class Settings {
       if (old.apiKey) out.apiKey = old.apiKey;
       if (old.apiKeyEnv) out.apiKeyEnv = old.apiKeyEnv;
     }
+    if (old?.deviation) out.deviation = old.deviation;
+    if (old?.synthetic && out.commands && old.url === out.url && old.apiKey === out.apiKey &&
+        old.apiKeyEnv === out.apiKeyEnv && old.production === out.production && old.name === out.name) out.synthetic = old.synthetic;
     if (old?.policy) {
       const unchanged = out.commands && old.url === out.url && old.apiKey === out.apiKey && old.apiKeyEnv === out.apiKeyEnv &&
         JSON.stringify(old.requiredModels) === JSON.stringify(out.requiredModels) && old.production === out.production;

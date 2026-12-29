@@ -47,6 +47,16 @@ const steps: ((db: DatabaseSync) => void)[] = [
     CREATE INDEX delivery_channel ON delivery(channel, id);
     CREATE INDEX delivery_episode ON delivery(incident, channel, type, event, id);`);
   },
+  (db) => {
+    db.exec(`CREATE TABLE probe(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, node TEXT NOT NULL, model TEXT NOT NULL,
+      kind TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT, duration REAL, ttft REAL, tokens INTEGER,
+      who TEXT, batch TEXT NOT NULL);
+      CREATE INDEX probe_history ON probe(node, kind, model, t);
+      CREATE INDEX probe_time ON probe(t);
+      CREATE INDEX request_recent ON request(node, model, t DESC, id DESC)
+        WHERE tps > 0 AND outputTokens >= 16;`);
+  },
 ];
 
 export const schemaVersion = steps.length;

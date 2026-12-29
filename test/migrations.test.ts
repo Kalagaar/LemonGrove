@@ -33,11 +33,28 @@ test('only pending migrations run and unknown future versions are refused', (t) 
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   migrate(db);
-  db.exec('DROP TABLE delivery; PRAGMA user_version=1');
+  db.exec('DROP TABLE probe; DROP INDEX request_recent; DROP TABLE delivery; PRAGMA user_version=1');
   migrate(db);
   assert.equal(version(db), schemaVersion);
   assert.ok(db.prepare("SELECT name FROM sqlite_schema WHERE name='delivery'").get());
   db.exec('PRAGMA user_version=999');
   assert.throws(() => migrate(db), /Unsupported/);
   assert.equal(db.prepare('PRAGMA user_version').get()!['user_version'], 999);
+});
+
+test('0.2 database adds probe history without resetting deliveries, alerts or request metrics', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrate(db);
+  db.exec(`DROP TABLE probe; DROP INDEX request_recent; PRAGMA user_version=2;
+    INSERT INTO delivery(t,channel,type,event,status,attempt) VALUES(10,'ops','slack','test',204,1);
+    INSERT INTO request(t,node,model,tps,outputTokens) VALUES(1,'alpha','chat',42,64);
+    INSERT INTO setting(key,value) VALUES ('notify','true');`);
+  migrate(db);
+  assert.equal(version(db), schemaVersion);
+  assert.equal(db.prepare('SELECT status FROM delivery').get()!['status'], 204);
+  assert.equal(db.prepare('SELECT value FROM setting').get()!['value'], 'true');
+  assert.equal(db.prepare('SELECT tps FROM request INDEXED BY request_recent WHERE tps>0 AND outputTokens>=16').get()!['tps'], 42);
+  assert.equal(db.prepare('SELECT count(*) n FROM probe').get()!['n'], 0);
+  assert.equal(db.prepare('PRAGMA integrity_check').get()!['integrity_check'], 'ok');
 });

@@ -6,15 +6,19 @@ const few = (n) => n > 0 && n < 5 ? '<span class="warn">Few samples</span>' : ''
 let selected = '';
 let picked = false;
 let order = 'speed';
+const delta = (trend) => trend == null ? '–' : (trend.percent > 0 ? '+' : '') + rate(trend.percent) + '%';
+const tails = (p95, p99, digits) => p95 == null ? '–' : p95.toFixed(digits) + ' / ' + p99.toFixed(digits);
 
 /** Keep the two selectors in place while the live queue and memory figures change. */
 export function comparison(root) {
   root.innerHTML = `<div class="sh"><h2>Compare servers</h2><span class="sub" data-period></span></div>
     <div class="history-tools"><label>Model <select aria-label="Model"></select></label>
     <label>Order by <select aria-label="Order by"><option value="speed">Highest median speed</option><option value="latency">Lowest time to first token</option>
+    <option value="p95">Lowest P95 first token</option><option value="p99">Lowest P99 first token</option>
     <option value="queue">Shortest queue</option><option value="gpu">Most free GPU memory</option><option value="ram">Most free RAM</option></select></label></div>
     <div class="card scroll"><table aria-label="Server performance"><thead><tr>
-    <th>Server</th><th>Model now</th><th>Median tokens/s</th><th>Best</th><th>First token</th><th>Samples</th>
+    <th>Server</th><th>Model now</th><th>Median tokens/s</th><th>Best</th><th>First token</th>
+    <th>P95 / P99 tokens/s</th><th>P95 / P99 first token (s)</th><th>Recent change</th><th>Samples</th>
     <th>Queued now</th><th>GPU free</th><th>RAM free</th></tr></thead><tbody></tbody></table>
     <p class="sub" data-note></p></div>`;
   const [model, sort] = root.querySelectorAll('select');
@@ -47,7 +51,7 @@ export function comparison(root) {
     period.textContent = 'Measured answers · last ' + fleet.historyDays + (fleet.historyDays === 1 ? ' day' : ' days');
     render = () => {
       if (!selected) {
-        body.innerHTML = '<tr><td colspan="9" class="sub">No model to compare yet.</td></tr>';
+        body.innerHTML = '<tr><td colspan="12" class="sub">No model to compare yet.</td></tr>';
         note.textContent = '';
         return;
       }
@@ -58,10 +62,10 @@ export function comparison(root) {
         const s = results.get(n.id);
         const live = n.online && !n.error;
         const state = !n.online ? 'Offline' : !live ? 'Unknown' : loaded ? 'Loaded' : disk.includes(n.id) ? 'On disk' : 'Not listed';
-        return { n, s, state, speed: s?.typical, latency: s?.ttft, queue: live ? loaded?.waiting : null,
+        return { n, s, state, speed: s?.typical, latency: s?.ttft, p95: s?.ttftP95, p99: s?.ttftP99, queue: live ? loaded?.waiting : null,
           gpu: live ? free(n.gpuMemTotal, n.meters.gpuMem) : null, ram: live ? free(n.ramTotal, n.meters.ram) : null };
       });
-      const direction = order === 'latency' || order === 'queue' ? 1 : -1;
+      const direction = ['latency','p95','p99','queue'].includes(order) ? 1 : -1;
       rows.sort((a, b) => {
         const x = a[order], y = b[order];
         if (x == null || y == null) return Number(x == null) - Number(y == null);
@@ -78,13 +82,16 @@ export function comparison(root) {
           ${required ? `<div class="${missing ? 'warn' : 'sub'}">${missing ? '▲ Required' : 'Required'}</div>` : ''}</td>
           <td>${s ? `<b>${rate(speed)}</b><span class="gauge"><i style="width:${100 * speed / max}%"></i></span>` : '–'}</td>
           <td>${number(s?.best)}</td><td>${latency == null ? '–' : `${latency.toFixed(3)} s<div class="sub">${s.ttftAnswers} measured</div>`}</td>
+          <td>${tails(s?.tpsP95, s?.tpsP99, 1)}</td><td>${tails(s?.ttftP95, s?.ttftP99, 3)}</td>
+          <td>Speed ${delta(s?.trend?.speed)}<div class="sub">First token ${delta(s?.trend?.latency)}</div></td>
           <td>${s ? s.answers + '<br>' + few(s.answers) : '–'}</td>
           <td>${number(queue)}</td><td>${number(gpu, ' GB')}${gpu != null && n.specs?.sharedMemory ? '<div class="sub">Shared</div>' : ''}</td>
           <td>${number(ram, ' GB')}</td></tr>`;
       }).join('');
       note.textContent = (results.size < 2 ? 'Fewer than two servers have measured speeds for this model. ' : '') +
         'Speed and first token are medians from answers of at least 16 tokens. Fewer than five samples are flagged. ' +
-        'Workloads and settings can differ. Queue and free memory are live. A dash means no measurement.';
+        'P95 and P99 are upper percentiles. With fewer than 100 samples P99 is the maximum. ' +
+        'Recent change compares the last 5 answers with the previous 20. Workloads may differ. A dash means no measurement.';
     };
     render();
   };

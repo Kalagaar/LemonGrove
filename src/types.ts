@@ -128,8 +128,14 @@ export interface Speed {
   /** Median seconds to first token, if reported for the qualifying answers. */
   ttft: number | null;
   ttftAnswers: number;
+  tpsP95: number;
+  tpsP99: number;
+  ttftP95: number | null;
+  ttftP99: number | null;
+  trend: { speed: Change | null; latency: Change | null };
   last: number;
 }
+export interface Change { recent: number; baseline: number; percent: number }
 export interface RequestRecord {
   t: number;
   node: string;

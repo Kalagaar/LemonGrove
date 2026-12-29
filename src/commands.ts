@@ -46,10 +46,9 @@ export function makeRoom(wanted: { type: string; recipe: string; npu: boolean },
   return free ? { unloads: [...unloads, free], full: null } : { unloads, full: same };
 }
 
-/** The orders to the Lemonade servers. Everything else in this program only reads them. */
+/** Model management and recovery share a per-server lock with inference tests. */
 export class Commands {
   #fleet: Fleet;
-  #busy = new Set<string>();
 
   constructor(fleet: Fleet) {
     this.#fleet = fleet;
@@ -91,8 +90,8 @@ export class Commands {
   async run(input: Obj, who: string): Promise<void> {
     const node = this.#node(String(input['node'] ?? ''));
     const s = node.state;
-    if (this.#busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
-    this.#busy.add(s.id);
+    if (this.#fleet.busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
+    this.#fleet.busy.add(s.id);
     try {
       const { plan, loaded } = await this.#check(node, input['action'], input['model']);
       if (plan.refusal) throw new Refused(plan.refusal);
@@ -111,15 +110,15 @@ export class Commands {
       this.#fleet.changed();
       this.#fleet.track(this.#send(node, plan, pinned, loaded, record));
     } catch (e) {
-      this.#busy.delete(s.id);
+      this.#fleet.busy.delete(s.id);
       throw e;
     }
   }
 
   async #recover(node: NodeCollector, model: string, action: 'load' | 'pin', policy: Recovery): Promise<void> {
     const s = node.state;
-    if (this.#busy.has(s.id)) return;
-    this.#busy.add(s.id);
+    if (this.#fleet.busy.has(s.id)) return;
+    this.#fleet.busy.add(s.id);
     try {
       const { plan, loaded, saved } = await this.#look(node, action, model);
       const allowed = () => !this.#fleet.stopping && !node.retired && s.commands && node.recovery === policy &&
@@ -152,7 +151,7 @@ export class Commands {
       s.command = { action, model, who: AUTOMATIC, since: t };
       this.#fleet.changed();
       await this.#send(node, plan, policy.mode === 'pin' ? true : undefined, loaded, record, true);
-    } finally { this.#busy.delete(s.id); }
+    } finally { this.#fleet.busy.delete(s.id); }
   }
 
   async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number, automatic = false): Promise<void> {
@@ -174,7 +173,7 @@ export class Commands {
       this.#fleet.store.endCommand(record, Date.now(), error);
     } catch (e) { console.error('A command could not be recorded:', e); }
     node.state.command = null;
-    if (!automatic) this.#busy.delete(node.state.id);
+    if (!automatic) this.#fleet.busy.delete(node.state.id);
     this.#fleet.readNow(node);
     this.#fleet.changed();
     if (automatic && error) throw new Error('Verification or command failed. Check the command log');

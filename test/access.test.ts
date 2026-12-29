@@ -110,11 +110,13 @@ test('over HTTP: what each visitor may see and change', async () => {
   LOOK.push('/api/incidents', '/api/v1/availability?days=30');
   ADMIN.push('/api/incidents?id=1');
   ADMIN.push('/api/settings/health', '/api/v1/settings/deliveries');
+  ADMIN.push('/api/settings/probes');
   const CHANGES: [string, string, object?][] = [['POST', '/api/settings/servers', { name: 'N', url: 'x' }], ['PUT', '/api/settings/servers/a', {}], ['DELETE', '/api/settings/servers/a'], ['PUT', '/api/settings/order', { ids: ['a'] }], ['PUT', '/api/settings/console', { pollSeconds: 9 }], ['POST', '/api/settings/test', { url: 'x' }],
     ['POST', '/api/users', { name: 'Eve' }], ['PUT', '/api/users/00000000-0000-0000-0000-000000000000', {}], ['DELETE', '/api/users/00000000-0000-0000-0000-000000000000'], ['PUT', '/api/access', { openView: true }], ['POST', '/api/anything', {}]];
 
   CHANGES.push(['PUT', '/api/settings/notifications', { enabled: true }], ['POST', '/api/settings/notifications/test', {}]);
   CHANGES.push(['PUT', '/api/settings/backups', {}], ['POST', '/api/settings/deliveries/retry', { id: 1 }]);
+  CHANGES.push(['POST', '/api/settings/probes', {}], ['PUT', '/api/v1/settings/performance', {}]);
   CHANGES.push(['POST', '/api/settings/maintenance', { node: 'a', action: 'start', minutes: 60 }]);
   CHANGES.push(['POST', '/api/incidents', { action: 'acknowledge', id: 1 }], ['PUT', '/api/settings/channels', {}]);
   CHANGES.push(['PUT', '/api/settings/policy', { node: 'a', rules: [] }], ['POST', '/api/settings/backups', { action: 'backup' }],

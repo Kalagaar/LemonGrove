@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { migrate, version, schemaVersion } from './migrations.ts';
 import { DeliveryLog } from './deliveries.ts';
+import { ProbeLog, compare } from './performance.ts';
 import { IncidentCenter } from './incidents.ts';
 import { availability, Observations } from './availability.ts';
 import type { CommandRecord, Meters, RequestRecord, Speed } from './types.ts';
@@ -30,6 +31,7 @@ const COLS = METERS.join(', ');
 /** History on disk: raw meters for two hours, one-minute averages and everything else for `historyDays`. */
 export class Store {
   readonly deliveries: DeliveryLog;
+  readonly probes: ProbeLog;
   readonly incidents: IncidentCenter;
   observe(node: string) { return new Observations(this.#db, node); }
   availability(node: string, since: number, now: number) { return availability(this.#db, node, since, now); }
@@ -49,6 +51,7 @@ export class Store {
       this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
       this.incidents = new IncidentCenter(this.#db);
       this.deliveries = new DeliveryLog(this.#db);
+      this.probes = new ProbeLog(this.#db);
     } catch (e) { this.#db.close(); throw e; }
   }
 
@@ -60,7 +63,7 @@ export class Store {
 
   /** Reusing an id would attach a removed server's records to its replacement. */
   hasHistory(node: string): boolean {
-    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident'].some((table) =>
+    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe'].some((table) =>
       this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
   }
 
@@ -203,6 +206,13 @@ export class Store {
     try { work(); this.#db.exec('COMMIT'); } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
   }
 
+  performance(node: string, model: string) {
+    const rows = this.#db.prepare(`SELECT tps, ttft FROM request INDEXED BY request_recent
+      WHERE node=? AND model=? AND tps>0 AND outputTokens>=16 ORDER BY t DESC,id DESC LIMIT 25`)
+      .all(node, model) as { tps: number; ttft: number | null }[];
+    return { speed: compare(rows.map((r) => r.tps)), latency: compare(rows.map((r) => r.ttft)) };
+  }
+
   speeds(): Speed[] {
     // All dashboards share the same summaries. Revisit only pairs with new measurements.
     const filter = `tps > 0 AND outputTokens >= ${MIN_TOKENS_FOR_SPEED}`;
@@ -212,25 +222,30 @@ export class Store {
       this.#speeds.clear();
     }
     if (this.#dirty.size) {
-      // Only the middle one or two values cross into JS. Both orderings have partial indexes.
+      // Fetch only the selected ranks from the partial indexes, counting from the nearer end.
       const where = `WHERE node = ? AND model = ? AND ${filter}`;
       const base = 'FROM request ' + where;
       const summary = this.#db.prepare(`SELECT count(*) n, max(tps) best, max(t) last ${base}`);
       // The planner can pick the rate index here and look up every row just to check ttft.
       const timed = this.#db.prepare(`SELECT count(*) n FROM request INDEXED BY request_ttft ${where} AND ttft >= 0`);
-      const median = (column: 'tps' | 'ttft') => {
-        const query = this.#db.prepare(`SELECT avg(v) value FROM (SELECT ${column} v ${base}
-          ${column === 'ttft' ? 'AND ttft >= 0' : ''} ORDER BY ${column} LIMIT ? OFFSET ?)`);
-        return (node: string, model: string, count: number) =>
-          Number(query.get(node, model, 2 - count % 2, Math.floor((count - 1) / 2))!['value']);
+      const ranks = (column: 'tps' | 'ttft') => {
+        const index = column === 'ttft' ? 'request_ttft' : 'request_speed_time';
+        const query = this.#db.prepare(`SELECT avg(v) value FROM (SELECT ${column} v FROM request INDEXED BY ${index} ${where}
+          ${column === 'ttft' ? 'AND ttft >= 0' : ''} ORDER BY ${column} DESC LIMIT ? OFFSET ?)`);
+        return (node: string, model: string, count: number, percentile?: number) =>
+          Number(query.get(node, model, percentile ? 1 : 2 - count % 2,
+            percentile ? count - Math.ceil(count * percentile / 100) : Math.floor((count - 1) / 2))!['value']);
       };
-      const rate = median('tps'), latency = median('ttft');
+      const rate = ranks('tps'), latency = ranks('ttft');
       for (const [id, { node, model }] of this.#dirty) {
         const result = summary.get(node, model)!;
         const answers = Number(result['n']);
         if (!answers) { this.#speeds.delete(id); continue; }
         const ttftAnswers = Number(timed.get(node, model)!['n']);
         this.#speeds.set(id, { node, model, typical: rate(node, model, answers), best: Number(result['best']),
+          tpsP95: rate(node, model, answers, 95), tpsP99: rate(node, model, answers, 99),
+          ttftP95: ttftAnswers ? latency(node, model, ttftAnswers, 95) : null,
+          ttftP99: ttftAnswers ? latency(node, model, ttftAnswers, 99) : null, trend: this.performance(node, model),
           answers, ttft: ttftAnswers ? latency(node, model, ttftAnswers) : null, ttftAnswers, last: Number(result['last']) });
       }
       this.#dirty.clear();
@@ -252,6 +267,7 @@ export class Store {
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM delivery WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM probe WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM availability WHERE end < ?').run(end);
       this.#db.prepare('DELETE FROM incident_log WHERE incident IN (SELECT id FROM incident WHERE closed < ?)').run(end);
       this.#db.prepare('DELETE FROM incident WHERE closed < ?').run(end);

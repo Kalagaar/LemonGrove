@@ -33,6 +33,9 @@ schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":
 | PUT settings/policy | Administrator | Replace one server's thresholds and automatic recovery policy. Returns settings. |
 | POST settings/maintenance | Administrator | Send node and action start, schedule, end or remove. Start and schedule take minutes, zone and optional note. Schedule also takes start and repeat (once, daily, weekly). Remove takes id. |
 | GET settings/health | Administrator | Process uptime in seconds, memory and disk bytes, database readiness, backup status and per-server collector counters |
+| GET settings/probes | Administrator | Latest 100 tests in items, optional node filter. Nodes list ready chat models, next due time and running state. |
+| PUT settings/performance | Administrator | Send node, deviation (0 or integer 10–90), minutes (0, 5, 15, 30, 60, 360 or 1440). For scheduled checks include model, url and confirm equal to the server name. Zero disables the respective feature. |
+| POST settings/probes | Administrator | Send kind (benchmark or synthetic), model and targets. Each target requires node, url and confirm equal to the server name. Up to three benchmark targets or one configured check. Returns items. |
 | GET settings/deliveries | Administrator | Latest 50 delivery attempts with more flag. Optional channel ID, failed=1 and before=ID filters. |
 | POST settings/deliveries/retry | Administrator | Send numeric delivery id. Only the latest failed test or a still-pending eligible incident can be retried. Returns ok with the outcome. |
 | GET settings/backups | Administrator | Managed names under files or null for in-memory storage, plus schedule, lastRun, lastBackup and busy |
@@ -41,6 +44,17 @@ schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":
 
 Viewer routes also allow anonymous access when the administrator has enabled it.
 Settings, backups, user management and command execution remain restricted.
+
+## Performance results
+
+`GET speeds` includes `tpsP95`, `tpsP99` (tokens/s), `ttftP95`, `ttftP99` (seconds) and
+`trend.speed` and `trend.latency` with recent and baseline medians and percent change when available.
+Latency percentiles use only reported nonnegative timings. See [sample criteria](../README.md#compare-servers).
+
+Test results use milliseconds for `duration` and `ttft`. A successful HTTP request to run tests
+can include individual failed or skipped results. Inspect each `outcome` and `reason`.
+`batch` correlates attempts. A missing completion token count is null. The console accepts
+only the built-in prompts. Synthetic checks and anomaly detection default to off.
 
 ## Monitoring policy example
 

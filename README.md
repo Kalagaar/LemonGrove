@@ -23,6 +23,7 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **Availability and incidents** with measured uptime, required model coverage, incident ownership and multi-channel notifications.
 - **Backup and restore** with manual or scheduled SQLite snapshots, verification and automatic rotation.
 - **Operations** with console health, storage, collector failures, delivery history and guarded retries.
+- **Performance** with comparable chat benchmarks, scheduled synthetic checks, anomaly alerts and P95/P99 metrics.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -112,11 +113,11 @@ capacity require manual review. Other resident models block automatic loads unle
 the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
 including pinned ones. Checks and commands are separate requests. External changes can race them.
 
-## Upgrading to 0.2.0
+## Upgrading to 0.3.0
 
 Keep a verified copy of your current database before upgrading. Lemon Grove uses SQLite
 `user_version` to apply pending migrations in a single transaction on startup. It upgrades
-unversioned databases automatically and refuses newer, unsupported schema versions. A migration
+unversioned and 0.2 databases automatically to schema version 3 and refuses newer, unsupported schema versions. A migration
 failure rolls back the transaction and stops startup. To roll back the release, use the previous
 application with the pre-upgrade copy. See the [release notes](CHANGELOG.md).
 
@@ -143,7 +144,7 @@ Only restore trusted files. Models and files stored on Lemonade servers are outs
 2. Stop the console, keep the original database and set `database` in `fleet.json` to the new path
    displayed by the console. For Docker use the path inside the container.
 3. Restart, sign in with an administrator account from the snapshot, check the server addresses and
-   re-enable any desired commands, recovery, anonymous viewing, notifications and scheduled backups. These start disabled.
+   re-enable any desired commands, recovery, anonymous viewing, notifications, synthetic checks and scheduled backups. These start disabled.
    To roll back, stop the console, point it at the original file and restart.
 
 For offline recovery or a custom destination, run these commands from the project directory.
@@ -177,15 +178,66 @@ processed a request whose acknowledgement was lost.
 ## Compare servers
 
 Open **Models → Compare servers** and select a model. Order by median generation speed, median
-time to first token, current queue for that model, or free GPU memory or RAM on the server.
+time to first token, P95 or P99 first-token latency, current queue for that model, or free GPU memory or RAM on the server.
 The inventory below still shows all models. Historical samples remain visible when a server goes
 offline or unloads the model. A dash means no measurement, including for unavailable live values.
 
 Each retained reading with at least 16 output tokens and positive speed counts once. When several
 answers finish together only the last has measurements. First-token times use the subset reporting
 a nonnegative duration. The table shows both sample counts and flags speeds based on fewer than
-five samples. Different prompts, settings and workloads can affect comparisons. The console sends
-no benchmark requests. On integrated GPUs the memory figures can describe shared resources.
+five samples. Different prompts, settings and workloads can affect comparisons. On integrated GPUs
+the memory figures can describe shared resources.
+
+P95 and P99 use the nearest rank, sorted from low to high. For example, P95 of 100 measurements
+is the 95th. A high latency percentile describes slow responses. A high tokens/s percentile
+describes fast generation. With fewer than 100 samples P99 is the maximum. All retained qualifying
+observations contribute to the percentiles. **Recent change** compares medians of the latest five
+samples and the previous twenty. Incomplete windows or a zero reference show a dash.
+
+## Benchmarks and synthetic checks
+
+Administrators can open **Settings → Performance** or follow the link from **Models**.
+All inference tests are opt-in. Enable commands on the intended servers and load a chat model first.
+The [Lemonade chat API](https://lemonade-server.ai/docs/api/openai/) receives one fixed streaming
+request per target. The test can use compute, compete with arriving traffic and reset idle timers.
+
+- **Run benchmark** compares the same model on one to three servers. Select the servers, review
+  their addresses and confirm. Each receives the same counting task at temperature zero with a
+  64-token output limit. A shared batch ID groups results. Compare equivalent hardware workloads,
+  model builds and settings. Prompt caching may affect repeated runs.
+- **Configure** selects one loaded chat model per server. Choose a check every 5, 15, 30, 60,
+  360 or 1440 minutes and type the server name. **Check now** runs the configured check once and
+  restarts its interval. The fixed prompt asks for OK with a 16-token limit. A complete stream with
+  visible text passes. This tests response availability, without scoring the meaning of the answer.
+  An HTTP error, timeout, malformed stream or empty reply opens a critical incident. A successful
+  check resolves it. Skips leave the incident unchanged. Disabling checks retires it.
+- The scheduler looks for due checks every 30 seconds. It runs one check after missed intervals.
+  Tests share the command lock and allow three concurrent servers. Manual attempts are limited to
+  one per server, model and test type per minute. High reported CPU, GPU or NPU use (85% or more),
+  busy models, queues, stale readings and maintenance prevent dispatch. The console rechecks
+  [loaded models](https://lemonade-server.ai/docs/api/lemonade/) immediately before sending.
+  The model can still change between that check and the request. The console cancels the client
+  request when maintenance begins or the 20-second inference timeout expires. A backend may
+  continue processing a cancelled request.
+- **Test history** shows the last 100 results, optionally filtered by server. The summary groups
+  those results by test type, model and server. Elapsed P95/P99 use successful runs. First token
+  is time to first nonblank text. Effective tokens/s divides reported completion tokens by
+  end-to-end time, including prompt and network overhead. Missing usage stays blank. The console
+  retains timings, counts, outcome and operator under the history policy and discards generated text.
+
+Live resource meters still reflect test activity. To isolate ordinary performance measurements,
+the collector excludes the target model's aggregate completion counters during a test and through
+the first fresh reading afterwards. Real requests sharing that interval are excluded too.
+
+## Anomaly alerts
+
+Under **Settings → Performance → Configure**, choose a deviation of 10–90%, or zero to turn alerts off.
+This passive feature works with commands disabled. For each server and model, a drop in median
+generation speed or increase in median first-token latency at or above the threshold opens a warning
+incident. Each metric requires 25 qualifying observations, including complete latency data for a
+latency alert. The incident keeps its original reference as the rolling window moves. A new measurement
+must bring the recent median within half the configured threshold to clear it. Incidents use the existing
+channel routing, acknowledgement and escalation settings.
 
 ## History
 
@@ -363,7 +415,7 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 
 ## Good to know
 
-- The console reads with `GET` and sends commands only when manually requested or authorized by a recovery policy. Your models keep answering if the console stops.
+- The console polls with `GET`. Inference tests and model commands require explicit activation. Your models keep answering if the console stops.
 - Lemonade counts a read of `/v1/slots` as a use of the model, which would keep idle models loaded. The console asks for
   it only while that model is already answering.
 - `/v1/slots` describes only the model used last, so the progress of a request is shown for that one. The others show
@@ -397,7 +449,7 @@ The TLS tests require the OpenSSL command-line tool on PATH.
 
 On Linux CI, add `--with-deps` to the browser installation command. Playwright is a development
 dependency. The runtime Docker image needs no browser. The UI tests cover login, desktop and mobile
-navigation, backup and restore, delivery retries, CSV download and incident management.
+navigation, backup and restore, delivery retries, CSV download, incident management, benchmarks and synthetic checks.
 
 ## Licence
 

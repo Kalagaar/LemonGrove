@@ -17,7 +17,8 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   const access = new Access(source);
   const session = await access.setup({ name: 'Ada', password: 'testing only', code: access.setupCode }, '', '');
   source.saveSettings({ servers: [{ id: 'a', name: 'A', url: 'http://localhost', apiKey: 'example', commands: true, alerts: [],
-    requiredModels: ['chat'], policy: { rules: [], recovery: { mode: 'pin', delay: 30, attempts: 2, shared: false } } }],
+    requiredModels: ['chat'], synthetic: { model: 'chat', minutes: 5, since: 1 },
+    policy: { rules: [], recovery: { mode: 'pin', delay: 30, attempts: 2, shared: false } } }],
     notify: true, openView: true, historyDays: 23, 'notified:slack:ops': [1],
     'notificationRetries:email:oncall': [2], 'notificationCooldowns:teams:a': [3] }, 1, []);
   source.addEvent(123, 'a', 'offline');
@@ -40,7 +41,7 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   const server = restored.setting<ServerConfig[]>('servers')![0]!;
   assert.equal(server.apiKey, 'example');
   assert.deepEqual(server.requiredModels, ['chat']);
-  assert.ok(!server.commands && !server.policy?.recovery);
+  assert.ok(!server.commands && !server.policy?.recovery && !server.synthetic);
   if (process.platform !== 'win32') assert.equal(statSync(destination).mode & 0o777, 0o600);
   await assert.rejects(copyDatabase('restore', copy, db), /new file/);
   assert.ok(access.visitor(session));

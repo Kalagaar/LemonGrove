@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Compare fixed chat workloads on up to three idle servers and inspect separate test history.
+- Schedule synthetic checks for a loaded chat model. Failures open critical incidents.
+- Detect slower generation and first-token regressions with configurable, per-server thresholds.
+- Show nearest-rank P95 and P99 for generation speed, first-token latency and successful test durations.
+- Upgrade SQLite to schema 3 and disable scheduled inference on restore.
+
 ## 0.2.0
 
 - Schedule verified SQLite backups daily or weekly in UTC. Rotate automatic copies separately from manual backups and catch up after downtime.
@@ -8,4 +16,4 @@
 - Upgrade unversioned databases transactionally to schema version 2. Restoring to a separate file disables automatic backups.
 - Run end-to-end Chromium tests locally and on GitHub Actions with simulated servers.
 
-Before upgrading, keep a verified copy of the database. See [upgrade and rollback instructions](README.md#upgrading-to-020).
+Before upgrading, keep a verified copy of the database. See [upgrade and rollback instructions](README.md#upgrading-to-030).

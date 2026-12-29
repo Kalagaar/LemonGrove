@@ -109,7 +109,9 @@ th,td{padding:9px 12px 9px 0;border-bottom:1px solid var(--line);white-space:now
 code{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;color:var(--ink2)}
 summary{cursor:pointer;color:var(--ink3);font-size:14px;padding:4px 0}
 .back{color:var(--ink2);display:inline-block;padding:6px 0}
-.settings{display:grid;grid-template-columns:180px 1fr;gap:28px;align-items:start}
+.settings{display:grid;grid-template-columns:180px minmax(0,1fr);gap:28px;align-items:start}
+.probe-history td{white-space:nowrap}.probe-history td:nth-child(4),.probe-history td:nth-child(5){white-space:normal;overflow-wrap:anywhere}
+.benchmark .acts{flex-wrap:wrap}.benchmark select{max-width:100%}
 .side{flex-direction:column;background:none;padding:0;gap:2px}.side a{display:flex;gap:10px;align-items:center;border-radius:10px;padding:9px 12px}.side a:hover{background:var(--s2)}
 #said{min-height:1.45em;margin:0}.bad{color:var(--bad)}.later{margin-top:28px}
 .btn.main{background:var(--acc);border-color:transparent;color:#000;font-weight:600}.btn.danger{border-color:var(--bad);color:var(--bad)}.btn:disabled{opacity:.35;cursor:default}

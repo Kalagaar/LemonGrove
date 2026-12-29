@@ -23,6 +23,8 @@ export interface ServerConfig {
   /** Managed by the console. Kept in settings, never exposed in public snapshots. */
   maintenance?: MaintenanceWindow[];
   policy?: Policy;
+  synthetic?: { model: string; minutes: number; since: number };
+  deviation?: number;
   apiKey?: string;
   /** Name of the environment variable that holds the key instead. */
   apiKeyEnv?: string;

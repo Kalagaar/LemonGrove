@@ -39,12 +39,30 @@ export class FakeLemonade {
   /** Routes that answer 500. */
   broken = new Set<string>();
   calls: { method: string; path: string }[] = [];
+  completions: Record<string, unknown>[] = [];
+  completionDelay = 0;
+  stream = [
+    { choices: [{ delta: { role: 'assistant' } }] },
+    { choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] },
+    { choices: [], usage: { completion_tokens: 2 } },
+  ].map((part) => 'data: ' + JSON.stringify(part) + '\n\n').join('') + 'data: [DONE]\n\n';
   #server: Server = createServer((req, res) => {
     const path = req.url ?? '';
     this.calls.push({ method: req.method ?? '', path });
     const send = (status: number, body: unknown): void => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
     if (this.apiKey && req.headers.authorization !== `Bearer ${this.apiKey}`) return send(401, { error: 'Invalid or missing API key' });
     if (this.broken.has(path)) return send(500, { error: 'broken' });
+    if (path === '/v1/chat/completions' && req.method === 'POST') {
+      let text = '';
+      req.on('data', (part) => { text += part; });
+      req.on('end', () => {
+        this.completions.push(JSON.parse(text));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(this.stream.slice(0, 9));
+        setTimeout(() => res.end(this.stream.slice(9)), this.completionDelay);
+      });
+      return;
+    }
     if (req.method === 'POST') { let text = ''; req.on('data', (part) => { text += part; }).on('end', () => void this.#order(path, JSON.parse(text), req.headers.authorization, send)); return; }
     if (path === '/metrics') { res.writeHead(200, { 'content-type': 'text/plain' }).end(this.#metrics()); return; }
     const recent = this.models.toSorted((a, b) => b.lastUse - a.lastUse)[0];

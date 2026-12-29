@@ -2,7 +2,7 @@ import { test as base, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
-import { FakeLemonade } from '../fake-lemonade.ts';
+import { FakeLemonade, model } from '../fake-lemonade.ts';
 import { parseConfig } from '../../src/config.ts';
 import { Fleet } from '../../src/collector.ts';
 import { Settings } from '../../src/settings.ts';
@@ -20,6 +20,8 @@ const test = base.extend({
     });
     await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
     const config = parseConfig({ servers: [{ id: 'alpha', name: 'Alpha', url: await fake.start(), requiredModels: ['chat'] }] });
+    fake.models = [model('assistant', { pinned: true })];
+    config.servers[0]!.commands = true;
     const store = new Store(info.outputPath('fleet.db'));
     const fleet = new Fleet(config, store);
     const settings = new Settings(store, fleet, config, {
@@ -110,4 +112,31 @@ test('mobile navigation, availability CSV and incident acknowledgement with a pr
   await expect(page.getByRole('dialog')).toContainText('Note · Check chat');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByText('acknowledged', { exact: true })).toBeVisible();
+});
+
+test('percentiles, confirmed benchmark and synthetic check with saved anomaly settings', async ({ page }) => {
+  await page.getByRole('link', { name: 'Models', exact: true }).click();
+  await expect(page.getByRole('columnheader', { name: 'P95 / P99 tokens/s' })).toBeVisible();
+  await page.getByRole('link', { name: 'Benchmarks and synthetic checks' }).click();
+  await page.getByText('Alpha', { exact: true }).and(page.locator('span')).click();
+  await page.getByRole('button', { name: 'Run benchmark' }).click();
+  await page.getByRole('button', { name: 'Start benchmark' }).click();
+  const results = page.getByRole('table', { name: 'Test results' });
+  await expect(results).toContainText('benchmark');
+  await expect(results).toContainText('passed');
+  await page.getByRole('button', { name: 'Configure Alpha' }).click();
+  await page.getByLabel(/Anomaly threshold/).fill('30');
+  await page.getByRole('combobox', { name: 'Synthetic check' }).selectOption('15');
+  await page.getByLabel('Type Alpha to confirm').fill('Alpha');
+  await page.getByRole('button', { name: 'Save performance' }).click();
+  await expect(page.getByText('Performance settings saved')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('cell', { name: '30%' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check now' }).click();
+  await page.getByRole('button', { name: 'Start check' }).click();
+  await expect(results).toContainText('synthetic');
+  await expect(results.getByRole('cell', { name: 'passed' })).toHaveCount(2);
+  const summary = page.getByRole('table', { name: 'Test summary' });
+  await expect(summary.getByRole('cell', { name: '1 / 1' })).toHaveCount(2);
+  await expect(summary.getByRole('columnheader', { name: 'P95 / P99 elapsed' })).toBeVisible();
 });

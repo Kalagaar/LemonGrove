@@ -50,6 +50,10 @@ export class IncidentCenter {
     } else this.#open.delete(k);
   }
 
+  reference(node: string, model: string, rule: Warning['rule']): number | undefined {
+    return this.#open.get(JSON.stringify([node, rule, model]))?.baseline;
+  }
+
   sync(fleet: Fleet): void {
     const { t, nodes } = fleet.snapshot();
     const active = new Map<string, Entry>();

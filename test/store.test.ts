@@ -6,6 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { Store } from '../src/store.ts';
 
+const tails = (tps: number, ttft: number | null) => ({
+  tpsP95: tps, tpsP99: tps, ttftP95: ttft, ttftP99: ttft, trend: { speed: null, latency: null },
+});
+
 test('opens a database made before the work meters, keeps its history and averages the new ones', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-'));
   try {
@@ -54,7 +58,7 @@ test('comparison uses one measurement per reading, separates models and refreshe
   add('a', 'other', 2, 0);
   const original = store.speeds();
   assert.equal(original.length, 3);
-  assert.deepEqual(original[0], { node: 'a', model: 'chat', typical: 50, best: 60, answers: 3, ttft: 1.2, ttftAnswers: 2, last: day });
+  assert.deepEqual(original[0], { node: 'a', model: 'chat', typical: 50, best: 60, answers: 3, ttft: 1.2, ttftAnswers: 2, ...tails(60, 2), last: day });
   assert.equal(original[2]!.ttft, 0);
   add('a', 'chat', 30, 0.6, day * 2);
   const updated = store.speeds();
@@ -62,7 +66,7 @@ test('comparison uses one measurement per reading, separates models and refreshe
   assert.equal(updated[1]!.typical, 70);
   store.historyDays = 1;
   store.compact(3 * day);
-  assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 30, best: 30, answers: 1, ttft: 0.6, ttftAnswers: 1, last: 2 * day }]);
+  assert.deepEqual(store.speeds(), [{ node: 'a', model: 'chat', typical: 30, best: 30, answers: 1, ttft: 0.6, ttftAnswers: 1, ...tails(30, 0.6), last: 2 * day }]);
 });
 
 test('indexed medians match independently sorted values including ties, missing latency and short replies', (t) => {
@@ -81,6 +85,9 @@ test('indexed medians match independently sorted values including ties, missing 
   };
   const speed = store.speeds()[0]!;
   assert.deepEqual([speed.typical, speed.ttft, speed.answers, speed.ttftAnswers], [median(rates), median(times), rates.length, times.length]);
+  const rank = (v: number[], p: number) => v[Math.ceil(v.length * p / 100) - 1];
+  assert.deepEqual([speed.tpsP95, speed.tpsP99, speed.ttftP95, speed.ttftP99],
+    [rank(rates, 95), rank(rates, 99), rank(times, 95), rank(times, 99)]);
 });
 
 test('the speed of a model is the median of its real answers on one server', () => {
@@ -93,8 +100,8 @@ test('the speed of a model is the median of its real answers on one server', () 
   answer('b', 'chat', 10, 16);
   answer('b', 'chat', 20, 100);
   assert.deepEqual(store.speeds(), [
-    { node: 'a', model: 'chat', typical: 50, best: 90, answers: 3, ttft: null, ttftAnswers: 0, last: 1 },
-    { node: 'b', model: 'chat', typical: 15, best: 20, answers: 2, ttft: null, ttftAnswers: 0, last: 1 },
+    { node: 'a', model: 'chat', typical: 50, best: 90, answers: 3, ttft: null, ttftAnswers: 0, ...tails(90, null), last: 1 },
+    { node: 'b', model: 'chat', typical: 15, best: 20, answers: 2, ttft: null, ttftAnswers: 0, ...tails(20, null), last: 1 },
   ]);
   store.close();
 });

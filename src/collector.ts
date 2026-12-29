@@ -1,6 +1,8 @@
 import { request as plainRequest } from 'node:http';
 import { newestVersion, warnings, type Warning } from './alerts.ts';
 import { Thresholds, type Performance } from './policy.ts';
+import { ModelSignals, type Kind } from './performance.ts';
+import { infer } from './inference.ts';
 import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
@@ -50,7 +52,7 @@ export function readProgress(slots: unknown): Progress | null {
 }
 
 /** A model in a server's memory, as far as making room for another one is concerned. */
-export interface Resident { name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
+export interface Resident { name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
 export interface OnDisk { name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
 /** Models that load nothing by themselves, or something else. */
 const NOT_LOADABLE = /^(collection\.|cloud$)/;
@@ -66,17 +68,24 @@ export class NodeCollector {
   #thresholds = new Thresholds();
   #performance: Performance = { speed: null, ttft: null };
   readonly recoveryIssues = new Map<string, Warning>();
+  readonly signals = new ModelSignals();
+  get synthetic() { return this.#server.synthetic; }
+  matches(url: unknown) { return this.#server.url === url; }
+  #testing = new Map<string, number>();
   cooldown(rule: string): number { return this.#server.policy?.rules.find((r) => r.metric === rule)?.cooldown ?? 0; }
   get recovery() { return this.#server.policy?.recovery; }
   get fresh(): boolean {
     return this.observed && this.state.online && !this.readings.consecutive && Date.now() - (this.state.lastSeen ?? 0) <= this.#pollMs * 2 + TIMEOUT_MS;
   }
   tracks(w: Warning): boolean {
+    if (w.rule === 'synthetic') return !!this.synthetic && this.synthetic.model === w.model;
+    if (w.rule === 'slowdown' || w.rule === 'latency') return !!this.#server.deviation;
     if (w.rule === 'required') return this.state.requiredModels.includes(w.model ?? '');
     if (w.rule === 'recovery') return !!this.recovery && this.state.requiredModels.includes(w.model ?? '');
     return this.state.alerts.some((a) => a === w.rule) || !!this.#server.policy?.rules.some((r) => r.metric === w.rule);
   }
   canResolve(w: Warning): boolean {
+    if (w.rule === 'synthetic' || w.rule === 'slowdown' || w.rule === 'latency') return this.signals.resolved(w);
     if (w.rule === 'recovery') return this.state.models.some((m) => m.name === w.model && (this.recovery?.mode !== 'pin' || m.pinned));
     if (w.rule === 'required') return this.state.models.some((m) => m.name === w.model);
     return this.state.alerts.some((a) => a === w.rule) || this.#thresholds.clearFor(w.rule);
@@ -86,7 +95,7 @@ export class NodeCollector {
     if (!this.state.online) return defaults;
     const custom = this.#server.policy?.rules.some((r) => r.metric === 'required');
     const result = custom ? defaults.filter((w) => w.rule !== 'required') : defaults;
-    result.push(...this.recoveryIssues.values());
+    result.push(...this.recoveryIssues.values(), ...this.signals.warnings());
     return result.concat(this.#thresholds.warnings());
   }
   #store: Store;
@@ -119,6 +128,8 @@ export class NodeCollector {
   /** False when the server must be read afresh, as it is another one or needs another key. */
   reconfigure(server: ServerConfig, pollSeconds: number): boolean {
     if (server.url !== this.#server.url || server.apiKey !== this.#server.apiKey) return false;
+    if (server.synthetic?.model !== this.synthetic?.model) this.signals.reset('synthetic');
+    if (!server.deviation) this.signals.reset('anomaly');
     if (this.#server.policy !== server.policy || JSON.stringify(this.state.requiredModels) !== JSON.stringify(server.requiredModels ?? [])) {
       this.#thresholds.reset();
       this.recoveryIssues.clear();
@@ -147,6 +158,7 @@ export class NodeCollector {
     }
     catch (e) { console.error('Could not record maintenance for', this.state.id, e); }
     this.#until = until;
+    this.signals.reset();
     if (ended) this.#epoch++;
     this.#thresholds.reset();
     this.recoveryIssues.clear();
@@ -160,12 +172,20 @@ export class NodeCollector {
       places: Object.fromEntries(Object.entries(obj(health['max_models'])).filter(([, v]) => num(v) !== null)),
       loaded: list(health['all_models_loaded']).map(obj).filter((m) => str(m['model_name'])).map((m) => ({
         name: m['model_name'], type: str(m['type']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', device: str(m['device']) ?? '', pinned: m['pinned'] === true,
-        busy: m['is_busy'] === true, lastUse: num(m['last_use']) ?? 0, helper: (str(m['residency_class']) ?? 'standard') !== 'standard',
+        busy: m['is_busy'] === true || m['backend_health'] === 'busy',
+        ready: m['status'] === 'ready' && m['is_busy'] === false && m['backend_health'] !== 'busy',
+        lastUse: num(m['last_use']) ?? 0, helper: (str(m['residency_class']) ?? 'standard') !== 'standard',
       })),
     };
   }
 
-  /** The only requests that change something on a Lemonade server. `fetch` gives up after five minutes, a load may not. */
+  async inference(model: string, kind: Kind, signal: AbortSignal) {
+    this.#testing.set(model, Infinity);
+    try { return await infer(this.#server.url, this.#server.apiKey, model, kind, signal); }
+    finally { this.#testing.set(model, this.#now()); }
+  }
+
+  /** Model management commands. `fetch` gives up after five minutes, a load may not. */
   order(path: '/v1/load' | '/v1/unload' | '/internal/pin', body: { model_name: string; pinned?: boolean }, timeout: number): Promise<void> {
     const url = new URL(this.#server.url + path);
     const data = JSON.stringify(body);
@@ -241,6 +261,7 @@ export class NodeCollector {
     const s = this.state;
     s.version = str(health['version']);
     this.#performance = { speed: null, ttft: null };
+    this.#readingEpoch = started;
     this.#readModels(t, loaded, samples, recent, progress);
     s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']), read: total(s.models.map((m) => m.readRate)), requests: total(s.models.map((m) => m.running + (m.waiting ?? 0))) };
     s.gpuCapacity = gpus;
@@ -251,7 +272,6 @@ export class NodeCollector {
     s.error = null;
     s.lastSeen = t;
     this.#lastPoll = t;
-    this.#readingEpoch = started;
     this.#everPolled = true;
     if (this.observed && !this.maintenance(t).until) this.#thresholds.sample(s, this.#server.policy?.rules ?? [], t, this.#performance);
     this.#store.addMeters(s.id, t, s.meters);
@@ -335,19 +355,32 @@ export class NodeCollector {
     if (!samples.length) return finished;
     const before = this.#counted;
     this.#counted = new Map(before);
+    // Lemonade reports only the last completion for a polling interval. Never attribute a
+    // possibly mixed observation to real traffic. Resume after a fresh counter baseline.
+    const resynced = new Set<string>();
     for (const c of counters) {
       const key = JSON.stringify(c.labels);
       this.#counted.set(key, c.value);
+      const model = c.labels['model_name']!;
+      const ended = this.#testing.get(model);
+      if (ended !== undefined) {
+        if (t > ended) resynced.add(model);
+        continue;
+      }
       const count = before ? growth(before.get(key) ?? 0, c.value) : 0;
       if (count === 0) continue;
-      const model = c.labels['model_name']!;
       const last = (name: string): number | null => samples.find((x) => x.name === name && JSON.stringify(x.labels) === key)?.value ?? null;
       finished.set(model, (finished.get(model) ?? 0) + count);
       const speed = last('lemonade_model_tokens_per_second'), ttft = last('lemonade_model_time_to_first_token_seconds');
       if (speed != null && speed > 0 && (last('lemonade_model_output_tokens') ?? 0) >= 16) this.#performance.speed = Math.min(this.#performance.speed ?? Infinity, speed);
       if (ttft != null && ttft >= 0) this.#performance.ttft = Math.max(this.#performance.ttft ?? 0, ttft);
       this.#store.addRequest({ t, node: this.state.id, model, count, promptTokens: last('lemonade_model_prompt_tokens'), outputTokens: last('lemonade_model_output_tokens'), tps: speed, ttft });
+      if (this.#server.deviation && this.#readingEpoch === this.#epoch && !this.#until && !this.maintenance(t).until &&
+          speed != null && speed > 0 && (last('lemonade_model_output_tokens') ?? 0) >= 16) {
+        this.signals.observe(this.#store, this.state.id, model, this.#server.deviation, ttft != null && ttft >= 0);
+      }
     }
+    for (const model of resynced) this.#testing.delete(model);
     return finished;
   }
 
@@ -427,6 +460,7 @@ function catalogType(labels: string[]): string {
 }
 
 export class Fleet {
+  readonly busy = new Set<string>();
   nodes: NodeCollector[] = [];
   readonly store: Store;
   #listeners = new Set<() => void>();
