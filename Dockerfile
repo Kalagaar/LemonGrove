@@ -1,6 +1,6 @@
 FROM node:24-alpine
 WORKDIR /app
-COPY package.json ./
+COPY package.json LICENSE.md ./
 COPY src ./src
 COPY web ./web
 RUN mkdir data && chown node:node data

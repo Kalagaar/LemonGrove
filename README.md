@@ -1,9 +1,13 @@
-# Lemonade Fleet
+# Lemon-Tree
 
 A web console that shows several [Lemonade](https://github.com/lemonade-sdk/lemonade) servers in one place: what is
 running, where, and how. This is an independent project, not affiliated with Lemonade's authors.
 
 It can also load, unload and pin models, on the servers where you allow it. Early development.
+
+![The first page, with simulated servers](docs/fleet.png)
+
+Free for any noncommercial use; for commercial use, ask for a licence: see [Licence](#licence).
 
 ## What it shows
 
@@ -48,6 +52,8 @@ With Docker, start from `compose.example.yaml`.
 
 ## Commands
 
+![Loading a model, with its effects shown first](docs/load.png)
+
 At first the console only reads. To load, unload and pin models from it, edit the server in **Settings, Servers** and
 turn its commands on; then use the buttons in the server's page. Only administrators see them.
 
@@ -82,7 +88,7 @@ An administrator can also let anyone look without logging in. Changing anything 
 An administrator can give a new password to who lost theirs. If the only administrator lost it, run this on the machine:
 
     node src/recover.ts fleet.json <name>
-    docker compose exec lemonade-fleet node src/recover.ts /config/fleet.json <name>    # with Docker
+    docker compose exec lemon-tree node src/recover.ts /config/fleet.json <name>    # with Docker
 
 ### HTTPS
 
@@ -91,7 +97,7 @@ same port; who still types `http://` is sent to `https://`. Without a certificat
 
     mkdir -m 700 tls
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 800 -keyout tls/fleet.key -out tls/fleet.crt \
-      -subj "/CN=Lemonade Fleet" -addext "subjectAltName=IP:192.0.2.5" -addext "basicConstraints=critical,CA:FALSE" \
+      -subj "/CN=Lemon-Tree" -addext "subjectAltName=IP:192.0.2.5" -addext "basicConstraints=critical,CA:FALSE" \
       -addext "extendedKeyUsage=serverAuth"
 
 Then write `"tls": { "cert": "tls/fleet.crt", "key": "tls/fleet.key" }` in the configuration. With Docker, mount the folder and
@@ -129,3 +135,16 @@ Browsers send a site's cookies to every port of the same host: do not share the 
 
     npm ci
     npm run check    # type check and tests
+
+## Licence
+
+Copyright 2026 Kalagaar. Lemon-Tree is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may use, change
+and share it for any noncommercial purpose, such as at home, for study or research, or in a school, a charity or a public
+institution. The source is public, but this is not an open source licence as the Open Source Initiative defines it.
+
+**Any commercial use needs a separate, paid licence**: inside a company, in a product or in a service. To ask for one, open
+an issue titled "Commercial licence"; do not write anything confidential there.
+
+By proposing a change you agree that it is published under this licence, and that the author may also license it commercially.
+
+Lemonade is a project of its own authors, under its own licence. Lemon-Tree contains none of its code.

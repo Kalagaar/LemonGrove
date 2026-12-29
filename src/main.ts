@@ -21,7 +21,7 @@ const settings = new Settings(store, fleet, config);
 const access = new Access(store);
 const app = createApp(fleet, config.allowedHosts, settings, access, tls);
 app.listen(config.port, config.host, () => {
-  console.log(`Lemonade Fleet reads ${fleet.nodes.length} server(s): ${tls ? 'https' : 'http'}://${config.host}:${config.port}`);
+  console.log(`Lemon-Tree reads ${fleet.nodes.length} server(s): ${tls ? 'https' : 'http'}://${config.host}:${config.port}`);
   if (tls) console.log(`The certificate is valid until ${tls.until.toISOString().slice(0, 10)}. After replacing it, restart the console.`);
   if (!settings.fromFile && config.servers.length) console.log(`The servers come from the settings in ${config.database}; the ones in ${path} are no longer read.`);
   if (access.setupCode) console.log(`No user yet. Open the page and create the first one with this code: ${access.setupCode}`);
