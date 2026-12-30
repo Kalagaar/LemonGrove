@@ -191,3 +191,20 @@ test('release checks use only the upstream URL, cache successful results and ret
   assert.equal(updateStatus('v2026.10.0', '2026.10.0'), 'Current');
   assert.equal(updateStatus('dev', '2026.10.0'), 'Unknown');
 });
+
+test('the inventory ignores a disk total that drifts, and records a disk that was replaced', async (t) => {
+  const { fake, fleet, store } = await setup(t);
+  // A model that arrives makes the console read the system information again.
+  const poll = async (total: number) => {
+    fake.info = { model_storage: { free_bytes: 10, total_bytes: total } };
+    fake.models.push(model('m' + total));
+    await fleet.nodes[0]!.poll();
+  };
+  const sizes = () => store.inventory('a').map((r) => r.data.diskTotal);
+  await poll(1_604_990_271_488);
+  await poll(1_604_989_222_912);
+  await poll(1_604_998_660_096);
+  assert.deepEqual(sizes(), [1_604_990_271_488]);
+  await poll(2_000_000_000_000);
+  assert.deepEqual(sizes(), [2_000_000_000_000, 1_604_990_271_488]);
+});

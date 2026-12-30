@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Inventory history no longer records the small changes in total disk space that pooled filesystems such as ZFS report all the time.
+
 ## 0.4.0
 
 - Group and tag servers, then filter the fleet dashboard and inventory.

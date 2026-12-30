@@ -149,9 +149,11 @@ export class Store {
   }
 
   recordInventory(node: string, t: number, data: Inventory): void {
-    const encoded = JSON.stringify(data);
-    const last = this.#db.prepare('SELECT data FROM inventory WHERE node=? ORDER BY id DESC LIMIT 1').get(node);
-    if (last?.['data'] !== encoded) this.#db.prepare('INSERT INTO inventory(node,t,data) VALUES(?,?,?)').run(node, t, encoded);
+    const last = this.inventory(node, 1)[0]?.data;
+    // On a pooled filesystem such as ZFS the total moves with every write elsewhere in the pool. That is not new hardware.
+    const steady = last?.diskTotal && data.diskTotal && Math.abs(data.diskTotal - last.diskTotal) <= last.diskTotal * 0.05;
+    const encoded = JSON.stringify(steady ? { ...data, diskTotal: last.diskTotal } : data);
+    if (JSON.stringify(last) !== encoded) this.#db.prepare('INSERT INTO inventory(node,t,data) VALUES(?,?,?)').run(node, t, encoded);
   }
 
   inventory(node: string, limit = 10) {
