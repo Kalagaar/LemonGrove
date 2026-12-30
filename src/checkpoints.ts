@@ -1,3 +1,4 @@
+import { requirement } from './hardware.ts';
 import { repositories } from './agent-client.ts';
 import type { Route } from './placement.ts';
 
@@ -51,6 +52,7 @@ export function checkpoints(data: unknown, routes: Route[], typeOf: (labels: str
       main.file.format === 'gguf' ? 'single' : 'unsupported';
     const route = routes.find(r => r.model === model);
     return [{ path, routeMatches: !!route && main?.raw === route.link,
+      ...requirement(safe(m.recipe) ?? 'unknown', m.recipe_options),
       model, type: typeOf(Array.isArray(m.labels) ? m.labels : []), recipe: safe(m.recipe) ?? 'unknown',
       sizeGb: typeof m.size === 'number' && Number.isFinite(m.size) && m.size > 0 ? m.size : null,
       repo, revision: main?.revision ?? null, state, files }];

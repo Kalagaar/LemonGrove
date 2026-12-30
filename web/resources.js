@@ -190,7 +190,7 @@ export function modelDetails(root, data, name, open) {
   dialog.setAttribute('aria-labelledby','model-title');
   dialog.innerHTML = `<div class="resource-line"><h2 id="model-title">${esc(name)}</h2><button class="btn" data-close>Close</button></div>
     ${data.stale ? '<p class="warn">Stale inventory</p>' : ''}
-    ${m ? facts([['Recipe',m.recipe],['Size estimate',m.sizeGb == null ? null : m.sizeGb + ' GB'],['Repository',m.repo],
+    ${m ? facts([['Recipe',m.recipe],['Runtime',m.hardware?.reason || m.hardware?.state],['Size estimate',m.sizeGb == null ? null : m.sizeGb + ' GB'],['Repository',m.repo],
       ['Revision',m.revision],['File set',m.state],['Location',m.location],['Evidence',m.locationSource],
       ['Loaded',flag(m.loaded)],['Required',flag(m.required)],['Mapping',flag(m.mapped)]]) +
       '<h3>Checkpoint files</h3>' + (list(m.files.map(f => [f.role,f.format,f.parts ? 'part '+f.shard+' of '+f.parts : '',

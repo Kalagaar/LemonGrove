@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { backendCatalog } from '../src/specs.ts';
 import { Fleet } from '../src/collector.ts';
 import { parseConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
 import { Probes } from '../src/probes.ts';
 import { Models, comparePlacement } from '../src/models.ts';
+
+const recipes = {
+  llamacpp: { backends: { cpu: { state: 'installed' } } },
+  strata: { backends: { system: { state: 'installed' } } },
+};
 
 test('placement requires matched repeated measurements and accounts for copy time', () => {
   const sample = (location: string, duration: number, profile = 'MoE') => ({
@@ -35,6 +41,7 @@ test('server owned downloads recheck capacity, permissions and volume, with no a
   const job = { type: 'model', id: 'model:chat', status: 'downloading', model_name: 'chat', running: true };
   n.downloads = async () => running ? [job] : [];
   n.storageFree = async () => free;
+  n.backendCatalog = async () => backendCatalog({ recipes });
   n.modelLibrary = async () => [{ name: 'chat', type: 'llm', size: 2, recipe: 'llamacpp', installed: false, pinned: false, eligible: true }];
   n.backendRequest = async (path, data) => { sent.push([path, data]); return job; };
   await assert.rejects(service.request(input, 'admin'), /permission/i);
@@ -77,7 +84,7 @@ test('model catalog, job transport and placement benchmark work through the coll
       { id: 'away', downloaded: false, recipe: 'llamacpp', size: 1, checkpoint: 'org/away:q4' },
       { id: 'user.x', downloaded: false, recipe: 'llamacpp', size: 1 },
     ] });
-    if (path === '/v1/system-info') return Response.json({ model_storage: { free_bytes: 10e9 } });
+    if (path === '/v1/system-info') return Response.json({ recipes, model_storage: { free_bytes: 10e9 } });
     if (path === '/v1/downloads') return Response.json([]);
     if (path === '/v1/pull') {
       assert.deepEqual(JSON.parse(String(init.body)), { model_name: 'away', stream: true, subscribe: false, do_not_upgrade: true });
@@ -145,6 +152,7 @@ test('after restart the download watcher checks the catalog and never resubmits 
   Object.defineProperty(n, 'fresh', { get: () => true });
   let installed = false, pulls = 0;
   n.storageFree = async () => 10e9;
+  n.backendCatalog = async () => backendCatalog({ recipes });
   n.modelLibrary = async () => [{ name: 'chat', type: 'llm', size: 2, recipe: 'llamacpp', installed, pinned: false, eligible: !installed }];
   n.downloads = async () => [];
   n.backendRequest = async () => {
@@ -170,6 +178,8 @@ test('temporary llama.cpp context and parallel slots must match the reviewed mem
   const commands = new Commands(fleet);
   const n = fleet.nodes[0]!;
   n.residents = async () => ({ loaded: [], places: { llm: 1 } });
+  Object.defineProperty(n, 'fresh', { value: true });
+  n.backendCatalog = async () => backendCatalog({ recipes });
   n.diskModels = async () => [{ name: 'chat', recipe: 'llamacpp', sizeGb: 1, type: 'llm', loadable: true, pinned: false, npu: false }];
   const sent: unknown[] = [];
   n.order = async (_, data) => { sent.push(data); };
@@ -215,6 +225,7 @@ test('repository policy checks every checkpoint and refuses stale eligibility at
   Object.defineProperties(n,{ fresh: { value: true }, modelDownloads: { value: true } });
   const service = new Models(fleet,new Probes(fleet),[],bindings([{ node: 'alpha', url, repositories: ['org/chat'] }]));
   let allowed = true;
+  n.backendCatalog = async () => backendCatalog({ recipes });
   n.modelLibrary = async () => [{ name: 'chat', type: 'llm', size: 2, recipe: 'llamacpp', installed: false,
     pinned: false, eligible: true, repositories: allowed ? ['org/chat'] : ['org/chat','org/eyes'] }];
   n.storageFree = async () => 10e9;
@@ -250,6 +261,7 @@ test('inventory projects known fields and rejects linked, mapped, mixed and ambi
   assert.equal(result.agent.moves,false);
   assert(!JSON.stringify(result).includes('not-for-ui'));
   let name = 'org/chat';
+  n.backendCatalog = async () => backendCatalog({ recipes });
   n.modelLibrary = async () => [{ name: 'away', type: 'llm', size: 2, recipe: 'llamacpp', installed: false,
     pinned: false, eligible: true, repositories: [name] }];
   n.storageFree = async () => 10e9;

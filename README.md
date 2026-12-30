@@ -164,6 +164,16 @@ For llama.cpp chat models the load dialog accepts temporary context and parallel
 overrides. The preview shows the values and the extra memory risk. Leaving them empty
 preserves the server defaults.
 
+## Upgrading to 0.9.0
+
+No database migration or new runtime dependency is needed. Agents remain optional.
+Existing agent trust and download permissions are unchanged. Keep your private binding file mounted read-only across upgrades.
+
+- **Settings → Storage** records model folders in the console. Reuse a volume ID for a physical capacity pool, a root ID for the same cache, and give each server its own absolute path and access mode. Use distinct IDs for independent disks. Review the draft, then save. Removing an entry forgets the declaration only. Backups include these paths, so keep them private.
+- A server's existing model volume ID remains an independent declaration. The registry does not change it, select a download target, create directories or grant access. Even a matching agent volume cannot verify a typed path. Filtered and mixed views can expose different repositories. Conflicting capacities are withheld.
+- **Settings → Profiles** compares example or custom targets with currently reported llama.cpp chat launch options. Unknown values stay unknown. Refresh for a new snapshot. No model is reloaded and no target is persisted.
+- Hardware-aware choices depend on fresh runtime evidence for the selected server. Use **Installed** for the full on-disk list or **Runtime diagnostics** to review excluded variants. A manual required-model name is a monitoring reference. Loads must still pass the server checks. Hardware support and enough free memory are separate requirements.
+
 ## Upgrading to 0.8.0
 
 The database stays at schema 6. No new credentials, mounts, storage agents or grants are required.

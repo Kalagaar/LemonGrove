@@ -1,4 +1,5 @@
 import type { Fleet, NodeCollector } from './collector.ts';
+import { compatibility } from './hardware.ts';
 import type { BackendTask } from './backend-log.ts';
 import type { Backend } from './specs.ts';
 import { Refused } from './settings.ts';
@@ -16,6 +17,7 @@ function allowed(node: NodeCollector) {
   if (node.retired || !node.backendCommands) throw new Refused('Enable backend management in Servers first');
   if (node.maintenance(Date.now()).until) throw new Refused('In maintenance');
   if (!node.state.online) throw new Refused('Server offline');
+  if (!node.fresh) throw new Refused('Refresh stale server inventory');
 }
 function comparable(node: NodeCollector, checkLoad = true) {
   if (!node.state.commands) throw new Refused('Enable model commands for comparisons');
@@ -66,9 +68,9 @@ export class Backends {
       nodes: this.#fleet.nodes.map((n) => ({
         id: n.state.id, name: n.state.name, online: n.state.online, enabled: n.backendCommands, commands: n.state.commands,
         group: n.state.group, tags: n.state.tags, ...n.backends,
-        models: n.catalog.filter((m) => m.type === 'llm' && m.loadable &&
-          n.backends.items.filter((b) => b.recipe === m.recipe && usable(b)).length >= 2)
-          .map(({ name, recipe }) => ({ name, recipe })),
+        verified: !!n.runtimes,
+        models: n.choices().filter(m => m.type === 'llm' && m.backends.length >= 2)
+          .map(({ name, recipe, backends }) => ({ name, recipe, backends })),
       })),
       active: [...this.#active.values()].map(({ task }) => task),
       history: this.#fleet.store.backends.list(id),
@@ -87,11 +89,12 @@ export class Backends {
       comparable(node);
       if (typeof model !== 'string' || !model.trim() || !Array.isArray(backends) || backends.length < 2 ||
           backends.length > 3 || new Set(backends).size !== backends.length) throw new Refused('Choose a model and two or three different backends');
-      const disk = (await node.diskModels()).find((m) => m.name === model && m.loadable && m.type === 'llm');
+      const matches = (await node.diskModels()).filter(m => m.name === model);
+      const disk = matches.length === 1 && matches[0]?.type === 'llm' && matches[0].loadable ? matches[0] : null;
       if (!disk) throw new Refused('Choose a downloaded chat model');
       const entries = backends.map((key) => {
         const b = items.find((item) => item.recipe === disk.recipe && item.backend === key && usable(item));
-        if (!b) throw new Refused('Choose installed, up-to-date backends for this model');
+        if (!b || !compatibility(disk, items).choices.includes(b.backend)) throw new Refused('Choose installed, up-to-date backends for this model');
         return b;
       });
       if ((await node.residents()).loaded.length) throw new Refused('Use an empty test server. Unload resident models first');
@@ -113,11 +116,12 @@ export class Backends {
         try {
           const meta = await node.backendRequest('/v1/install/dry-run', { recipe, backend });
           if (meta['supported'] === false) throw new Refused('Unsupported architecture');
+          if (meta['supported'] !== true) throw new Refused('Cannot verify package support. Refresh the catalog');
           const asset = [meta['repo'], meta['version'], meta['filename']].filter((v) => typeof v === 'string').join(' · ');
           if (asset) effects.push('Package · ' + asset.slice(0, 400));
         } catch (e) {
           if (e instanceof Refused) throw e;
-          effects.push('Package preview unavailable. Lemonade will resolve the package.');
+          throw new Refused('Package preview unavailable. Refresh before installing');
         }
       }
     }
@@ -253,8 +257,9 @@ export class Backends {
     for (const entry of entries) {
       valid(true);
       const catalog = await node.backendCatalog();
+      const matches = (await node.diskModels()).filter(m => m.name === model);
       if (!catalog.items.some((b) => b.recipe === entry.recipe && b.backend === entry.backend && usable(b) && b.version === entry.version) ||
-          !(await node.diskModels()).some((m) => m.name === model && m.recipe === entry.recipe && m.type === 'llm' && m.loadable) ||
+          matches.length !== 1 || !matches.some(m => m.recipe === entry.recipe && m.type === 'llm' && compatibility(m, catalog.items).choices.includes(entry.backend)) ||
           (await node.residents()).loaded.length) throw new Refused('Model, backend or server occupancy changed');
       valid();
       task.detail = 'Testing ' + entry.backend;

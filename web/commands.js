@@ -11,7 +11,7 @@ const YES = { load: 'Load', unload: 'Unload', pin: 'Pin in memory', unpin: 'Unpi
 /** Tells what a command would do, as the server is now, and sends it only after a yes to exactly that. */
 export async function commandDialog(node, action, model, done) {
   const d = dialog(`<form class="fields" autocomplete="off"><h2>${TITLE[action]} ${esc(node.name)}</h2>
-    ${action === 'load' ? '<label>Model<select name="model" required><option value="">Reading the list…</option></select><span class="sub">Only models already on disk. Lemonade may fetch a runtime on load.</span></label><label>Backend<select name="backend"><option value="">Server default</option></select></label>' : `<p class="who"><b>${esc(model)}</b></p>`}
+    ${action === 'load' ? '<label>Model<select name="model" required><option value="">Reading the list…</option></select><span class="sub">Only downloaded models with a verified installed runtime.</span></label><label>Backend<select name="backend"><option value="">Server default</option></select></label>' : `<p class="who"><b>${esc(model)}</b></p>`}
     ${action === 'load' ? '<details data-options hidden><summary>Temporary llama.cpp options</summary><label>Context tokens per slot<input name="ctx_size" type="number" min="1" max="1048576" placeholder="Server default"></label><label>Parallel requests<input name="parallel_requests" type="number" min="1" max="32" placeholder="Server default"></label></details>' : ''}
     <div class="plan" aria-live="polite"></div>
     ${action === 'load' ? '<label class="line"><input type="checkbox" name="pinned"> Pin it: Lemonade does not unload it by itself</label>' : ''}
@@ -67,7 +67,7 @@ export async function commandDialog(node, action, model, done) {
   try { ({ models } = await send('GET', `api/commands?node=${encodeURIComponent(node.id)}`)); } catch (e) { said.textContent = `▲ ${e.message}`; }
   const other = models.filter((m) => !TYPES.some(([t]) => t === m.type));
   const group = (label, items) => (items.length ? `<optgroup label="${label}">${items.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.sizeGb === null ? '' : ` (${m.sizeGb.toFixed(1)} GB)`}</option>`).join('')}</optgroup>` : '');
-  list.innerHTML = `<option value="">${models.length ? 'Choose a model' : 'No other model on its disk'}</option>${TYPES.map(([t, label]) => group(label, models.filter((m) => m.type === t))).join('')}${group('Other', other)}`;
+  list.innerHTML = `<option value="">${models.length ? 'Choose a model' : 'No verified models. Refresh the server catalog.'}</option>${TYPES.map(([t, label]) => group(label, models.filter((m) => m.type === t))).join('')}${group('Other', other)}`;
   list.onchange = () => {
     const choice = models.find((m) => m.name === list.value);
     const advanced = $('[data-options]', d);

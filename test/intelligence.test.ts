@@ -39,6 +39,8 @@ function fixture(t: TestContext, data: unknown[], reports = [report()]) {
     calls.push(path);
     assert.equal(init?.method ?? 'GET','GET');
     if (path === url + '/v1/models?include_paths=true') return Response.json({ data });
+    if (path === url + '/v1/models') return Response.json({ data });
+    if (path === url + '/v1/system-info') return Response.json({ recipes: { llamacpp: { backends: { cpu: { state: 'installed' } } } } });
     if (path === url + '/v1/downloads') return Response.json([]);
     throw Error('do-not-emit');
   });
@@ -69,7 +71,7 @@ test('storage intelligence groups shared IDs, preserves local volumes and isolat
   assert.equal(calls.filter(x => x === 'inventory').length,2);
   const inspect = await service.request({ ...input, action: 'inspect', intelligence: true },'admin') as {intelligence: typeof result};
   assert.deepEqual(inspect.intelligence.models,result.models);
-  assert(calls.every(x => ['inventory',url+'/v1/models?include_paths=true',url+'/v1/downloads'].includes(x)));
+  assert(calls.every(x => ['inventory',url+'/v1/models?include_paths=true',url+'/v1/downloads',url+'/v1/system-info'].includes(x)));
   b.shared.total = 20e9;
   assert.equal((await read()).volumes.find(v => v.id === 'pool')?.conflict,true);
 });

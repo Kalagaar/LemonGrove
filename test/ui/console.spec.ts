@@ -10,10 +10,11 @@ import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
 
-const test = base.extend<{ backendLab: boolean; resourceLab: boolean }>({
+const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean }>({
+  hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
   backendLab: [false, { option: true }],
-  page: async ({ page, backendLab, resourceLab }, use, info) => {
+  page: async ({ page, backendLab, resourceLab, hardwareLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -35,6 +36,13 @@ const test = base.extend<{ backendLab: boolean; resourceLab: boolean }>({
       fake.models = [];
       config.servers[0]!.requiredModels = [];
       config.servers[0]!.backendCommands = true;
+    }
+    if (hardwareLab) {
+      fake.testBackends();
+      fake.models = [];
+      fake.onDisk.push(...['cuda','rocm','cpu'].map(backend => ({ id: 'only-' + backend, labels: ['chat'],
+        size: 2, recipe: 'llamacpp', recipe_options: { llamacpp_backend: backend } })));
+      config.servers[0]!.requiredModels = ['only-cuda'];
     }
     const store = new Store(info.outputPath('fleet.db'));
     const fleet = new Fleet(config, store);
@@ -231,6 +239,80 @@ test('fleet management previews, filters, compares and reapplies a template', as
   await page.getByLabel('Filter by group').selectOption('Lab');
   await page.getByLabel('Filter by tag').selectOption('gpu');
   await expect(page.locator('[data-node="alpha"]')).toBeVisible();
+});
+
+test.describe('Hardware choices', () => {
+  test.use({ hardwareLab: true });
+
+  test('preserves an unsupported requirement and offers only verified loads', async ({ page }) => {
+    await page.goto(new URL('/#settings-servers', page.url()).href);
+    await page.locator('[data-id="alpha"] [data-edit]').first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('[name=requiredModels]')).toHaveValue('only-cuda');
+    await expect(dialog).toContainText('Unverified references');
+    await expect(dialog.locator('[data-suggest] option')).toHaveText(['Add from this server…', 'chat', 'only-cpu']);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await page.goto(new URL('/#node-alpha', page.url()).href);
+    await page.getByRole('button', { name: 'Load a model' }).click();
+    await dialog.locator('[name=model]').selectOption('only-cpu');
+    await expect(dialog.locator('[name=model] option')).toHaveCount(3);
+    await expect(dialog.locator('[name=backend] option')).toHaveText(['Server default', 'cpu']);
+  });
+
+  test('library hides incompatible variants while preserving the installed inventory', async ({page}) => {
+    await page.goto(new URL('/#models',page.url()).href);
+    const tools = page.locator('#model-tools');
+    const choices = tools.locator('[data-rows]');
+    await expect(choices).toContainText('only-cpu');
+    await expect(choices).not.toContainText('only-cuda');
+    const state = tools.getByLabel('Model state');
+    await state.selectOption({label:'Runtime diagnostics'});
+    await expect(choices).toContainText('only-cuda');
+    await expect(choices).not.toContainText('only-cpu');
+    await state.selectOption({label:'Installed'});
+    await expect(choices).toContainText('only-cuda');
+    await expect(choices).toContainText('only-cpu');
+    await page.goto(new URL('/#backends',page.url()).href);
+    await expect(page.locator('[data-state]')).not.toContainText('Unsupported');
+  });
+
+  test('bulk loads drop choices outside the selected intersection before preview', async ({ page }) => {
+    await page.route('**/api/settings/management', async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.servers.push({ ...data.servers[0], id: 'other', name: 'Other', loadable: ['chat'] });
+      await route.fulfill({ json: data });
+    });
+    await page.goto(new URL('/#settings-management', page.url()).href);
+    const rows = page.getByRole('table', { name: 'Fleet inventory' });
+    await rows.locator('input[value=alpha]').check();
+    await page.locator('[name=operation]').selectOption('model');
+    const picker = page.locator('[data-command-model] select');
+    await picker.selectOption('only-cpu');
+    await rows.locator('input[value=other]').check();
+    await expect(picker).toHaveValue('');
+    await expect(picker.locator('option')).toHaveText(['Choose a verified model…', 'chat']);
+    await expect(page.locator('[data-exclusions]')).toContainText('only-cpu');
+  });
+
+  test('runtime diagnostics keep unsupported evidence and a target change clears an invalid choice', async ({ page }) => {
+    await page.route('**/api/settings/backends*', async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.nodes.push({ ...data.nodes[0], id: 'other', name: 'Other', verified: false, models: [] });
+      await route.fulfill({ json: data });
+    });
+    await page.goto(new URL('/#backends', page.url()).href);
+    const runtime = page.locator('[data-key]');
+    await runtime.selectOption('llamacpp:rocm');
+    await expect(runtime).not.toContainText('cuda');
+    await page.getByText('Runtime diagnostics').click();
+    await expect(page.locator('[data-excluded]')).toContainText('llamacpp:cuda');
+    await page.locator('[data-node-filter]').selectOption('other');
+    await expect(runtime).toHaveValue('');
+    await expect(runtime.locator('option')).toHaveCount(1);
+    await expect(page.locator('[data-excluded]')).toContainText('Unverified');
+  });
 });
 
 test.describe('Backend lab', () => {
@@ -441,4 +523,44 @@ test.describe('resource intelligence', () => {
     await expect(tools).toContainText('Not measured');
     expect(commands).toEqual([]);
   });
+});
+test('Storage registry previews, saves and removes metadata without changing a server', async ({page}) => {
+  await page.getByRole('link',{name:'Settings'}).click();
+  await page.getByRole('link',{name:'Storage',exact:true}).click();
+  const panel = page.locator('#section');
+  await panel.getByRole('button',{name:'Add mapping'}).click();
+  await panel.getByLabel('Volume ID').fill('pool');
+  await panel.getByLabel('Cache root ID').fill('hub');
+  await panel.getByLabel('Mapped server').selectOption({label:'Alpha'});
+  await panel.getByLabel('Folder on server').fill('/srv/models');
+  await panel.getByRole('button',{name:'Preview mapping'}).click();
+  await expect(panel).toContainText('Preview only');
+  await panel.getByRole('button',{name:'Save registry'}).click();
+  await expect(panel).toContainText('Registry saved');
+  await page.reload();
+  await expect(panel).toContainText('/srv/models');
+  await expect(panel).toContainText('Declared only');
+  await page.setViewportSize({width:390,height:844});
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await panel.getByRole('button',{name:'Remove',exact:true}).click();
+  await panel.getByRole('button',{name:'Save registry'}).click();
+  await expect(panel).toContainText('Revision 2');
+  await expect(panel).not.toContainText('/srv/models');
+});
+
+test('Configuration profiles compare launch values locally without issuing orders', async ({page}) => {
+  const commands: string[] = [];
+  page.on('request',req => { if (req.method() !== 'GET') commands.push(req.method()); });
+  await page.getByRole('link',{name:'Settings'}).click();
+  await page.getByRole('link',{name:'Profiles',exact:true}).click();
+  const panel = page.locator('#section');
+  await expect(panel).toContainText('assistant');
+  await panel.getByRole('combobox',{name:'Profile',exact:true}).selectOption({label:'Long context'});
+  await expect(panel).toContainText('4096 → 16384');
+  await expect(panel).toContainText('Unknown');
+  await panel.getByLabel('Context tokens').fill('2048');
+  await expect(panel).toContainText('-2048 to target');
+  await panel.getByLabel('Parallel requests').fill('0');
+  await expect(panel).toContainText('Enter a valid context');
+  expect(commands).toEqual([]);
 });

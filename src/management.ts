@@ -81,6 +81,9 @@ export class Management {
       const history = this.#fleet.store.inventory(s.id);
       const installed = version ?? history[0]?.data.version ?? null;
       return {
+        choices: s.choices,
+        loadable: s.commands ? this.#fleet.nodes[i]!.choices().map(m => m.name).filter(name =>
+          !this.#fleet.nodes[i]!.state.models.some(m => m.name === name)) : [],
         id: s.id, name: s.name, group: s.group, tags: s.tags, online, installed, history,
         update: updateStatus(installed, release.version), profile: profile(s),
         local: { commands: !!s.commands, recovery: s.policy?.recovery ?? null,

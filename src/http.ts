@@ -7,6 +7,7 @@ import { Commands } from './commands.ts';
 import { Management } from './management.ts';
 import { bindings } from './agent-client.ts';
 import { Models } from './models.ts';
+import { profiles, saveRegistry, storageOverview } from './planning.ts';
 import { parseRoutes } from './placement.ts';
 import { Probes } from './probes.ts';
 import { Snapshots } from './snapshots.ts';
@@ -30,6 +31,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
   '/management.js': ['management.js', 'text/javascript; charset=utf-8'],
   '/backends.js': ['backends.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
@@ -90,8 +92,8 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const probes = new Probes(fleet);
   const manifest = process.env['LEMON_GROVE_PLACEMENT'];
   const agents = process.env['LEMON_GROVE_AGENTS'];
-  const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [],
-    agents ? bindings(JSON.parse(readFileSync(agents, 'utf8'))) : undefined);
+  const bound = agents ? bindings(JSON.parse(readFileSync(agents, 'utf8'))) : undefined;
+  const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [], bound);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
@@ -164,6 +166,8 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'POST /api/settings/updates': await body(req); return management.check();
       case 'POST /api/settings/backends/control': await management.backends.control(await body(req), v.name); return ok;
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
+      case 'POST /api/settings/storage': await body(req); return storageOverview(fleet, bound);
+      case 'PUT /api/settings/storage': return saveRegistry(fleet, await body(req), v.name);
       case 'POST /api/settings/models': return models.request(await body(req), v.name);
       case 'POST /api/settings/probes': return { items: await probes.run(await body(req), v.name) };
       case 'PUT /api/settings/backups': {
@@ -248,11 +252,13 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       if (url.pathname.startsWith('/api/') && !mayLook(v)) return json(res, { error: v ? 'Choose your own password first' : 'Log in first' }, v ? 403 : 401);
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
+        case '/api/settings/profiles':
         case '/api/settings/management':
         case '/api/settings/backends':
         case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': case '/api/settings/probes': {
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
           if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
+          if (url.pathname === '/api/settings/profiles') return json(res, { servers: profiles(fleet) });
           if (url.pathname === '/api/settings/management') return json(res, management.view());
           if (url.pathname === '/api/settings/backends') return json(res, management.backends.view(url.searchParams.get('node') ?? ''));
           if (url.pathname === '/api/settings/probes') return json(res, probes.view(url.searchParams.get('node') ?? ''));

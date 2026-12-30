@@ -52,6 +52,8 @@ test('distribution refuses missing permission and loaded models, then verifies a
   const n = fleet.nodes[0]!;
   let loaded = true, matches = false;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/v1/system-info')) return Response.json({ recipes: { llamacpp: { backends: { cpu: { state: 'installed' } } } } });
+    if (url.endsWith('/v1/models')) return Response.json({ data: [{ id: 'chat', downloaded: true, recipe: 'llamacpp' }] });
     if (url.endsWith('/v1/models?include_paths=true')) return Response.json({ data: [
       { id: 'chat', downloaded: true, checkpoint_status: [
         { type: 'main', present: true, path: matches ? join(dir, 'route.gguf') : join(dir, 'other.gguf') },

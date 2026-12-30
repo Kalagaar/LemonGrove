@@ -45,9 +45,10 @@ function fields(operation, templates) {
     <span class="sub">Replaces both fields. Empty fields clear existing labels.</span>`;
   if (operation === 'template') return `<label>Apply template<select name="template" required>${options(templates.map((t) => t.name))}</select></label>`;
   if (operation === 'required') return `<label>Required models<textarea name="models" rows="3" placeholder="One exact name per line"></textarea></label>
+    <label>Common choices<select data-common></select></label>
     <span class="sub">Replaces the list. A change disables recovery.</span>`;
   if (operation === 'model') return `<label>Command<select name="action"><option>load</option><option>unload</option><option>pin</option><option>unpin</option></select></label>
-    <label>Model<input name="model" required maxlength="256"></label><span class="sub">Up to 10 servers. Commands run independently. Servers in maintenance are skipped.</span>`;
+    <label data-command-model>Model<select name="model" required></select></label><span class="sub">Up to 10 servers. Commands run independently. Servers in maintenance are skipped.</span>`;
   if (operation === 'end') return 'End current maintenance on all selected servers. Future windows are kept.';
   return `${operation === 'schedule' ? `<label>Local start<input name="start" type="datetime-local" required></label>
     <label>Repeat<select name="repeat"><option>once</option><option>daily</option><option>weekly</option></select></label>` : ''}
@@ -123,6 +124,7 @@ export async function managementView(box, ask, dialog, message = '') {
     all.indeterminate = n > 0 && n < total;
     get('[data-count]').textContent = `${n} of ${total} selected`;
     batch.querySelector('button').disabled = n === 0;
+    common();
   };
   function render() {
     const group = get('[data-group]').value, tag = get('[data-tag]').value;
@@ -139,7 +141,42 @@ export async function managementView(box, ask, dialog, message = '') {
   get('tbody').onchange = count;
   render();
   const operation = batch.elements.operation;
-  operation.onchange = () => { get('[data-fields]').innerHTML = fields(operation.value, templates); };
+  function common() {
+    const required = get('[data-common]');
+    const command = get('[data-command-model]');
+    if (!required && !command) return;
+    if (command && batch.elements.action.value !== 'load') {
+      command.innerHTML = 'Model<input name="model" required maxlength="256">';
+      get('[data-exclusions]')?.remove();
+      return;
+    }
+    const ids = selected();
+    const groups = servers.filter(s => ids.includes(s.id)).map(s => required ? s.choices : s.loadable);
+    const commonNames = (groups[0] ?? []).filter(name => groups.every(group => group.includes(name)));
+    const excluded = [...new Set(groups.flat())].filter(name => !commonNames.includes(name));
+    if (command) command.innerHTML = 'Model<select name="model" required></select>';
+    const list = required || batch.elements.model;
+    list.innerHTML = '<option value="">Choose a verified model…</option>' + options(commonNames);
+    get('[data-exclusions]')?.remove();
+    const note = document.createElement('span');
+    note.dataset.exclusions = '';
+    note.className = 'sub';
+    note.textContent = !ids.length ? 'Select servers first.' :
+      'Verified on all targets · ' + commonNames.length + '. Excluded for runtime, inventory or command prerequisites · ' +
+      (excluded.join(', ') || 'None');
+    list.parentElement.after(note);
+    if (required) required.onchange = () => {
+      const field = batch.elements.models;
+      if (required.value) field.value = [...new Set([...lines(field.value, '\n'), required.value])].join('\n');
+      required.value = '';
+    };
+  }
+  operation.onchange = () => {
+    get('[data-fields]').innerHTML = fields(operation.value, templates);
+    const action = get('[name=action]');
+    if (action) action.onchange = common;
+    common();
+  };
   operation.onchange();
   batch.onsubmit = async (e) => {
     e.preventDefault();

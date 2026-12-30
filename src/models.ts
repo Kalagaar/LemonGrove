@@ -1,3 +1,4 @@
+import { compatibility } from './hardware.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { countersDelta } from './agent-storage.ts';
 import { inspectAgent, reviewedPlan, readResult, type Binding, type Call } from './agent-client.ts';
@@ -110,8 +111,20 @@ export class Models {
     const routes = this.#routes.filter(r => r.node === id && n.matches(r.url));
     const binding = this.#agents?.find(b => b.node === id && n.matches(b.url));
     const call = binding?.call;
+    const inferenceNode = () => {
+      // A volume groups downloads. The writer's hardware says nothing about a peer's runtime.
+      const target = input.inferenceNode === undefined || input.inferenceNode === id ? n :
+        this.#fleet.nodes.find(peer => peer.state.id === input.inferenceNode && !!n.modelVolume &&
+          peer.modelVolume === n.modelVolume && peer.matches(input.inferenceUrl));
+      if (!target) throw new Refused('Refresh inference server and download volume');
+      return target;
+    };
     const library = async () => {
-      const rows = await n.modelLibrary();
+      const target = inferenceNode();
+      const [rows, remote, runtimes] = await Promise.all([
+        n.modelLibrary(), target === n ? null : target.modelLibrary().catch(() => []),
+        target.backendCatalog().catch(() => null),
+      ]);
       const report = call ? await inspectAgent(call,id).catch(() => null) : null;
       const allowed = (repo: string) => {
         if (!binding?.repositories.includes(repo)) return false;
@@ -121,10 +134,23 @@ export class Models {
           !report.models.some(m => m.repo.toLowerCase() === key) &&
           !report.entries.some(e => e.repo.toLowerCase() === key && (e.linked || e.location !== 'shared'));
       };
-      return rows.map(({ repositories, ...item }) => {
+      const variants = new Map<string, typeof rows[number] | null>();
+      for (const row of remote ?? rows) variants.set(row.name, variants.has(row.name) ? null : row);
+      const seen = new Set<string>(), ambiguous = new Set<string>();
+      for (const row of rows) {
+        if (seen.has(row.name)) ambiguous.add(row.name);
+        seen.add(row.name);
+      }
+      return rows.map(({ repositories, variantKey, ...item }) => {
+        const variant = variants.get(item.name);
+        const same = variant && !ambiguous.has(item.name) && (!remote || (repositories?.length &&
+          variantKey && variantKey === variant.variantKey && variant.recipe === item.recipe &&
+          variant.size === item.size && variant.type === item.type && variant.requiredBackend === item.requiredBackend &&
+          JSON.stringify(variant.repositories) === JSON.stringify(repositories)));
+        const hardware = compatibility(variant ?? item, same && target.fresh && !target.retired ? runtimes?.items ?? null : null);
         const blocked = item.eligible && !!this.#agents && !(repositories?.length && repositories.every(allowed) &&
           !report?.models.some(m => m.model === item.name));
-        return { ...item, eligible: item.eligible && !blocked, blocked };
+        return { ...item, hardware, eligible: item.eligible && !blocked && hardware.state === 'ready', blocked };
       });
     };
     const route = routes.find(r => r.model === model);
@@ -161,12 +187,16 @@ export class Models {
       return { ...available, ...(extra ? { intelligence: extra } : {}), storage, audit, comparisons, move: this.#moves.get(id) ?? null, watching: this.#watch.has(id) };
     }
     try {
+      const verifyRuntime = async () => {
+        if (!await n.verifyModel(String(model)).catch(() => false)) throw new Refused('Refresh model and backend compatibility');
+      };
       if (action === 'cachePlan' && call && !routes.length && typeof model === 'string') {
         const report = await inspectAgent(call,id);
         if (!timely(report) || !n.fresh) throw new Refused('Stale server or agent inventory');
         if (report.kind !== 'view' || report.truncated || !report.models.some(m => m.model === model)) {
           throw new Refused('Check agent inventory and mapping');
         }
+        await verifyRuntime();
         const plan = await reviewedPlan(call,model);
         if (!timely(report) || !n.fresh || n.retired || !n.matches(input.url)) throw new Refused('Stale placement plan');
         return plan;
@@ -203,6 +233,7 @@ export class Models {
             if (!timely(report)) throw new Refused('Stale agent inventory');
             if (report.truncated || !(action === 'read' ? report.reads : report.moves) ||
                 !report.models.some(m => m.model === model && m.location !== 'unknown')) throw new Refused('Check agent permissions');
+            if (action === 'switch') await verifyRuntime();
             if ((await n.residents()).loaded.length || (await n.downloads()).some(j => j.running !== false)) {
               throw new Refused('An idle server with no loaded models is required');
             }
@@ -263,6 +294,7 @@ export class Models {
           const target = input.target;
           if (!route || (target !== 'local' && target !== 'shared')) throw new Refused('No managed route');
           const recheck = async () => {
+            await verifyRuntime();
             if (!await n.usesCheckpoint(model, route.link)) throw new Refused('The checkpoint does not match the managed link');
             const residents = await n.residents();
             valid();
@@ -315,6 +347,7 @@ export class Models {
           const free = await n.storageFree();
           if (free === null || free < entry.size * 1e9) throw new Refused('Insufficient or unknown free space');
           permission();
+          if (!inferenceNode().fresh) throw new Refused('Refresh inference server');
           log('requested');
           result = await n.backendRequest('/v1/pull', { model_name: model, stream: true, subscribe: false, do_not_upgrade: true });
         } else {

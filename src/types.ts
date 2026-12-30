@@ -64,6 +64,7 @@ export interface LoadedModel {
   pinned: boolean;
   busy: boolean;
   contextTokens: number | null;
+  launchOptions?: { context: number | null; parallel: number | null };
   memoryGb: number | null;
   launch: string[];
   /** Seconds since the last use we saw happen; null until we see one. */

@@ -1,4 +1,5 @@
 import type { Fleet, NodeCollector, OnDisk, Resident } from './collector.ts';
+import { compatibility } from './hardware.ts';
 import { Refused } from './settings.ts';
 import { RecoveryMonitor, AUTOMATIC } from './recovery.ts';
 import type { Recovery } from './policy.ts';
@@ -64,9 +65,8 @@ export class Commands {
     const node = this.#node(id);
     const loaded = new Set(node.state.models.map((m) => m.name));
     return {
-      models: node.catalog.filter((m) => m.loadable && !loaded.has(m.name)).map(({ name, type, sizeGb, pinned, recipe }) => ({
-        name, type, sizeGb, pinned, recipe, backends: node.backends.items.filter((b) =>
-          b.recipe === recipe && b.selectable && b.state === 'installed').map((b) => b.backend),
+      models: node.choices().filter(m => !loaded.has(m.name)).map(({ name, type, sizeGb, pinned, recipe, backends }) => ({
+        name, type, sizeGb, pinned, recipe, backends,
       })),
       recent: this.#fleet.store.commands(id, 20),
     };
@@ -241,9 +241,11 @@ export class Commands {
       const saved = disk.find((m) => m.name === model);
       if (!saved) return no(`${model} is not on the disk of ${s.name}`);
       if (!saved.loadable) return no(`${model} is not a model that can be loaded by itself`);
+      const catalog = await node.backendCatalog().catch(() => null);
+      const decision = compatibility(saved, node.fresh && disk.filter(m => m.name === model).length === 1 ? catalog?.items ?? null : null);
+      if (decision.state !== 'ready') return no(decision.reason);
       if (backend) {
-        const catalog = await node.backendCatalog().catch(() => null);
-        if (!catalog?.items.some((b) => b.recipe === saved.recipe && b.backend === backend && b.selectable && b.state === 'installed')) {
+        if (!decision.choices.includes(backend)) {
           return no('This backend is not installed and selectable for the model');
         }
         plan.recipe = saved.recipe;

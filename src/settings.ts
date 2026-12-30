@@ -10,7 +10,7 @@ export class Refused extends Error {}
 type Obj = Record<string, unknown>;
 const MAX_SERVERS = 50;
 
-export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
+export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment'; choices: string[] }
 export interface SettingsView { asOf: number; servers: ServerView[]; pollSeconds: number; historyDays: number; notifications: ReturnType<Notifications['view']>; changes: { t: number; what: string; who: string | null }[] }
 
 export function profile(s: ServerConfig) {
@@ -52,7 +52,7 @@ export class Settings {
     return {
       asOf: now,
       servers: this.#servers.map(({ apiKey, apiKeyEnv, maintenance, ...s }) => ({
-        ...s, key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none',
+        ...s, choices: this.#fleet.nodes.find(n => n.state.id === s.id)?.requiredChoices() ?? [], key: apiKeyEnv ? 'environment' : apiKey ? 'saved' : 'none',
         maintenance: (maintenance ?? []).flatMap((w) => {
           const current = occurrence(w, now);
           return current ? [{ ...w, start: current.start }] : [];
@@ -61,6 +61,20 @@ export class Settings {
       pollSeconds: this.#pollSeconds, historyDays: this.#historyDays, changes: this.#store.changes(20),
       notifications: this.notifications.view(),
     };
+  }
+
+  // Unregistered names are monitoring references only (including offline provisioning).
+  // Recovery independently re-reads both catalogs before every load.
+  #requirements(server: ServerConfig, names: string[] = []) {
+    const node = this.#fleet.nodes.find(n => n.state.id === server.id);
+    if (!node) return;
+    const verified = new Set(node.requiredChoices());
+    for (const name of names) {
+      if (server.requiredModels?.includes(name) || verified.has(name)) continue;
+      if (node.catalog.some(m => m.name === name) || node.state.models.some(m => m.name === name)) {
+        throw new Refused('Unverified runtime for ' + name + '. Refresh model inventory');
+      }
+    }
   }
 
   revision = 0;
@@ -114,6 +128,7 @@ export class Settings {
               next.policy = { ...server.policy, rules: template.rules };
               next.requiredModels = template.requiredModels;
             } else next.requiredModels = parseRequiredModels(input['requiredModels']);
+            this.#requirements(server, next.requiredModels);
             const before = profile(server), after = profile(next);
             for (const key of Object.keys(before) as (keyof Profile)[]) describe(key, before[key], after[key]);
             if (JSON.stringify(before.requiredModels) === JSON.stringify(after.requiredModels)) {
@@ -187,7 +202,7 @@ export class Settings {
     if (minutes) {
       const node = this.#fleet.nodes.find((n) => n.state.id === s.id);
       if (!s.commands || url !== s.url || confirm !== s.name || typeof model !== 'string' ||
-          !node?.state.models.some((m) => m.name === model && m.type === 'llm')) {
+          !node?.canCheck(model)) {
         throw new Refused('Enable commands, select a loaded chat model and confirm the server name');
       }
       updated.synthetic = s.synthetic?.model === model && s.synthetic.minutes === minutes
@@ -219,6 +234,7 @@ export class Settings {
   update(id: string, input: Obj, who?: string): void {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
+    this.#requirements(old, now.requiredModels);
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
     const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands', 'backendCommands', 'modelDownloads', 'modelPlacement', 'modelVolume'] as const)
       .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]))

@@ -39,9 +39,11 @@ export async function backendView(box, ask, dialog, initial = '') {
     <label>Server<select data-node-filter><option value="">All servers</option>${serverOptions}</select></label>
     <label>Group<select data-group><option value="">All groups</option>${options(nodes.map((n) => n.group))}</select></label>
     <label>Tag<select data-tag><option value="">All tags</option>${options(nodes.flatMap((n) => n.tags ?? []))}</select></label>
-    <label>Runtime<select data-key><option value="">All backends</option>${options(nodes.flatMap((n) => n.items.map(key)))}</select></label>
-    <label>State<select data-state><option value="">All states</option>${Object.entries(labels).map(([v, name]) => `<option value="${v}">${name}</option>`).join('')}</select></label></div>
+    <label>Runtime<select data-key><option value="">All backends</option></select></label>
+    <label>State<select data-state><option value="">All states</option>${Object.entries(labels).filter(([v]) => !['unsupported','action_required'].includes(v)).map(([v, name]) => `<option value="${v}">${name}</option>`).join('')}</select></label></div>
     <p class="sub">Enable backend management under <a href="#settings-servers">Servers → Edit</a>. For bulk actions choose a runtime and action, then select up to ten servers. Preview checks each server again.</p>
+    <details><summary>Runtime diagnostics</summary><div data-excluded class="sub"></div></details>
+    <span class="sub" data-coverage></span>
     <div class="scroll"><table aria-label="Backend catalog"><thead><tr><th>Server</th><th>Runtime</th><th>State</th><th>Actions</th></tr></thead><tbody data-catalog></tbody></table></div>
     <div class="acts"><label class="line"><input type="checkbox" data-all>Select eligible</label>
       <select aria-label="Bulk action" data-action><option value="install">Install</option><option value="update">Update</option><option value="uninstall">Uninstall</option></select>
@@ -82,13 +84,25 @@ export async function backendView(box, ask, dialog, initial = '') {
   }
   function catalog() {
     const group = get('[data-group]').value, tag = get('[data-tag]').value, state = get('[data-state]').value;
-    const rows = [];
-    for (const n of data.nodes) {
-      if ((filter.value && filter.value !== n.id) || (group && group !== n.group) || (tag && !n.tags?.includes(tag))) continue;
+    const rows = [], excluded = [];
+    const scope = data.nodes.filter(n => (!filter.value || filter.value === n.id) &&
+      (!group || group === n.group) && (!tag || n.tags?.includes(tag)));
+    const offered = (n, b) => n.verified && b.state !== 'unsupported' && b.state !== 'action_required' &&
+      (!state || b.state === state) && actions(b).length;
+    const last = runtime.value;
+    const keys = scope.flatMap(n => n.items.filter(b => offered(n,b)).map(key));
+    runtime.innerHTML = '<option value="">All backends</option>' + options(keys);
+    if (keys.includes(last)) runtime.value = last;
+    for (const n of scope) {
       const note = !n.online ? 'Offline' : !n.enabled ? 'Read only' : n.blocked ? 'Downloads disabled' : '';
       if (!n.items.length) rows.push(`<tr><td>${esc(n.name)}</td><td colspan="3">${note || 'No catalog reported'}</td></tr>`);
       for (const b of n.items) {
-        if ((runtime.value && key(b) !== runtime.value) || (state && b.state !== state)) continue;
+        if (!offered(n,b)) {
+          if (!state || state === b.state) excluded.push(n.name + ' · ' + key(b) + ' · ' +
+            (n.verified ? [labels[b.state], b.message, b.action].filter(Boolean).join(' · ') : 'Unverified. Refresh inventory.'));
+          continue;
+        }
+        if (runtime.value && key(b) !== runtime.value) continue;
         const eligible = n.online && n.enabled ? actions(b).filter((a) => !n.blocked || a === 'uninstall') : [];
         const info = [b.version, b.format, b.tier, b.publisher].filter(Boolean).join(' · ');
         rows.push(`<tr><td><label class="line"><input type="checkbox" data-row value="${n.id}" ${runtime.value && eligible.includes(action.value) ? '' : 'disabled'}>${esc(n.name)}</label>
@@ -98,6 +112,12 @@ export async function backendView(box, ask, dialog, initial = '') {
           <td><div class="acts">${eligible.map((a) => `<button class="btn ${a === 'uninstall' ? 'danger' : ''}" data-single="${a}" data-id="${n.id}" data-runtime="${esc(key(b))}">${title[a]}</button>`).join('')}</div></td></tr>`);
       }
     }
+    const skipped = scope.filter(n => !n.verified || !n.enabled || !n.items.some(b =>
+      offered(n,b) && key(b) === runtime.value && actions(b).includes(action.value) &&
+      (!n.blocked || action.value === 'uninstall')));
+    get('[data-coverage]').textContent = runtime.value && skipped.length ?
+      'Excluded for runtime, state or permission · ' + skipped.map(n => n.name).join(', ') : '';
+    get('[data-excluded]').textContent = excluded.join(' / ') || 'No excluded runtimes in this view.';
     get('[data-catalog]').innerHTML = rows.join('') || '<tr><td colspan="4">No matching backends</td></tr>';
     count();
   }
@@ -115,8 +135,8 @@ export async function backendView(box, ask, dialog, initial = '') {
   for (const s of [runtime, action, get('[data-state]'), get('[data-tag]'), get('[data-group]')]) s.onchange = catalog;
   function choices() {
     const n = data.nodes.find((s) => s.id === testNode.value);
-    const recipe = n?.models.find((m) => m.name === model.value)?.recipe;
-    const backends = n?.items.filter((b) => b.recipe === recipe && b.state === 'installed' && b.selectable && b.backend !== 'system') ?? [];
+    const variant = n?.models.find(m => m.name === model.value);
+    const backends = n?.items.filter(b => b.recipe === variant?.recipe && variant.backends.includes(b.backend)) ?? [];
     get('[data-choices]').innerHTML = backends.map((b) =>
       `<label class="line"><input type="checkbox" value="${esc(b.backend)}">${esc(b.backend)}</label>`).join('') || 'No downloaded chat model with two installed backends';
     get('[data-compare]').disabled = !n?.online || !n.enabled || !n.commands || backends.length < 2;

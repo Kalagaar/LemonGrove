@@ -23,13 +23,14 @@ function summary(items, name) {
 }
 
 function configure(s, models, dialog, saved) {
-  const names = [...new Set([...models, ...(s.synthetic ? [s.synthetic.model] : [])])];
+  const names = [...new Set(models)];
   const d = dialog(`<form class="fields"><h2>${esc(s.name)} · Performance</h2>
     <label>Anomaly threshold (%)<input type="number" name="deviation" min="0" max="90" value="${s.deviation ?? 0}" required>
       <span class="sub">Use 10–90% for slower generation or higher first-token latency. Zero disables these alerts.</span></label>
     <label>Synthetic check<select name="minutes"><option value="0">Off</option>
       ${[5,15,30,60,360,1440].map((n) => `<option value="${n}">Every ${n} min</option>`).join('')}</select></label>
     <div class="fields" data-check>
+      ${s.synthetic && !names.includes(s.synthetic.model) ? '<span class="warn">Unavailable check · ' + esc(s.synthetic.model) + '. Disable it or select another model.</span>' : ''}
       <label>Chat model<select name="model">${options(names)}</select></label>
       <div class="sub">Sends a fixed prompt for up to 16 output tokens. A failed check opens a critical incident. Activity can delay idle unloading.</div>
       <label>Type ${esc(s.name)} to confirm<input name="confirm" autocomplete="off"></label>
@@ -38,12 +39,12 @@ function configure(s, models, dialog, saved) {
     <div role="alert" class="bad"></div><div class="acts"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn main">Save performance</button></div>
     </form>`);
   const form = d.querySelector('form'), f = form.elements;
-  f.minutes.disabled = !s.commands || !names.length;
+  f.minutes.disabled = !s.synthetic && (!s.commands || !names.length);
   f.minutes.value = s.synthetic?.minutes ?? 0;
   if (s.synthetic) f.model.value = s.synthetic.model;
   f.minutes.onchange = () => {
     d.querySelector('[data-check]').hidden = f.minutes.value === '0';
-    f.confirm.required = f.minutes.value !== '0';
+    f.model.required = f.confirm.required = f.minutes.value !== '0';
   };
   f.minutes.onchange();
   form.onsubmit = async (e) => {

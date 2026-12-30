@@ -132,6 +132,7 @@ for (const revoke of [true,false]) test('console commits a verified switch only 
   n.state.commands = true;
   n.downloads = async () => [];
   n.residents = async () => ({ loaded: [], places: {} });
+  n.verifyModel = async name => name === 'chat';
   const service = new Models(fleet,new Probes(fleet),[],[{ node,url,repositories: [],
     call: (action,data) => agent.handle({ node, action, ...data }) as Promise<never> }]);
   const send = (action: string, extra = {}) => service.request({ node, url, confirm: 'Alpha', model: 'chat', action, ...extra },'Ada');
@@ -264,6 +265,7 @@ test('a lost commit reply blocks writers after restart until a terminal status i
     Object.defineProperties(n,{ fresh: { value: true }, modelPlacement: { value: true }, modelDownloads: { value: true } });
     n.downloads = async () => [];
     n.residents = async () => ({ loaded: [], places: {} });
+    n.verifyModel = async name => name === 'chat';
     n.modelLibrary = async () => [];
   }
   let lost = false, commits = 0;

@@ -230,3 +230,11 @@ Models refuses benchmark, read, move and switch on production servers. Inventory
 over five minutes old or more than 30 seconds ahead cannot authorize agent-dependent
 operations. Existing explicit confirmation, placement and download controls still apply.
 These additions reuse schema 6 and do not persist a new inventory or simulation.
+
+## Storage registry and profile preview
+
+Administrator access is required. All registry paths are private descriptive labels. Keep credentials out of these fields.
+
+- `POST /api/v1/settings/storage` with `{}` returns `revision`, `rows`, `servers` and `pools`. It requests only inventory from configured agents whose server identity still matches. Capacity is grouped by volume ID. Inconsistent totals and stale observations cannot provide a reliable total.
+- `PUT /api/v1/settings/storage` replaces the console-local declarations with `{revision, rows}`. Start with the revision from the last read. A changed revision requires a new read. Each row has `pool`, `root`, `node`, `endpoint` (the fingerprint returned for that node), `protocol` (NFS, SMB or Local), `mode` (direct, filtered, mixed or local), and an absolute `path`. Use Local with local. Root IDs are scoped to a pool. At most 100 mappings and 60,000 serialized bytes of rows. The response includes the resulting revision and rows. No mount, file operation, persistent service configuration or permission is changed.
+- `GET /api/v1/settings/profiles` returns the latest server observations and loaded llama.cpp chat models. The console compares targets locally. Context and parallel request values are nullable. Offline or stale servers return no model options.

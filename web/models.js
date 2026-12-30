@@ -17,6 +17,7 @@ export async function modelTools(root, fleet) {
     <select aria-label="Model server" data-node>${servers.map((n,i) => `<option value="${i}">${esc(n.name)}</option>`).join('')}</select>
     <button class="btn" data-refresh>Refresh</button></div>
     <div class="card"><div data-panel></div><div role="status" class="said" data-status></div></div>`;
+  let inference;
   let tab = tabs[0], generation = 0, timer, profile = 'Default', picked = '', location = 'shared';
   const panel = $('[data-panel]'), status = $('[data-status]');
   const current = () => servers[+$('[data-node]').value];
@@ -25,6 +26,7 @@ export async function modelTools(root, fleet) {
     if (id && id !== current().id) {
       const index = servers.findIndex(n => n.id === id);
       if (index < 0) { status.textContent = 'Refresh the server list.'; return; }
+      inference = undefined;
       $('[data-node]').value = index;
       picked = '';
     }
@@ -73,29 +75,43 @@ export async function modelTools(root, fleet) {
   }
 
   function library(s, { items, free }, comparisons) {
+    const target = inference ?? s;
     const peers = s.modelVolume ? servers.filter(v => v.modelVolume === s.modelVolume).map(v => v.name) : [];
     panel.innerHTML = `<div class="history-tools"><input type="search" placeholder="Search models" aria-label="Search models">
-      <select aria-label="Model state"><option>All models</option><option>Installed</option><option>Available</option></select>
+      <select aria-label="Model state"><option>Compatible</option><option>Installed</option><option>Available</option><option>Runtime diagnostics</option></select>
+      ${peers.length > 1 ? '<label>Inference server<select data-inference>' +
+        servers.filter(v => v.modelVolume === s.modelVolume).map(v =>
+          '<option value="' + esc(v.id) + '"' + (v === target ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') +
+        '</select></label>' : ''}
       <span class="sub">${gb(free)} free · ${esc(s.modelVolume || 'Volume unspecified')}</span></div>
+      ${target !== s ? '<p class="sub">Download compatibility for ' + esc(target.name) +
+        '. Shared volume labels do not verify physical access. Installed inventory belongs to ' + esc(s.name) + '.</p>' : ''}
       <div data-rows></div><p class="sub">Registered models download into the server’s configured directory.
       ${s.modelDownloads ? '' : 'Enable model downloads in Settings → Servers.'}</p>`;
     const filter = $('input[type=search]'), state = $('[aria-label="Model state"]');
     function paint() {
       const shown = items.map((item, i) => ({ ...item, i })).filter(m =>
+        (state.selectedIndex === 1 || state.selectedIndex === 3 || ['ready','install'].includes(m.hardware?.state)) &&
         [m.name, m.type, m.recipe].join(' ').toLowerCase().includes(filter.value.toLowerCase()) &&
-        (!state.selectedIndex || m.installed === (state.selectedIndex === 1)));
+        (state.selectedIndex === 3 ? m.hardware?.state !== 'ready' : !state.selectedIndex || m.installed === (state.selectedIndex === 1)));
       const loaded = fleet().nodes.find(n => n.id === s.id)?.models ?? [];
       $('[data-rows]').innerHTML = table(['Model', 'Recipe', 'Size', 'State', 'Action'], shown.map(m => {
         const on = loaded.some(l => l.name === m.name);
         const streaming = ['ds4','halogen','strata'].includes(m.recipe);
         const title = m.installed ? `<button class="model-name" data-action="details" data-i="${m.i}">${esc(m.name)}</button>` : `<b>${esc(m.name)}</b>`;
         return `<tr><td>${title}<div class="sub">${esc(m.type)}${s.requiredModels?.includes(m.name) ? ' · required' : ''}</div>
-          <div class="sub">${advice(comparisons, m.name, streaming)}</div></td>
+          <div class="sub">${advice(comparisons, m.name, streaming)}</div>
+          <div class="sub">${esc(m.hardware?.reason ?? '')}</div></td>
           <td>${esc(m.recipe ?? '—')}${streaming ? '<div class="sub">Storage streaming capable</div>' : ''}</td>
           <td>${m.size == null ? '—' : m.size + ' GB'}</td><td>${on ? 'Loaded' : m.installed ? 'Installed' : 'Available'}${!on && m.pinned ? ' · saved pin' : ''}</td>
-          <td>${m.installed ? button('Advise', 'placement', m.i) + (on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : m.blocked ? 'Repository policy' : 'Manual'}</td></tr>`;
+          <td>${m.installed ? button('Advise', 'placement', m.i, target === s && m.hardware?.state === 'ready') + (target === s && m.hardware?.state === 'ready' && on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : m.blocked ? 'Repository policy' : 'Manual'}</td></tr>`;
       }), 'No matching models');
     }
+    if ($('[data-inference]')) $('[data-inference]').onchange = e => {
+      inference = servers.find(v => v.id === e.target.value);
+      picked = '';
+      void refresh();
+    };
     filter.oninput = state.onchange = paint;
     paint();
     panel.onclick = e => {
@@ -114,8 +130,8 @@ export async function modelTools(root, fleet) {
         return;
       }
       if (m.installed) switchTab(b.dataset.action === 'compare' ? 'Benchmark' : 'Placement');
-      else review(s, 'pull', { model: m.name, size: m.size },
-        `Download approximately ${m.size} GB to ${s.modelVolume || 'the default model directory'} with ${gb(free)} free. ${peers.length ? 'Volume users: ' + peers.join(', ') : 'Shared mounts are unknown.'} This does not load the model.`);
+      else review(s, 'pull', { model: m.name, size: m.size, inferenceNode: target.id, inferenceUrl: target.url },
+        `Download approximately ${m.size} GB to ${s.modelVolume || 'the default model directory'} with ${gb(free)} free. ${peers.length ? 'Volume users: ' + peers.join(', ') : 'Shared mounts are unknown.'} Inference server · ${target.name}. This does not load the model.`);
     };
   }
 
@@ -204,7 +220,7 @@ export async function modelTools(root, fleet) {
   function benchmark(s, { storage, audit, comparisons, agent, offline, intelligence }) {
     const loaded = fleet().nodes.find(n => n.id === s.id)?.models.filter(m => m.type === 'llm' && m.status === 'ready') ?? [];
     const rows = audit.filter(a => a.action === 'benchmark');
-    const names = [...new Set([...loaded.map(m => m.name), ...rows.map(a => a.model), ...(intelligence?.models.map(m => m.model) ?? [])])];
+    const names = [...new Set([...(intelligence?.checkable ?? []), ...rows.map(a => a.model)])];
     if (!names.includes(picked)) picked = names[0] ?? '';
     const route = storage.find(r => r.model === picked);
     const mapped = !route && agent?.models.find(m => m.model === picked);
@@ -213,7 +229,7 @@ export async function modelTools(root, fleet) {
     else if (mapped) location = mapped.location;
     const cohort = intelligence?.benchmarks.find(b => b.model === picked);
     const c = intelligence ? cohort?.result : comparisons.find(r => r.model === picked)?.result;
-    const live = loaded.find(m => m.name === picked);
+    const live = loaded.find(m => m.name === picked && intelligence?.checkable?.includes(m.name));
     panel.innerHTML = `<h2>Placement benchmark</h2><p class="sub">One fixed chat request, up to 64 output tokens. Repeat at least three times per location with the same model, profile and context. Allow one minute between runs.</p>
       <div class="history-tools"><select aria-label="Benchmark model" data-model>${names.map(name => `<option ${name === picked ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>
       <select data-location aria-label="Storage location" ${route || mapped ? 'disabled' : ''}>${location === 'unknown' ? '<option selected>Unknown</option>' : ''}<option value="shared">Shared</option><option value="local" ${location === 'local' ? 'selected' : ''}>Local</option></select>
@@ -258,7 +274,7 @@ export async function modelTools(root, fleet) {
         return;
       }
       if (tab === 'Library') {
-        const [result, summary] = await Promise.all([api(s, 'library'), api(s, 'summary')]);
+        const [result, summary] = await Promise.all([api(s, 'library', { inferenceNode: inference?.id, inferenceUrl: inference?.url }), api(s, 'summary')]);
         if (seq === generation) library(s, result, summary.comparisons);
         return;
       }
@@ -282,7 +298,7 @@ export async function modelTools(root, fleet) {
     void refresh();
   }
   for (const b of root.querySelectorAll('[data-tab]')) b.onclick = () => { status.textContent = ''; switchTab(b.dataset.tab); };
-  $('[data-node]').onchange = () => { status.textContent = ''; picked = ''; location = 'shared'; profile = 'Default'; void refresh(); };
+  $('[data-node]').onchange = () => { inference = undefined; status.textContent = ''; picked = ''; location = 'shared'; profile = 'Default'; void refresh(); };
   $('[data-refresh]').onclick = () => { status.textContent = ''; void refresh(); };
   switchTab(tab);
 }

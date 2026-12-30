@@ -11,6 +11,7 @@ import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
+import { compatibility, requirement, running } from './hardware.ts';
 import { backendCatalog, engineOf, readSpecs } from './specs.ts';
 import type { Store } from './store.ts';
 import type { CatalogModel, LoadedModel, Meters, NodeState, Progress } from './types.ts';
@@ -56,8 +57,8 @@ export function readProgress(slots: unknown): Progress | null {
 }
 
 /** A model in a server's memory, as far as making room for another one is concerned. */
-export interface Resident { backend?: string; name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
-export interface OnDisk { name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
+export interface Resident { requiredBackend?: string | null; backend?: string; name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
+export interface OnDisk { requiredBackend?: string | null; name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
 /** Models that load nothing by themselves, or something else. */
 const NOT_LOADABLE = /^(collection\.|cloud$)/;
 
@@ -73,7 +74,7 @@ export class NodeCollector {
   get modelPlacement() { return this.#server.modelPlacement === true; }
   get modelVolume() { return this.#server.modelVolume ?? null; }
   get backendCommands() { return this.#server.backendCommands === true; }
-  invalidateCatalog() { this.#slowAt = -Infinity; }
+  invalidateCatalog() { this.#slowAt = -Infinity; this.#diskAt = 0; }
   #server: ServerConfig;
   #observations: ReturnType<Store['observe']>;
   #thresholds = new Thresholds();
@@ -183,6 +184,7 @@ export class NodeCollector {
       places: Object.fromEntries(Object.entries(obj(health['max_models'])).filter(([, v]) => num(v) !== null)),
       loaded: list(health['all_models_loaded']).map(obj).filter((m) => str(m['model_name'])).map((m) => ({
         name: m['model_name'], type: str(m['type']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', device: str(m['device']) ?? '', pinned: m['pinned'] === true,
+        ...requirement(m['recipe'], m['recipe_options']),
         backend: engineOf(this.backends.items, m['recipe'], list(m['launch_command']).map(String),
           obj(m['recipe_options'])[m['recipe'] + '_backend'], false)?.backend,
         busy: m['is_busy'] === true || m['backend_health'] === 'busy',
@@ -216,8 +218,54 @@ export class NodeCollector {
     });
   }
 
+  #backendAt = 0;
+  #diskAt = 0;
+  #current(at: number) {
+    const age = Date.now() - at;
+    return this.fresh && at > 0 && age >= 0 && age <= SLOW_MS + this.#pollMs + TIMEOUT_MS;
+  }
+  get runtimes() { return this.#current(this.#backendAt) ? this.backends.items : null; }
+
+  choices() {
+    const items = this.#current(this.#diskAt) ? this.runtimes : null;
+    const seen = new Set<string>(), duplicates = new Set<string>();
+    for (const m of this.catalog) {
+      if (seen.has(m.name)) duplicates.add(m.name);
+      seen.add(m.name);
+    }
+    return this.catalog.flatMap(m => {
+      const decision = compatibility(m, items);
+      return decision.state === 'ready' && !duplicates.has(m.name) ? [{ ...m, backends: decision.choices }] : [];
+    });
+  }
+
+  requiredChoices() {
+    const names = new Set(this.choices().map(m => m.name));
+    for (const m of this.state.models) if (this.canCheck(m.name)) names.add(m.name);
+    return [...names].sort();
+  }
+
+  #activeOptions = new Map<string, ReturnType<typeof requirement>>();
+
+  canCheck(name: string) {
+    const m = this.state.models.find(m => m.name === name);
+    if (!m || m.type !== 'llm' || m.status !== 'ready') return false;
+    const disk = this.catalog.filter(d => d.name === name);
+    if (disk.length && (!this.#current(this.#diskAt) || disk.length > 1 || disk[0]?.recipe !== m.recipe)) return false;
+    const live = { recipe: m.recipe, ...this.#activeOptions.get(name) };
+    return running(live, this.runtimes, m.engine?.backend) && (!disk.length ||
+      running(disk[0]!, this.runtimes, m.engine?.backend ?? live.requiredBackend ?? undefined));
+  }
+
+  async verifyModel(name: string) {
+    const [disk, catalog] = await Promise.all([this.diskModels(), this.backendCatalog()]);
+    const entries = disk.filter(m => m.name === name);
+    return this.fresh && entries.length === 1 && compatibility(entries[0]!, catalog.items).state === 'ready';
+  }
+
   async backendCatalog() {
-    const catalog = backendCatalog(await this.#json('/v1/system-info'));
+    const catalog = backendCatalog(await this.#json('/v1/system-info').catch(() => null));
+    this.#backendAt = catalog.items.length ? Date.now() : 0;
     if (!catalog.items.length) throw new Error('Backend catalog unavailable');
     return this.backends = catalog;
   }
@@ -232,7 +280,12 @@ export class NodeCollector {
     const data = obj(await this.#json('/v1/models?show_all=true'))['data'];
     if (!Array.isArray(data)) throw Error('Invalid model catalog');
     return data.map(obj).filter(m => str(m['id']) && typeof m['downloaded'] === 'boolean').map(m => ({
-      ...({ repositories: repositories(m) } as { repositories?: string[] }),
+      ...requirement(m['recipe'], m['recipe_options']),
+      ...({ loadable: !NOT_LOADABLE.test(String(m['recipe'])) && !list(m['labels']).includes('on-demand') } as { loadable?: boolean }),
+      // Keep checkpoint roles and quantization suffixes for cross-node matching only.
+      ...({ repositories: repositories(m), variantKey: JSON.stringify([m['checkpoint'],
+        Object.entries(obj(m['checkpoints'])).sort(([a],[b]) => a.localeCompare(b))]) } as
+        { repositories?: string[]; variantKey?: string }),
       name: String(m['id']), size: num(m['size']), type: catalogType(list(m['labels'])),
       recipe: str(m['recipe']), installed: m['downloaded'] === true, pinned: obj(m['recipe_options'])['pinned'] === true,
       eligible: m['downloaded'] === false && !m['user_registered'] && !String(m['id']).startsWith('user.') &&
@@ -333,6 +386,7 @@ export class NodeCollector {
     s.version = str(health['version']);
     this.#performance = { speed: null, ttft: null };
     this.#readingEpoch = started;
+    this.#activeOptions = new Map(loaded.map(m => [m['model_name'], requirement(m['recipe'], m['recipe_options'])]));
     this.#readModels(t, loaded, samples, recent, progress);
     s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']), read: total(s.models.map((m) => m.readRate)), requests: total(s.models.map((m) => m.running + (m.waiting ?? 0))) };
     s.gpuCapacity = gpus;
@@ -398,10 +452,11 @@ export class NodeCollector {
     this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
     const answer = await this.#optional(this.#json('/v1/system-info'));
     const info = obj(answer);
-    if (!Object.keys(info).length) return false;
+    if (!Object.keys(info).length) { this.#backendAt = 0; return false; }
     const s = this.state;
     s.specs = readSpecs(info);
     this.backends = backendCatalog(info);
+    this.#backendAt = t;
     const ram = parseFloat(String(info['Physical Memory'] ?? ''));
     if (Number.isFinite(ram)) s.ramTotal = ram;
     s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;
@@ -412,6 +467,7 @@ export class NodeCollector {
 
   async #readCatalog(generation: number | null): Promise<void> {
     const catalog = await this.#optional(this.diskModels());
+    this.#diskAt = catalog ? Date.now() : 0;
     if (catalog === null) return;
     this.#generation = generation;
     this.catalog = catalog;
@@ -426,6 +482,7 @@ export class NodeCollector {
         const recipe = str(m['recipe']) ?? 'unknown';
         const options = obj(m['recipe_options']);
         return {
+          ...requirement(recipe, m['recipe_options']),
           name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']), recipe, pinned: options['pinned'] === true,
           npu: recipe === 'flm' || recipe === 'ryzenai-llm' || options[`${recipe}_backend`] === 'npu', loadable: !NOT_LOADABLE.test(recipe) && !list(m['labels']).includes('on-demand'),
         };
@@ -504,6 +561,7 @@ export class NodeCollector {
       return {
         name, type: str(m['type']) ?? 'unknown', device: str(m['device']) ?? 'unknown', recipe, engine: engineOf(s.specs?.engines ?? [], recipe, launch, opts[`${recipe}_backend`]), status: str(m['status']) ?? 'unknown',
         pinned, busy, contextTokens: num(opts['ctx_size']) ?? num(m['max_context_window']), memoryGb: bytes === null ? null : bytes / 2 ** 30,
+        launchOptions: { context: num(opts['ctx_size']), parallel: num(opts['parallel_requests']) },
         launch: maskCommand(launch), idleSeconds, unloadsWhenIdle,
         unloadsIn: unloadsWhenIdle && idleSeconds !== null && !busy ? Math.max(0, (num(opts['evict_idle_timeout']) ?? DEFAULT_IDLE_UNLOAD_S) - idleSeconds) : null,
         readRate: old?.promptTokens != null && promptTokens != null && t > from ? (read * 1000) / (t - from) : null,

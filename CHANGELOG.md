@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Filter model and runtime choices using target hardware evidence. Preserve diagnostics for unavailable or unknown runtimes.
+- Register multiple cache roots, protocols and server views per storage pool in Settings. Compare declarations with read-only agent reports.
+- Preview context and parallel request targets against reported llama.cpp launch options without changing workloads.
+- Keep SQLite schema 6, existing agent permissions and the dependency set.
+
 ## 0.8.0
 
 - Inspect volumes, selected server storage, agent readiness and scoped memory from Models. Export a resource snapshot or estimate memory demand.

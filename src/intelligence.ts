@@ -1,3 +1,4 @@
+import { compatibility } from './hardware.ts';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectAgent, type Binding } from './agent-client.ts';
 import type { Route, inspectRoute } from './placement.ts';
@@ -120,7 +121,8 @@ export async function intelligence(ctx: Context) {
   const { selected: n, fleet, routes, url, audit, report } = ctx;
   const peers = fleet.nodes.slice();
   const endpoint = n.endpointId;
-  const [inventory, jobs, reports] = await Promise.all([
+  const [runtime, inventory, jobs, reports] = await Promise.all([
+    n.fresh ? n.backendCatalog().catch(() => null) : null,
     n.fresh ? n.checkpointInventory(routes).catch(() => null) : null,
     n.fresh ? n.downloads().catch(() => null) : null,
     Promise.all(peers.map(async node => {
@@ -160,6 +162,11 @@ export async function intelligence(ctx: Context) {
     ids.add(m.model);
     if (m.repo) repoUses.set(m.repo,(repoUses.get(m.repo) ?? 0)+1);
   }
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const row of catalog) {
+    if (seen.has(row.model)) repeated.add(row.model);
+    seen.add(row.model);
+  }
   const models = catalog.map(row => {
     const { routeMatches, ...m } = row;
     const route = routes.find(r => r.model === m.model);
@@ -173,6 +180,8 @@ export async function intelligence(ctx: Context) {
     const needed = detail ? (detail.existing === null ? detail.bytes : 0) : target === 'shared' && mapped ? 0 : null;
     const fits = detail?.fits ?? (needed !== null && free !== null ? free >= needed : null);
     const reasons: string[] = [], missing: string[] = [];
+    const hardware = compatibility(m, !stale && !repeated.has(m.model) ? runtime?.items ?? null : null);
+    if (hardware.state !== 'ready') (hardware.state === 'unknown' ? missing : reasons).push(hardware.reason);
     if (pending) reasons.push('Unresolved storage switch');
     if (ctx.writing() || ctx.watching() || jobs?.some(j => j.running !== false)) reasons.push('Storage operation in progress');
     if (!jobs) missing.push('Download status unavailable');
@@ -212,10 +221,10 @@ export async function intelligence(ctx: Context) {
       location === 'shared' ? 'estimated' : 'insufficient';
     if (!evidence) missing.push('Need three comparable inference samples per location');
     if (needed === null && target) missing.push('Review the repository plan for exact copy size and reuse');
-    return { ...m, ...placement, loaded, required, advisor: { status, eligible, reasons: [...reasons,...missing],
+    return { ...m, ...placement, hardware, loaded, required, advisor: { status, eligible, reasons: [...reasons,...missing],
       workload, target, free, needed, fits, performance: result?.fastest ?? null, balanced: result?.balanced ?? null,
       storageSaving: eligible && location === 'shared' ? 'shared' : null, payback: result?.payback ?? null } };
   });
-  return { at, node, stale, pending, inventoryError: inventory ? null : 'Checkpoint inventory unavailable',
+  return { at, node, stale, pending, checkable: n.state.models.filter(m => n.canCheck(m.name)).map(m => m.name), inventoryError: inventory ? null : 'Checkpoint inventory unavailable',
     nodes, volumes: volumesList, models, benchmarks };
 }

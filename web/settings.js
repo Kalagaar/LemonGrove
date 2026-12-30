@@ -1,3 +1,4 @@
+import { planningView } from './planning.js';
 import { backendView } from './backends.js';
 import { managementView } from './management.js';
 import { channelList, editChannel } from './channels.js';
@@ -9,7 +10,7 @@ import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['backends', 'Backends', 'engine'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['storage', 'Storage', 'disk'], ['profiles', 'Profiles', 'ram'], ['backends', 'Backends', 'engine'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -251,6 +252,7 @@ function draw() {
   const box = $('#section');
   if (!box) return;
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
+  if (section === 'storage' || section === 'profiles') { void planningView(box, section); return; }
   if (section === 'maintenance') { drawMaintenance(box); return; }
   if (section === 'operations') { operations(box, data.notifications.channels, ask); return; }
   if (section === 'backends') { void backendView(box, ask, dialog, location.hash.startsWith('#backends-') ? location.hash.slice(10) : ''); return; }
@@ -355,15 +357,20 @@ function edit(s) {
   const required = () => [...new Set(field.value.split('\n').map((name) => name.trim()).filter(Boolean))];
   if (s) {
     const select = $('[data-suggest]', d);
-    const loaded = fleetNow().nodes.find((n) => n.id === s.id)?.models.map((m) => m.name) ?? [];
-    const suggest = (models) => {
-      const names = new Set([...loaded, ...models.filter((m) => m.nodes.includes(s.id)).map((m) => m.name)]);
-      select.length = 1;
-      for (const name of [...names].sort()) select.add(new Option(name, name));
-      select.hidden = names.size === 0;
+    const names = new Set(s.choices ?? []);
+    for (const name of names) select.add(new Option(name, name));
+    select.hidden = names.size === 0;
+    const note = document.createElement('span');
+    note.className = 'sub';
+    select.after(note);
+    const explain = () => {
+      const missing = required().filter(name => !names.has(name));
+      note.textContent = missing.length ? 'Unverified references · ' + missing.join(', ') +
+        '. Review or remove them. Refresh inventory before loading.' : '';
     };
-    suggest([]);
-    void send('GET', 'api/models').then(suggest).catch(() => {});
+    field.oninput = explain;
+    form.elements.url.oninput = () => { select.hidden = !names.size || form.elements.url.value !== s.url; };
+    explain();
     select.onchange = () => {
       if (select.value) field.value = [...new Set([...required(), select.value])].join('\n');
       select.value = '';

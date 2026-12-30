@@ -1,3 +1,4 @@
+import { running } from './hardware.ts';
 import { randomUUID } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { InferenceError } from './inference.ts';
@@ -41,7 +42,7 @@ export class Probes {
   view(id: string) {
     return { items: this.#fleet.store.probes.list(id), nodes: this.#fleet.nodes.map((n) => ({
       id: n.state.id, next: this.#next(n), running: this.#running.has(n.state.id),
-      models: n.state.models.filter((m) => m.type === 'llm' && m.status === 'ready').map((m) => m.name),
+      models: n.state.models.filter(m => n.canCheck(m.name)).map((m) => m.name),
     })) };
   }
 
@@ -106,9 +107,18 @@ export class Probes {
       duration: null, ttft: null, tokens: null };
     try {
       if (valid() && available(node, model)) {
+        const [runtime, files] = await Promise.all([
+          node.backendCatalog().catch(() => null), node.diskModels().catch(() => null),
+        ]);
         const residents = await node.residents().catch(() => null);
         const target = residents?.loaded.find((m) => m.name === model && !m.helper && m.type === 'llm');
-        if (target?.ready && !residents?.loaded.some((m) => m.busy) && valid() && available(node, model)) {
+        const disk = files?.filter(d => d.name === model);
+        const verified = target && disk && runtime && residents?.loaded.filter(m => m.name === model).length === 1 &&
+          running(target, runtime.items, target.backend) &&
+          (!disk.length ? !node.catalog.some(m => m.name === model) : disk.length === 1 && disk[0]!.recipe === target.recipe &&
+            running(disk[0]!, runtime.items, target.backend ?? target.requiredBackend ?? undefined));
+        if (!verified) result.reason = 'Refresh model and backend compatibility';
+        if (verified && target?.ready && !residents?.loaded.some((m) => m.busy) && valid() && available(node, model)) {
           const timeout = AbortSignal.timeout(20000);
           const started = performance.now();
           try {
