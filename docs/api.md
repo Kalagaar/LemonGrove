@@ -260,3 +260,9 @@ Use an optional `reason` up to 160 printable characters for decisions. Refresh a
 review again after conflicting changes, expired evidence or a failed confirmation.
 Existing `verify`, `confirm`, `inspect`, `unpair` and static `legacy` operations
 remain available. Static agents have no lifecycle actions.
+
+## NAS inventory
+
+Administrators can POST to `/api/v1/settings/nas` with exactly one field. `{"action":"list"}` returns configured appliance IDs and the latest 20 summaries without polling. `{"action":"refresh"}` requests fresh [NAS reports](nas-protocol.md) from startup providers in `LEMON_GROVE_NAS` and inventory from eligible mapped agents. No endpoint, path or credentials are accepted from the browser.
+
+A refresh returns an additional `snapshot` with the registry revision, timestamp, sources, mount observations and comparisons. A comparison can be null with an explanatory status. Entries are limited to the first 100 per mapping with the full count. Timestamps are Unix milliseconds. Check age against the source time. Stale and unavailable reports cannot prove absence. Summaries persist in console settings, without paths, repository names or transport details.

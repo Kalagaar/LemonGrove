@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- Add a read-only Linux NAS companion and two TrueNAS Custom App templates for standalone and bundled installations.
+- Check authenticated NAS inventory on demand under Settings → Storage, inspect mount capacity, compare directory observations with inventory agents and review recent checks. No new database schema or transfer permissions.
+
 ## 0.11.0
 
 - Prepare a reproducible Linux x64 inventory-only agent archive with a manifest and SHA-256 checks. Distribution is unsigned and intended for lab use.

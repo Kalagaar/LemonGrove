@@ -1,0 +1,7 @@
+{
+  "listen": { "host": "0.0.0.0", "port": 13400 },
+  "allowedHosts": ["grove.example.org"],
+  "tls": { "cert": "/tls/web.pem", "key": "/tls/web.key" },
+  "database": "/data/fleet.db",
+  "servers": []
+}

@@ -35,12 +35,12 @@ function mapping(value: unknown): Row {
   return r;
 }
 
-function read(fleet: Fleet): Registry {
+export function readRegistry(fleet: Fleet): Registry {
   return fleet.store.setting<Registry>(key) ?? { revision: 0, rows: [] };
 }
 
 export function saveRegistry(fleet: Fleet, input: Input, who: string) {
-  const prior = read(fleet);
+  const prior = readRegistry(fleet);
   if (input.revision !== prior.revision) throw new Refused('Storage changed. Refresh before editing');
   if (!Array.isArray(input.rows) || input.rows.length > 100 || Buffer.byteLength(JSON.stringify(input.rows)) > 60000) {
     throw new Refused('Storage registry too large');
@@ -86,7 +86,7 @@ export async function storageOverview(fleet: Fleet, bindings: Binding[] = []) {
   const servers = await Promise.all(nodes.map(n => observe(n,bindings)));
   if (nodes.length !== fleet.nodes.length || nodes.some((n,i) => n !== fleet.nodes[i] || n.retired ||
       n.endpointId !== servers[i]?.endpoint)) throw new Refused('Fleet changed. Refresh storage');
-  const registry = read(fleet);
+  const registry = readRegistry(fleet);
   const ids = new Set(registry.rows.map(r => r.pool));
   for (const s of servers) {
     if (s.pool) ids.add(s.pool);

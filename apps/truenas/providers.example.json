@@ -1,0 +1,9 @@
+[
+  {
+    "applianceId": "nas-01",
+    "endpoint": "https://companion:9444",
+    "ca": "/tls/nas-ca.pem",
+    "cert": "/tls/console.pem",
+    "key": "/tls/console.key"
+  }
+]

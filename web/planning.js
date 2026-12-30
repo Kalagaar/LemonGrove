@@ -1,3 +1,4 @@
+import { nasView } from './nas.js';
 import { send } from './login.js';
 
 const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -43,7 +44,8 @@ function registry(panel, data, status, refresh) {
     <button class="btn" data-reset disabled>Discard changes</button><span class="sub" data-delta></span></div>
     <h3>Server evidence</h3><p class="sub">Compare the configured volume ID with the agent report. A matching ID does not verify individual paths.</p>
     <ul class="card plan-table"><li class="sub"><span>Server</span><span>Declared volume</span><span>Agent</span><span>Last agent report</span></li>
-    ${observed || '<li>Add a server first.</li>'}</ul>`;
+    ${observed || '<li>Add a server first.</li>'}</ul><div data-nas></div>`;
+  void nasView(panel.querySelector('[data-nas]'), data.revision);
   const get = selector => panel.querySelector(selector);
   const editor = get('[data-editor]'), add = get('[data-add]'), save = get('[data-save]'), reset = get('[data-reset]');
   function render() {
@@ -120,7 +122,7 @@ function registry(panel, data, status, refresh) {
   add.onclick = () => edit(rows.length);
   reset.onclick = () => { rows.splice(0,rows.length,...data.rows); status.textContent = ''; render(); };
   save.onclick = async () => {
-    for (const b of panel.querySelectorAll('button')) b.disabled = true;
+    for (const b of panel.querySelectorAll('button:not([data-nas] button)')) b.disabled = true;
     try {
       const next = await send('PUT',storagePath,{ revision:data.revision,rows });
       if (!panel.isConnected) return;

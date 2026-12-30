@@ -10,6 +10,7 @@ import { enrollments } from './enrollment.ts';
 import { agentPackage, previousAgentPackage } from './agent-package.ts';
 import { Machines } from './machines.ts';
 import { Models } from './models.ts';
+import { NasInventory, configuredNas } from './nas.ts';
 import { profiles, saveRegistry, storageOverview } from './planning.ts';
 import { parseRoutes } from './placement.ts';
 import { Probes } from './probes.ts';
@@ -34,6 +35,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/nas.js': ['nas.js', 'text/javascript; charset=utf-8'],
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
   '/agent-life.js': ['agent-life.js', 'text/javascript; charset=utf-8'],
   '/machines.js': ['machines.js', 'text/javascript; charset=utf-8'],
@@ -111,6 +113,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (!previous || !digest) throw Error('Configure both the previous archive and its trusted SHA-256');
     packages.push(previousAgentPackage(previous,digest));
   }
+  const nas = new NasInventory(fleet, configuredNas(), bound);
   const machines = new Machines(fleet, bound, readCandidates(), packages);
   const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [], bound);
   const snapshots = new Snapshots(fleet.store);
@@ -186,6 +189,10 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'POST /api/settings/backends/control': await management.backends.control(await body(req), v.name); return ok;
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
       case 'POST /api/settings/storage': await body(req); return storageOverview(fleet, bound);
+      case 'POST /api/settings/nas': return nas.request(await body(req), v.name, () => {
+        const now = access.visitor(token(req));
+        return now?.session === v.session && now.role === 'admin' && !now.mustChange;
+      });
       case 'POST /api/settings/machines': return machines.request(await body(req), v.session, v.name, () => {
         const now = access.visitor(token(req));
         return now?.session === v.session && now.role === 'admin' && !now.mustChange;

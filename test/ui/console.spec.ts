@@ -718,3 +718,46 @@ test.describe('Agent lifecycle',()=>{
     await expect(box).toContainText('Certificate revoked');
   });
 });
+
+test('NAS inventory is opt-in and separates mount evidence from historical checks', async ({page}) => {
+  const panel = page.locator('[data-nas]');
+  const open = async () => {
+    await page.getByRole('link',{name:'Settings'}).click();
+    await page.getByRole('link',{name:'Storage',exact:true}).click();
+  };
+  await open();
+  await expect(panel).toContainText('No companions configured');
+  const scan = panel.getByRole('button',{name:'Check inventory'});
+  await expect(scan).toBeDisabled();
+  let requests = 0;
+  await page.route('**/api/settings/nas', async route => {
+    const at = Date.now();
+    const refreshing = route.request().postDataJSON().action === 'refresh';
+    if (refreshing) requests++;
+    const sources = [{applianceId:'demo',status:'Ready',at,roots:1,observations:1}];
+    const shares = [{applianceId:'demo',poolId:'pool-a',datasetId:'cache',rootId:'hub',at,
+      protocols:['NFS','SMB'],count:1,total:8*2**30,free:2**30,skippedLinks:0}];
+    const comparisons = [{node:'alpha',pool:'pool-a',root:'hub',mode:'mixed',protocol:'SMB',at,
+      applianceId:'demo',status:'Compared',comparison:{count:1,items:[{name:'models--demo',id:'a'.repeat(64),result:'Local and NAS'}]}}];
+    const snapshot = {at,revision:0,sources,shares,comparisons};
+    await route.fulfill({json:{configured:['demo'],history:refreshing?[{at,revision:0,who:'admin',sources}]:[],
+      snapshot:refreshing?snapshot:undefined}});
+  });
+  await page.locator('.planning [data-refresh]').click();
+  await expect(scan).toBeEnabled();
+  expect(requests).toBe(0);
+  await scan.click();
+  await expect(panel).toContainText('Physical capacity');
+  await expect(panel).toContainText('Unknown');
+  await panel.getByRole('button',{name:'Shares'}).click();
+  await expect(panel).toContainText('NFS + SMB');
+  await expect(panel).toContainText('1 GiB available of 8 GiB');
+  await panel.getByRole('button',{name:'Reconcile'}).click();
+  await panel.locator('summary').first().click();
+  await expect(panel.getByText('Local and NAS')).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3);
+  await panel.getByRole('button',{name:'History'}).click();
+  await expect(panel.locator('summary')).toContainText('admin');
+  expect(requests).toBe(1);
+});

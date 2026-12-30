@@ -5,6 +5,8 @@ running, where, and how. This is an independent project, not affiliated with Lem
 
 It can also load, unload and pin models, on the servers where you allow it. Early development.
 
+For a read-only NAS inventory or a combined console and companion, see the [TrueNAS Custom App guide](apps/truenas/README.md). The optional companion uses mutual TLS and never needs a TrueNAS API key.
+
 ![The first page, with simulated servers](docs/fleet.png)
 
 Free for any noncommercial use; for commercial use, ask for a licence: see [Licence](#licence).

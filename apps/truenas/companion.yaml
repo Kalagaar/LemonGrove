@@ -1,0 +1,38 @@
+services:
+  companion:
+    image: node:24-bookworm-slim
+    restart: unless-stopped
+    working_dir: /app
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    user: "568:568"
+    command: ["node", "src/nas-companion.ts", "serve", "/config/nas.json"]
+    volumes:
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/0.12.0/companion
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/companion/config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/companion/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/models/hub
+        target: /inventory/hub
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "192.0.2.10:9444:9444"

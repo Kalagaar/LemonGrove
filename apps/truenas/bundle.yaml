@@ -1,0 +1,85 @@
+services:
+  companion:
+    image: node:24-bookworm-slim
+    restart: unless-stopped
+    working_dir: /app
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    user: "568:568"
+    command: ["node", "src/nas-companion.ts", "serve", "/config/nas.json"]
+    volumes:
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/0.12.0/companion
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/companion/config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/companion/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/models/hub
+        target: /inventory/hub
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [inventory]
+  console:
+    image: node:24-bookworm-slim
+    restart: unless-stopped
+    working_dir: /app
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    user: "1000:1000"
+    command: ["node", "src/main.ts", "/config/fleet.json"]
+    environment:
+      NODE_ENV: production
+      LEMON_GROVE_NAS: /config/providers.json
+    ports:
+      - "192.0.2.10:13400:13400"
+    networks: [default, inventory]
+    volumes:
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/0.12.0/console
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/console/config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/console/tls
+        target: /tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/tank/apps/lemon-grove/console/data
+        target: /data
+        read_only: false
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:13400/live').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+networks:
+  inventory:
+    internal: true

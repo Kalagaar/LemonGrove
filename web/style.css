@@ -317,3 +317,18 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .ag-versions>div{padding-inline:6px}.ag-versions strong{font-size:16px}.ag-versions small{font-size:11px}
 .ag-cert div{min-width:120px}.ag-cert b{min-width:60px}.ag-panel .acts .btn{flex:1 1 auto}
 .mc-form .acts{flex-wrap:wrap}.mc-form .btn{white-space:normal}}
+
+/* NAS inventory, confined to the storage panel */
+.nas{border-top:1px solid var(--line);margin-top:32px;padding:24px 0}
+.nas .nas-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));gap:12px;margin:16px 0}
+.nas-grid>div{background:var(--s2);border-radius:12px;padding:16px;overflow-wrap:anywhere}
+.nas-grid b{display:block;font-size:22px;font-variant-numeric:tabular-nums;margin:4px 0}
+.nas [aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.nas summary{cursor:pointer;overflow-wrap:anywhere;padding:8px 0}
+.nas summary::marker{color:var(--prog)}
+.nas .plan-table li>*{min-width:0}
+.nas details+details{border-top:1px solid var(--line)}
+.nas article{padding:16px}
+.nas code{overflow-wrap:anywhere}
+.nas .nas-stack{max-height:28rem;overflow:auto}
+.nas progress{max-width:100%;accent-color:var(--prog)}
