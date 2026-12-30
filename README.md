@@ -164,6 +164,21 @@ For llama.cpp chat models the load dialog accepts temporary context and parallel
 overrides. The preview shows the values and the extra memory risk. Leaving them empty
 preserves the server defaults.
 
+## Upgrading to 0.10.0
+
+Open **Settings → Machines** as an administrator. Register a durable ID, choose the
+operating system and machine type, then link existing Lemonade instances. Add new
+Lemonade endpoints under **Servers**. Each instance belongs to at most one machine.
+Group guests under a registered physical host. These declarations do not install
+software, alter a server or prove the physical identity of a resource.
+
+The [agent onboarding guide](docs/agent-onboarding.md) explains the optional
+inventory-only channel. Existing agents keep their static bindings. No new files
+are required unless you choose to provision a new candidate. Inventory checks
+are manual. They grant no model operations. Protect database backups, which
+include machine names, instance associations and reviewed certificate fingerprints.
+The database remains at schema 6 and the dependency set is unchanged.
+
 ## Upgrading to 0.9.0
 
 No database migration or new runtime dependency is needed. Agents remain optional.

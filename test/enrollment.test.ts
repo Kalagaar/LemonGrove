@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, X509Certificate } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import https from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Duplex, PassThrough, Readable } from 'node:stream';
+import { connect, type ConnectionOptions } from 'node:tls';
+import { test, type TestContext } from 'node:test';
+import { StorageAgent } from '../src/agent.ts';
+import { parseAgent } from '../src/agent-storage.ts';
+import { enrollments } from '../src/enrollment.ts';
+
+const node = 'alpha', machine = 'machine-1', url = 'http://192.0.2.10:13305';
+const endpoint = 'https://127.0.0.1:9443';
+function folder(t: TestContext) {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'grove-pair-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function credentials(dir: string, id: string) {
+  const cert = join(dir, id + '.crt'), key = join(dir, id + '.key');
+  execFileSync('openssl', ['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes',
+    '-days','2','-keyout',key,'-out',cert,'-subj','/CN=' + id,'-addext','subjectAltName=IP:127.0.0.1',
+    '-addext','basicConstraints=critical,CA:FALSE'], { stdio: 'ignore' });
+  return { cert, key };
+}
+function agent(t: TestContext) {
+  const root = folder(t);
+  mkdirSync(join(root, 'models--team--example'));
+  const config = parseAgent({ node, volume: 'pool', view: root, shared: root, scope: 'container', models: [] });
+  const denied = async () => assert.fail('No workload checks');
+  return { config, denied, server: new StorageAgent(config, denied, {}, machine) };
+}
+
+test('explicit identity is inventory-only, legacy inventory is unchanged', async t => {
+  const { config, denied, server } = agent(t);
+  const input = { node, action: 'inventory' };
+  const old = await new StorageAgent(config, denied).handle(input);
+  for (const key of ['machine','protocol','version','inventoryOnly']) assert(!Object.hasOwn(old,key));
+  const result = await server.handle(input);
+  assert.equal(result.machine, machine);
+  assert.equal(result.protocol, 1);
+  assert.equal(result.inventoryOnly, true);
+  for (const action of ['read','plan','prepare','progress','commit','sample']) {
+    await assert.rejects(server.handle({ node, action }));
+  }
+  assert.throws(() => new StorageAgent(config, denied, { moves: true }, machine));
+  assert.throws(() => new StorageAgent(config, denied, { reads: true }, machine));
+  assert.throws(() => new StorageAgent(config, denied, {}, '../bad'));
+  assert.throws(() => new StorageAgent({ ...config, models: [{} as never] }, denied, {}, machine));
+});
+
+test('enrollment accepts only fixed operator-provisioned destinations and hides TLS files', t => {
+  const tls = credentials(folder(t),'client');
+  const raw = { node, url, machine, endpoint, ...tls, ca: tls.cert };
+  assert.deepEqual(enrollments([]), []);
+  const [candidate] = enrollments([raw]);
+  assert.deepEqual(Object.keys(candidate!).sort(), ['machine','node','url','verify']);
+  for (const bad of [null, {}, [null], [raw,raw], ...[
+    { endpoint: 'http://localhost' }, { endpoint: endpoint + '/path' }, { endpoint: endpoint + '?x' },
+    { endpoint: 'https://user@localhost' }, { machine: '' }, { machine: null }, { node: 'invalid id' },
+    { url: url + '/' }, { cert: '/missing/private-file' }, { key: '' }, { reads: false }, { repositories: [] },
+  ].map(patch => [{ ...raw, ...patch }])]) {
+    assert.throws(() => enrollments(bad), e => e instanceof Error && !/private-file|https?:|grove-pair/.test(e.message));
+  }
+});
+
+test('verification binds the TLS leaf to the inventory and ignores caller overrides', async t => {
+  const { server } = agent(t);
+  const original = await server.handle({ node, action: 'inventory' });
+  const dir = folder(t), tls = credentials(dir,'client'), peer = credentials(dir,'peer');
+  const leaf = new X509Certificate(readFileSync(peer.cert));
+  const raw = { node, machine, url, endpoint, ...tls, ca: peer.cert };
+  const candidate = enrollments([raw])[0]!;
+  raw.endpoint = 'https://other.invalid';
+  let response = JSON.stringify(original), authorized = true, statusCode = 200, failure = '';
+  const requests: unknown[] = [];
+  t.mock.method(https, 'request', (dest: URL, options: https.RequestOptions, done: (res: Readable) => void) => {
+    const req = Object.assign(new EventEmitter(), { end(body: string) {
+      requests.push([dest.href, options.method, options.rejectUnauthorized, options.agent, JSON.parse(body)]);
+      if (failure) return req.emit('error', Object.assign(Error('private-file'), { code: failure }));
+      done(Object.assign(Readable.from([Buffer.from(response)]), {
+        statusCode, socket: { authorized, getPeerX509Certificate: () => leaf },
+      }));
+    } });
+    return req;
+  });
+  const verify = candidate.verify;
+  const result = await Reflect.apply(verify, null, [{ action: 'prepare', endpoint: raw.endpoint }]);
+  assert.deepEqual(requests, [[endpoint + '/v1/storage','POST',true,false,{ node, action: 'inventory' }]]);
+  assert.deepEqual(result, { ok: true, fingerprint: createHash('sha256').update(leaf.raw).digest('hex'),
+    version: original.version, expires: leaf.validToDate.getTime(), at: original.at, scope: 'container', volume: 'pool', count: 1 });
+  const refused = async (reason: RegExp) => {
+    const r = await verify();
+    assert(!r.ok);
+    assert.match(r.reason, reason);
+    assert.doesNotMatch(JSON.stringify(r), /private-file|https?:|example|other-node|grove-pair/);
+  };
+  const cases: [object, RegExp][] = [
+    [{ node: 'other-node' }, /node/], [{ machine: undefined }, /Legacy/], [{ machine: 'other-node' }, /machine/],
+    [{ protocol: '1' }, /protocol/], [{ protocol: 2 }, /protocol/], [{ version: 'private-file' }, /version/],
+    [{ inventoryOnly: undefined }, /permissions/], [{ moves: true }, /permissions/], [{ moves: 0 }, /permissions/],
+    [{ reads: true }, /permissions/], [{ reads: undefined }, /permissions/], [{ models: [{}] }, /permissions/],
+    [{ truncated: true }, /truncated/], [{ at: Date.now() - 301000 }, /Stale/], [{ at: Date.now() + 60000 }, /ahead/],
+    [{ grants: { moves: true } }, /permissions/], [{ repositories: ['team/example'] }, /permissions/],
+    [{ entries: [{}] }, /Invalid/], [{ shared: null }, /Incomplete/], [{ memory: null }, /Invalid/],
+  ];
+  for (const [patch, reason] of cases) {
+    response = JSON.stringify({ ...original, ...patch });
+    await refused(reason);
+  }
+  response = JSON.stringify({ ...original, platform: 'win32', memory: { scope: 'host', total: 999 },
+    extra: 'private-file', local: null, kind: 'direct' });
+  const windows = await verify();
+  assert(windows.ok && windows.scope === 'host');
+  assert.doesNotMatch(JSON.stringify(windows), /private-file|total|memory/);
+  response = JSON.stringify({ ...original, memory:{scope:'host',total:4096,free:2048} });
+  const host = await verify();
+  assert(host.ok && host.memoryTotal === 4096);
+  response = 'private-file';
+  await refused(/Invalid/);
+  response = 'x'.repeat(512001);
+  await refused(/large/);
+  response = JSON.stringify(original);
+  authorized = false;
+  await refused(/TLS/);
+  authorized = true;
+  statusCode = 302;
+  await refused(/refused/);
+  failure = 'CERT_HAS_EXPIRED';
+  await refused(/expired/);
+  failure = 'ERR_TLS_CERT_ALTNAME_INVALID';
+  await refused(/name mismatch/);
+  failure = 'ABORT_ERR';
+  await refused(/timed out/);
+  failure = 'ECONNREFUSED';
+  await refused(/unavailable/);
+});
+
+test('in-memory mTLS inventory uses a real client certificate and rejects an untrusted leaf', async t => {
+  const { server } = agent(t);
+  const dir = folder(t), client = credentials(dir,'client'), peer = credentials(dir,'peer');
+  const requests: unknown[] = [];
+  const app = https.createServer({ cert: readFileSync(peer.cert), key: readFileSync(peer.key),
+    ca: readFileSync(client.cert), requestCert: true, rejectUnauthorized: true }, async (req,res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    requests.push([req.method,req.url,input]);
+    res.end(JSON.stringify(await server.handle(input)));
+  });
+  // Real TLS and HTTP on two paired streams. No socket is bound or dialled.
+  t.after(() => app.closeAllConnections());
+  t.mock.method(https.Agent.prototype, 'createConnection', (options: ConnectionOptions) => {
+    const incoming = new PassThrough(), outgoing = new PassThrough();
+    const left = Duplex.from({ readable: incoming, writable: outgoing });
+    const right = Duplex.from({ readable: outgoing, writable: incoming });
+    app.emit('connection', right);
+    return connect({ ...options, socket: left });
+  });
+  const entry = { node, url, machine, endpoint, ...client, ca: peer.cert };
+  const result = await enrollments([entry])[0]!.verify();
+  assert(result.ok, JSON.stringify(result));
+  assert.equal(result.fingerprint, createHash('sha256').update(new X509Certificate(readFileSync(peer.cert)).raw).digest('hex'));
+  assert.equal((await enrollments([{ ...entry, ca: client.cert }])[0]!.verify()).ok, false);
+  const wrongName = { ...entry, endpoint: 'https://other.invalid:9443' };
+  const mismatch = await enrollments([wrongName])[0]!.verify();
+  assert(!mismatch.ok && /name mismatch/.test(mismatch.reason));
+  const stranger = credentials(dir, 'stranger');
+  assert.equal((await enrollments([{ ...entry, ...stranger }])[0]!.verify()).ok, false);
+  assert.deepEqual(requests, [['POST','/v1/storage',{ action: 'inventory', node }]]);
+});

@@ -119,6 +119,7 @@ test('over HTTP: what each visitor may see and change', async () => {
   CHANGES.push(['PUT', '/api/settings/backups', {}], ['POST', '/api/settings/deliveries/retry', { id: 1 }]);
   CHANGES.push(['POST', '/api/settings/probes', {}], ['PUT', '/api/v1/settings/performance', {}]);
   CHANGES.push(['POST', '/api/v1/settings/storage', {}], ['PUT', '/api/settings/storage', { revision: 0, rows: [] }]);
+  CHANGES.push(['POST', '/api/v1/settings/machines', {action:'list'}], ['POST', '/api/settings/machines', {action:'verify'}]);
   CHANGES.push(['POST', '/api/settings/maintenance', { node: 'a', action: 'start', minutes: 60 }]);
   CHANGES.push(['POST', '/api/incidents', { action: 'acknowledge', id: 1 }], ['PUT', '/api/settings/channels', {}]);
   CHANGES.push(['PUT', '/api/settings/policy', { node: 'a', rules: [] }], ['POST', '/api/settings/backups', { action: 'backup' }],

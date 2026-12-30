@@ -9,12 +9,14 @@ import { Settings } from '../../src/settings.ts';
 import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
+import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean }>({
+const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean }>({
+  enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
   backendLab: [false, { option: true }],
-  page: async ({ page, backendLab, resourceLab, hardwareLab }, use, info) => {
+  page: async ({ page, backendLab, resourceLab, hardwareLab, enrollmentLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -51,7 +53,13 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
     });
     const access = new Access(store);
     await access.setup({ code: access.setupCode, name: 'demo', password: 'testing-only' }, '', '');
+    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url) : null;
+    const previous = process.env.LEMON_GROVE_ENROLLMENT;
+    if (lab) process.env.LEMON_GROVE_ENROLLMENT = lab.file;
+    else delete process.env.LEMON_GROVE_ENROLLMENT;
     const app = createApp(fleet, [], settings, access);
+    if (previous === undefined) delete process.env.LEMON_GROVE_ENROLLMENT;
+    else process.env.LEMON_GROVE_ENROLLMENT = previous;
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));
     try {
@@ -64,7 +72,9 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
       await expect(page.getByRole('link', { name: 'Availability' })).toBeVisible();
       await use(page);
       expect(errors).toEqual([]);
+      if (lab) expect(lab.calls).toEqual(['inventory','inventory','inventory','inventory']);
     } finally {
+      lab?.close();
       settings.notifications.stop();
       app.close();
       app.closeAllConnections();
@@ -563,4 +573,69 @@ test('Configuration profiles compare launch values locally without issuing order
   await panel.getByLabel('Parallel requests').fill('0');
   await expect(panel).toContainText('Enter a valid context');
   expect(commands).toEqual([]);
+});
+
+test('Machines register and group instances without an agent, retain metadata and remove safely', async ({page})=>{
+  await page.getByRole('link',{name:'Settings'}).click();
+  await page.getByRole('link',{name:'Machines',exact:true}).click();
+  const box=page.locator('#section');
+  await box.getByText('Register machine',{exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Name',{exact:true}).fill('Studio');
+  await dialog.getByRole('button',{name:'Save machine'}).click();
+  await expect(box).toContainText('1 registered');
+  await page.reload();
+  await expect(box).toContainText('Studio');
+  await box.getByText('Agent details').click();
+  await expect(box).toContainText('No matching enrollment');
+  await box.getByText('Prepare this agent').click();
+  await expect(box.getByText(/Provision mutual TLS/)).toBeVisible();
+  await box.getByText('Resources',{exact:true}).click();
+  await expect(box).toContainText('No verified host totals');
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1')).toBe(true);
+  await box.getByText('Overview',{exact:true}).click();
+  await box.getByRole('button',{name:'Remove',exact:true}).click();
+  await dialog.getByRole('button',{name:'Confirm'}).click();
+  await expect(box).toContainText('0 registered');
+  await expect(box).toContainText('Alpha');
+});
+
+test.describe('Inventory enrollment',()=>{
+  test.use({enrollmentLab:true});
+  test('Machines pair an inventory-only agent over mTLS and recheck before saving', async ({page})=>{
+    await page.getByRole('link',{name:'Settings'}).click();
+    await page.getByRole('link',{name:'Machines',exact:true}).click();
+    const box=page.locator('#section'), d=page.getByRole('dialog');
+    await box.getByText('Register machine',{exact:true}).click();
+    await d.getByRole('button',{name:'Save machine'}).click();
+    await box.getByText('Agent details').click();
+    for (const cancel of [true,false]) {
+      await box.getByRole('button',{name:'Pair agent'}).click();
+      await d.getByText('Continue').click();
+      await expect(d.getByText('Continue')).toBeDisabled();
+      await d.getByRole('checkbox').check();
+      await d.getByText('Continue').click();
+      await d.getByText('Run checks').click();
+      await expect(d).toContainText('Certificate SHA-256');
+      if (cancel) {
+        await d.getByText('Cancel').click();
+        await expect(box).toContainText('Revision 1');
+      }
+    }
+    await expect(d.getByText('Confirm pairing')).toBeDisabled();
+    await d.getByRole('checkbox').check();
+    await d.getByText('Confirm pairing').click();
+    await expect(box).toContainText('Revision 2');
+    await page.reload();
+    await box.getByText('Agent details').click();
+    await box.getByText('Check inventory').click();
+    await expect(box).toContainText('Inventory checked');
+    await box.getByText('Resources',{exact:true}).click();
+    await expect(box).toContainText('1 reporting host');
+    await box.getByText('Agent',{exact:true}).click();
+    await box.getByText('Forget pairing').click();
+    await d.getByText('Confirm',{exact:true}).click();
+    await expect(box).toContainText('Revision 3');
+  });
 });

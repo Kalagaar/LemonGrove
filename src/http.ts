@@ -6,6 +6,8 @@ import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
 import { Management } from './management.ts';
 import { bindings } from './agent-client.ts';
+import { enrollments } from './enrollment.ts';
+import { Machines } from './machines.ts';
 import { Models } from './models.ts';
 import { profiles, saveRegistry, storageOverview } from './planning.ts';
 import { parseRoutes } from './placement.ts';
@@ -32,6 +34,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
+  '/machines.js': ['machines.js', 'text/javascript; charset=utf-8'],
   '/management.js': ['management.js', 'text/javascript; charset=utf-8'],
   '/backends.js': ['backends.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
@@ -93,6 +96,13 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const manifest = process.env['LEMON_GROVE_PLACEMENT'];
   const agents = process.env['LEMON_GROVE_AGENTS'];
   const bound = agents ? bindings(JSON.parse(readFileSync(agents, 'utf8'))) : undefined;
+  const enrollment = process.env['LEMON_GROVE_ENROLLMENT'];
+  function readCandidates() {
+    if (!enrollment) return [];
+    try { return enrollments(JSON.parse(readFileSync(enrollment, 'utf8'))); }
+    catch { throw Error('Check LEMON_GROVE_ENROLLMENT and the enrollment TLS files'); }
+  }
+  const machines = new Machines(fleet, bound, readCandidates());
   const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [], bound);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
@@ -167,6 +177,10 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'POST /api/settings/backends/control': await management.backends.control(await body(req), v.name); return ok;
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
       case 'POST /api/settings/storage': await body(req); return storageOverview(fleet, bound);
+      case 'POST /api/settings/machines': return machines.request(await body(req), v.session, v.name, () => {
+        const now = access.visitor(token(req));
+        return now?.session === v.session && now.role === 'admin' && !now.mustChange;
+      });
       case 'PUT /api/settings/storage': return saveRegistry(fleet, await body(req), v.name);
       case 'POST /api/settings/models': return models.request(await body(req), v.name);
       case 'POST /api/settings/probes': return { items: await probes.run(await body(req), v.name) };

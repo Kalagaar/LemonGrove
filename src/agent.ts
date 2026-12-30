@@ -10,6 +10,7 @@ type Input = Record<string, unknown>;
 type Job = { id: string; status: string; bytes: number; approve: () => void; done: Promise<void> };
 
 export class StorageAgent {
+  readonly #machine?: string;
   config: AgentConfig;
   check: (model: CacheModel, action: string) => Promise<void>;
   grants: { moves?: boolean; reads?: boolean };
@@ -17,7 +18,14 @@ export class StorageAgent {
   busy = false;
   lastRead = -Infinity;
 
-  constructor(config: AgentConfig, check: StorageAgent['check'], grants: StorageAgent['grants'] = {}) {
+  constructor(config: AgentConfig, check: StorageAgent['check'], grants: StorageAgent['grants'] = {}, machine?: unknown) {
+    if (machine !== undefined) {
+      if (typeof machine !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(machine) ||
+          config.models.length || [grants.reads, grants.moves].some(v => v !== undefined && v !== false)) {
+        throw Error('Machine enrollment requires a valid identity and no operational grants');
+      }
+      this.#machine = machine;
+    }
     this.config = config;
     this.check = check;
     this.grants = grants;
@@ -27,6 +35,9 @@ export class StorageAgent {
     const c = this.config;
     const { node, action, model, target, revision } = input;
     if (node !== c.node) throw Error('Unknown node');
+    if (this.#machine && (action !== 'inventory' || c.models.length || this.grants.moves || this.grants.reads)) {
+      throw Error('Inventory only');
+    }
     if (action === 'inventory') {
       const models = [];
       for (const m of c.models) {
@@ -34,6 +45,8 @@ export class StorageAgent {
         models.push({ model: m.model, repo: m.repo, location: observed?.location ?? 'unknown', sha256: m.sha256 });
       }
       const report = await inventory(c);
+      if (this.#machine) return { ...report, machine: this.#machine, protocol: 1, version: '0.10.0',
+        inventoryOnly: true, models: [], moves: false, reads: false };
       return { ...report, models, moves: this.grants.moves === true && report.kind === 'view',
         reads: this.grants.reads === true && report.kind !== 'unknown' };
     }
@@ -110,12 +123,14 @@ export function localCheck(c: AgentConfig, port: number, key?: string): StorageA
 if (import.meta.main) {
   const raw = JSON.parse(readFileSync(process.argv[3]!, 'utf8'));
   const config = parseAgent(raw);
+  const grants = { moves: raw.moves, reads: raw.reads };
   if (process.argv[2] === 'inventory') {
-    const agent = new StorageAgent(config,async () => { throw Error('Inventory only'); });
+    const agent = new StorageAgent(config,async () => { throw Error('Inventory only'); },
+      raw.machine === undefined ? {} : grants, raw.machine);
     console.log(JSON.stringify(await agent.handle({ node: config.node, action: 'inventory' })));
   } else if (process.argv[2] === 'serve') {
     const agent = new StorageAgent(config,localCheck(config,raw.lemonadePort ?? 13305,process.env.LEMONADE_API_KEY),
-      { moves: raw.moves === true, reads: raw.reads === true });
+      grants, raw.machine);
     const server = createServer({ ca: readFileSync(raw.ca), cert: readFileSync(raw.cert), key: readFileSync(raw.key),
       requestCert: true, rejectUnauthorized: true, requestTimeout: 10000 }, async (req,res) => {
       res.setHeader('content-type','application/json');

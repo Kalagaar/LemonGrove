@@ -87,7 +87,11 @@ const location = (x: string) => x === 'local' || x === 'shared';
 const repoId = (x: string) => typeof x === 'string' && /^models--[a-zA-Z0-9_][a-zA-Z0-9._-]{0,200}$/.test(x);
 
 export async function inspectAgent(call: Call, node: string) {
-  const r = await call('inventory');
+  return parseInventory(await call('inventory'), node);
+}
+
+/** Shared projection only. Enrollment validates the raw grants before normalization. */
+export function parseInventory(r: Responses['inventory'], node: string) {
   const { at, volume, kind, truncated, memory } = r;
   requireValue(r.node === node && count(at) && typeof volume === 'string' && /^[\w.-]{1,64}$/.test(volume) &&
     ['direct','view','unknown'].includes(kind) && typeof truncated === 'boolean' &&

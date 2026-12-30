@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- Register machines independently of their server addresses, link multiple instances and distinguish guests from physical hosts.
+- Pair manually installed, inventory-only agents through a separate mTLS configuration. Confirm the leaf fingerprint and recheck evidence before saving.
+- Inspect existing static agents without changing their bindings. Review metadata changes and reported host memory under Settings → Machines.
+- Retain SQLite schema 6 and the existing dependencies. Agent enrollment is optional.
+
 ## 0.9.0
 
 - Filter model and runtime choices using target hardware evidence. Preserve diagnostics for unavailable or unknown runtimes.
