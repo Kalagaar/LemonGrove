@@ -33,6 +33,9 @@ export interface ServerConfig {
   /** Lets the console load, unload and pin models there. Off unless someone turns it on in the page. */
   commands?: boolean;
   backendCommands?: boolean;
+  modelDownloads?: boolean;
+  modelPlacement?: boolean;
+  modelVolume?: string;
 }
 export interface Config {
   host: string;

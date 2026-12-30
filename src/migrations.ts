@@ -67,6 +67,11 @@ const steps: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX backend_history ON backend_task(node, id DESC);
       CREATE INDEX backend_pending ON backend_task(node) WHERE ended IS NULL;`);
   },
+  (db) => {
+    db.exec(`CREATE TABLE model_operation(id INTEGER PRIMARY KEY, node TEXT NOT NULL, t INTEGER NOT NULL,
+      action TEXT NOT NULL, model TEXT NOT NULL, who TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX model_operations ON model_operation(node, id DESC);`);
+  },
 ];
 
 export const schemaVersion = steps.length;

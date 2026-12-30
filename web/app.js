@@ -1,4 +1,5 @@
 import { commandDialog } from './commands.js';
+import { modelTools } from './models.js';
 import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
@@ -301,9 +302,10 @@ function paintNode(n) {
 let paintComparison;
 function modelsView() {
   $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, where they are loaded now, and the typical speed each one really reached.</p></div></div>
-    ${session.user?.role === 'admin' ? '<p><a class="btn" href="#settings-performance">Benchmarks and synthetic checks</a></p>' : ''}
+    ${session.user?.role === 'admin' ? '<section id="model-tools"></section><p><a class="btn" href="#settings-performance">Benchmarks and synthetic checks</a></p>' : ''}
     <div id="comparison"></div><div class="sh later"><h2>Model inventory</h2></div>
     <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th>${esc(n.name)}${n.online ? '' : ' (offline)'}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
+  if ($('#model-tools')) modelTools($('#model-tools'), () => fleet);
   paintComparison = comparison($('#comparison'));
 }
 function paintModels() {

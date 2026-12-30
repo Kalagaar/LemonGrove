@@ -220,7 +220,7 @@ export class Settings {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
-    const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands', 'backendCommands'] as const)
+    const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands', 'backendCommands', 'modelDownloads', 'modelPlacement', 'modelVolume'] as const)
       .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]))
       .map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
@@ -334,6 +334,14 @@ export class Settings {
       old.production === out.production && old.name === out.name);
     if (sameTarget && (input['backendCommands'] === undefined ? old?.backendCommands : input['backendCommands'] === true)) {
       out.backendCommands = true;
+    }
+    const volume = input['modelVolume'] === undefined ? old?.modelVolume : text('modelVolume', 'Model volume', 48);
+    if (volume && !/^[a-zA-Z0-9._-]+$/.test(volume)) throw new Refused('Use a simple volume ID without spaces');
+    if (volume) out.modelVolume = volume;
+    if (sameTarget) {
+      for (const key of ['modelDownloads', 'modelPlacement'] as const) {
+        if (input[key] === undefined ? old?.[key] : input[key] === true) out[key] = true;
+      }
     }
     if (old?.deviation) out.deviation = old.deviation;
     if (old?.synthetic && out.commands && old.url === out.url && old.apiKey === out.apiKey &&

@@ -5,6 +5,8 @@ import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
 import { Management } from './management.ts';
+import { Models } from './models.ts';
+import { parseRoutes } from './placement.ts';
 import { Probes } from './probes.ts';
 import { Snapshots } from './snapshots.ts';
 import { diagnostics, ready } from './health.ts';
@@ -21,6 +23,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/incidents.js': ['incidents.js', 'text/javascript; charset=utf-8'],
   '/availability.js': ['availability.js', 'text/javascript; charset=utf-8'],
   '/commands.js': ['commands.js', 'text/javascript; charset=utf-8'],
+  '/models.js': ['models.js', 'text/javascript; charset=utf-8'],
   '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
@@ -83,6 +86,8 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const commands = new Commands(fleet);
   const management = new Management(fleet, settings, commands);
   const probes = new Probes(fleet);
+  const manifest = process.env['LEMON_GROVE_PLACEMENT'];
+  const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : []);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);
@@ -155,6 +160,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'POST /api/settings/updates': await body(req); return management.check();
       case 'POST /api/settings/backends/control': await management.backends.control(await body(req), v.name); return ok;
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
+      case 'POST /api/settings/models': return models.request(await body(req), v.name);
       case 'POST /api/settings/probes': return { items: await probes.run(await body(req), v.name) };
       case 'PUT /api/settings/backups': {
         const input = await body(req);
@@ -257,7 +263,10 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         case '/api/commands': return json(res, commands.view(url.searchParams.get('node') ?? ''));
         case '/api/plan':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can do this' }, v ? 403 : 401);
-          fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model'), url.searchParams.get('backend')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
+          const options = Object.fromEntries(['ctx_size', 'parallel_requests'].filter(k => url.searchParams.has(k))
+            .map(k => [k, Number(url.searchParams.get(k))]));
+          fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model'),
+            url.searchParams.get('backend'), Object.keys(options).length ? options : undefined).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
           return;
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/availability': {
@@ -318,6 +327,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   server.once('listening', () => {
     server.once('close', snapshots.start(fleet));
     server.once('close', probes.start());
+    server.once('close', models.start());
     server.once('close', management.start());
     server.once('close', management.backends.start());
   });

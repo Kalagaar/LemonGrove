@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0
+
+- Browse server catalogs and manage registered downloads with per-server grants and capacity checks.
+- Group shared download volumes and switch managed single-file GGUF routes after checksum verification.
+- Compare real chat benchmark measurements by placement and profile, including estimated copy payback.
+- Preview temporary llama.cpp context and parallel request settings.
+- Record model operations in SQLite schema 6. Restore clears both new permissions.
+- Read the [upgrade instructions](README.md#upgrading-to-060) and [storage requirements](docs/model-placement.md).
+
 ## 0.5.0
 
 - Inspect all six local backend states and choose a runtime when loading a model.

@@ -40,6 +40,7 @@ schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":
 | PUT settings/policy | Administrator | Replace one server's thresholds and automatic recovery policy. Returns settings. |
 | POST settings/maintenance | Administrator | Send node and action start, schedule, end or remove. Start and schedule take minutes, zone and optional note. Schedule also takes start and repeat (once, daily, weekly). Remove takes id. |
 | GET settings/health | Administrator | Process uptime in seconds, memory and disk bytes, database readiness, backup status and per-server collector counters |
+| POST settings/models | Administrator | Read server catalog, jobs, placement and audit data or confirm a model operation. See below. |
 | GET settings/probes | Administrator | Latest 100 tests in items, optional node filter. Nodes list ready chat models, next due time and running state. |
 | PUT settings/performance | Administrator | Send node, deviation (0 or integer 10–90), minutes (0, 5, 15, 30, 60, 360 or 1440). For scheduled checks include model, url and confirm equal to the server name. Zero disables the respective feature. |
 | POST settings/probes | Administrator | Send kind (benchmark or synthetic), model and targets. Each target requires node, url and confirm equal to the server name. Up to three benchmark targets or one configured check. Returns items. |
@@ -133,3 +134,23 @@ Submit the returned token via `settings/apply`. Read `settings/backends` for act
 history, including batch, actor, progress and terminal status. Comparisons return measurements
 in `results` with `duration` and `ttft` in milliseconds and nullable `tokens`. Check the task
 status before using results. A failed comparison may retain partial measurements.
+
+## Model operations
+
+POST JSON to `settings/models` with `node`, its exact saved `url` and one `action`.
+Read actions are `library` (items and free bytes), `jobs` (model jobs only), `activity`
+(audit and watcher status), `summary` (historical comparisons) and `inspect` (managed
+routes, transfer progress, audit and comparisons). Paths and API keys are excluded.
+
+Other actions require `model` and `confirm` equal to the server name.
+
+- `pull` requires the reviewed catalog `size` in GB and `volume` (configured ID or null).
+- `pause` and `cancel` require `volume` and the active model `job` ID.
+- `move` requires `target` (local or shared), source `bytes` and `existing` destination
+  bytes or null from inspection. A started response is asynchronous. Follow the audit.
+- `benchmark` requires `location` (local or shared) and an execution `profile` label of up
+  to 64 characters. It runs one benchmark and returns a measurement.
+
+For a llama.cpp chat load, `GET plan` accepts optional `ctx_size` (1–1048576) and
+`parallel_requests` (1–32) query parameters. Submit the returned `options` and
+`warnings` unchanged to `POST commands`. Overrides apply only to that load.

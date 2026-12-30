@@ -10,6 +10,7 @@ type Obj = Record<string, unknown>;
 
 /** What a command would do now, told before it is sent. */
 export interface Plan {
+  options?: { ctx_size?: number; parallel_requests?: number };
   backend?: string;
   recipe?: string;
   action: Action;
@@ -59,23 +60,23 @@ export class Commands {
     fleet.onChange(() => monitor.check());
   }
 
-  view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean; backends: string[] }[]; recent: CommandRecord[] } {
+  view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean; recipe: string; backends: string[] }[]; recent: CommandRecord[] } {
     const node = this.#node(id);
     const loaded = new Set(node.state.models.map((m) => m.name));
     return {
       models: node.catalog.filter((m) => m.loadable && !loaded.has(m.name)).map(({ name, type, sizeGb, pinned, recipe }) => ({
-        name, type, sizeGb, pinned, backends: node.backends.items.filter((b) =>
+        name, type, sizeGb, pinned, recipe, backends: node.backends.items.filter((b) =>
           b.recipe === recipe && b.selectable && b.state === 'installed').map((b) => b.backend),
       })),
       recent: this.#fleet.store.commands(id, 20),
     };
   }
 
-  async plan(id: string, action: unknown, model: unknown, backend?: unknown): Promise<Plan> {
-    return (await this.#check(this.#node(id), action, model, backend)).plan;
+  async plan(id: string, action: unknown, model: unknown, backend?: unknown, options?: unknown): Promise<Plan> {
+    return (await this.#check(this.#node(id), action, model, backend, options)).plan;
   }
 
-  async #check(node: NodeCollector, action: unknown, model: unknown, backend?: unknown): Promise<{ plan: Plan; loaded: Resident[] }> {
+  async #check(node: NodeCollector, action: unknown, model: unknown, backend?: unknown, options?: unknown): Promise<{ plan: Plan; loaded: Resident[] }> {
     if (!ACTIONS.includes(action as Action)) throw new Refused('Unknown command');
     // Lemonade takes an unload without a name as "unload everything".
     if (typeof model !== 'string' || !model.trim()) throw new Refused('Choose a model');
@@ -83,6 +84,24 @@ export class Commands {
     if (backend && (action !== 'load' || typeof backend !== 'string')) throw new Refused('Choose a backend for a load');
     const checked = await this.#look(node, action as Action, model, typeof backend === 'string' ? backend : undefined);
     if (node.retired || !node.state.commands) throw new Refused('Server settings changed. Review the command again');
+    if (options !== undefined && !checked.plan.refusal) {
+      if (action !== 'load' || checked.saved?.recipe !== 'llamacpp' || checked.saved.type !== 'llm' ||
+          !options || typeof options !== 'object' || Array.isArray(options) || !Object.keys(options).length ||
+          Object.keys(options).some(k => k !== 'ctx_size' && k !== 'parallel_requests')) {
+        throw new Refused('Temporary options require a llama.cpp chat model');
+      }
+      const values = options as Obj;
+      const parsed: NonNullable<Plan['options']> = {};
+      for (const key of ['ctx_size', 'parallel_requests'] as const) {
+        const value = values[key];
+        if (value === undefined) continue;
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 ||
+            value > (key === 'ctx_size' ? 1048576 : 32)) throw new Refused('Invalid context or parallel request count');
+        parsed[key] = value;
+      }
+      checked.plan.options = parsed;
+      checked.plan.warnings.push(`Temporary context: ${parsed.ctx_size ?? 'default'} tokens per slot. Parallel requests: ${parsed.parallel_requests ?? 'default'}. Each slot consumes memory. Check capacity before loading.`);
+    }
     for (const name of checked.plan.unloads) if (node.state.requiredModels.includes(name)) {
       checked.plan.warnings.push(name + ' is required on this server. Removing it will trigger an alert.');
       if (node.recovery) checked.plan.warnings.push('Automatic recovery will try to reload ' + name + ' after the configured delay.');
@@ -101,7 +120,7 @@ export class Commands {
     if (this.#fleet.busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
     this.#fleet.busy.add(s.id);
     try {
-      const { plan, loaded } = await this.#check(node, input['action'], input['model'], input['backend']);
+      const { plan, loaded } = await this.#check(node, input['action'], input['model'], input['backend'], input['options']);
       if (plan.refusal) throw new Refused(plan.refusal);
       const seen = Array.isArray(input['unloads']) ? input['unloads'] : [];
       const warnings = input['warnings'] ?? [];
@@ -166,7 +185,7 @@ export class Commands {
   async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number, automatic = false): Promise<void> {
     let error: string | null = null;
     try {
-      const body = { model_name: plan.model, ...(plan.backend ? { [plan.recipe + '_backend']: plan.backend } : {}) };
+      const body = { model_name: plan.model, ...(plan.options && { ...plan.options, save_options: false }), ...(plan.backend ? { [plan.recipe + '_backend']: plan.backend } : {}) };
       if (plan.action === 'load') await node.order('/v1/load', pinned === undefined ? body : { ...body, pinned }, LOAD_MS);
       else if (plan.action === 'unload') await node.order('/v1/unload', body, OTHER_MS);
       else await node.order('/internal/pin', { ...body, pinned: plan.action === 'pin' }, OTHER_MS);

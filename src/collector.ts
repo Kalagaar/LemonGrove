@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { request as plainRequest } from 'node:http';
 import { newestVersion, warnings, type Warning } from './alerts.ts';
 import { Thresholds, type Performance } from './policy.ts';
@@ -64,6 +65,10 @@ export class NodeCollector {
   readonly state: NodeState;
   catalog: OnDisk[] = [];
   backends = backendCatalog(null);
+  get endpointId() { return createHash('sha256').update(this.#server.url).digest('hex'); }
+  get modelDownloads() { return this.#server.modelDownloads === true; }
+  get modelPlacement() { return this.#server.modelPlacement === true; }
+  get modelVolume() { return this.#server.modelVolume ?? null; }
   get backendCommands() { return this.#server.backendCommands === true; }
   invalidateCatalog() { this.#slowAt = -Infinity; }
   #server: ServerConfig;
@@ -220,7 +225,33 @@ export class NodeCollector {
     return jobs.map(obj);
   }
 
-  async backendRequest(path: '/v1/install' | '/v1/install/dry-run' | '/v1/uninstall' | '/v1/downloads/control',
+  async modelLibrary() {
+    const data = obj(await this.#json('/v1/models?show_all=true'))['data'];
+    if (!Array.isArray(data)) throw Error('Invalid model catalog');
+    return data.map(obj).filter(m => str(m['id']) && typeof m['downloaded'] === 'boolean').map(m => ({
+      name: String(m['id']), size: num(m['size']), type: catalogType(list(m['labels'])),
+      recipe: str(m['recipe']), installed: m['downloaded'] === true, pinned: obj(m['recipe_options'])['pinned'] === true,
+      eligible: m['downloaded'] === false && !m['user_registered'] && !String(m['id']).startsWith('user.') &&
+        !!str(m['recipe']) && !/^(collection|cloud)/.test(m['recipe']) && !list(m['labels']).includes('on-demand') &&
+        !['local_upload', 'local_path', 'extra_models_dir'].includes(m['source']),
+    }));
+  }
+
+  // Compare privately. A checkpoint path can disclose usernames or directory layouts.
+  async usesCheckpoint(model: string, file: string) {
+    const data = obj(await this.#json('/v1/models?include_paths=true'))['data'];
+    const entries = list(data).map(obj).filter(m => m['id'] === model && m['downloaded'] === true);
+    if (entries.length !== 1) return false;
+    const checkpoints = list(entries[0]!['checkpoint_status']).map(obj);
+    return checkpoints.length === 1 && checkpoints[0]!['type'] === 'main' &&
+      checkpoints[0]!['present'] === true && checkpoints[0]!['path'] === file;
+  }
+
+  async storageFree() {
+    return num(obj(obj(await this.#json('/v1/system-info'))['model_storage'])['free_bytes']);
+  }
+
+  async backendRequest(path: '/v1/pull' | '/v1/install' | '/v1/install/dry-run' | '/v1/uninstall' | '/v1/downloads/control',
       input: Record<string, unknown>) {
     const res = await fetch(this.#server.url + path, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(path.endsWith('dry-run') ? 8000 : 30000),

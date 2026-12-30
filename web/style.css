@@ -179,3 +179,10 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .backends progress{accent-color:var(--accink);max-width:100%}
 .backends .entry table td{white-space:nowrap;min-width:95px}
 .backends .entry table td:first-child{min-width:150px}
+.model-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-right:auto}
+#model-tools [data-panel]{max-height:480px;overflow:auto;overflow-wrap:anywhere}
+#model-tools .said:empty{display:none}
+#model-tools .said:not(:empty){margin-top:12px}
+#model-tools progress{display:block;accent-color:var(--prog)}
+#model-tools h3{margin:18px 0 6px}
+#model-tools input{max-width:100%}

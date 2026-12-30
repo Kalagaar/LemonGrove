@@ -86,6 +86,7 @@ export class FakeLemonade {
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
       '/v1/system-info': () => ({ 'OS Version': 'Test OS', Processor: 'Test CPU', 'Physical Memory': `${this.ramTotal}.00 GB`, devices: { amd_npu: { available: this.npu } }, recipes: { llamacpp: { backends: { vulkan: { state: 'installed' } } }, ...Object.fromEntries(Object.entries(this.npuBackends).map(([r, state]) => [r, { backends: { npu: { state } } }])) }, ...this.info }),
       '/internal/config': () => ({ auto_evict: this.autoEvict, private_setting: 'must-not-leak' }),
+      '/v1/models?show_all=true': () => ({ data: this.onDisk.map((m) => ({ downloaded: true, ...m })) }),
       '/v1/models': () => ({ data: this.onDisk.map((m) => ({ downloaded: true, ...m })) }),
       '/v1/slots': () => { if (recent) recent.lastUse += 1; return this.slots; },
     };

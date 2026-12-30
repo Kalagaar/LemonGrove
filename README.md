@@ -151,11 +151,22 @@ capacity require manual review. Other resident models block automatic loads unle
 the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
 including pinned ones. Checks and commands are separate requests. External changes can race them.
 
-## Upgrading to 0.5.0
+## Model library and storage
+
+Administrators can search the server catalog, download registered models, monitor jobs and
+compare inference on shared and local storage in **Models**. File switching is optional and
+requires operator-managed mounts and a placement manifest. The model stays available at
+the original location. See [setup, safeguards and benchmark methodology](docs/model-placement.md).
+
+For llama.cpp chat models the load dialog accepts temporary context and parallel request
+overrides. The preview shows the values and the extra memory risk. Leaving them empty
+preserves the server defaults.
+
+## Upgrading to 0.6.0
 
 Keep a verified copy of your current database before upgrading. Lemon Grove uses SQLite
 `user_version` to apply pending migrations in a single transaction on startup. It upgrades
-unversioned, 0.2, 0.3 and 0.4 databases automatically to schema version 5 and refuses newer, unsupported schema versions. A migration
+unversioned, 0.2, 0.3, 0.4 and 0.5 databases automatically to schema version 6 and refuses newer, unsupported schema versions. A migration
 failure rolls back the transaction and stops startup. To roll back the release, use the previous
 application with the pre-upgrade copy. See the [release notes](CHANGELOG.md).
 

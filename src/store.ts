@@ -66,7 +66,7 @@ export class Store {
 
   /** Reusing an id would attach a removed server's records to its replacement. */
   hasHistory(node: string): boolean {
-    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe', 'inventory', 'backend_task'].some((table) =>
+    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe', 'inventory', 'backend_task', 'model_operation'].some((table) =>
       this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
   }
 
@@ -162,6 +162,17 @@ export class Store {
   inventory(node: string, limit = 10) {
     return this.#db.prepare('SELECT t,data FROM inventory WHERE node=? ORDER BY id DESC LIMIT ?').all(node, limit)
       .map((r) => ({ t: Number(r['t']), data: JSON.parse(String(r['data'])) as Inventory }));
+  }
+
+  modelOperation(node: string, action: string, model: string, who: string, data: object) {
+    this.#db.prepare('INSERT INTO model_operation(node,t,action,model,who,data) VALUES(?,?,?,?,?,?)')
+      .run(node, Date.now(), action, model, who, JSON.stringify(data));
+  }
+
+  modelOperations(node: string) {
+    return this.#db.prepare('SELECT * FROM model_operation WHERE node=? ORDER BY id DESC LIMIT 500').all(node)
+      .map(row => ({ t: Number(row['t']), model: String(row['model']), action: String(row['action']),
+        who: String(row['who']), data: JSON.parse(String(row['data'])) as Record<string, unknown> }));
   }
 
   setting<T>(key: string): T | null {
@@ -283,6 +294,7 @@ export class Store {
       this.#db.prepare('DELETE FROM span WHERE "end" < ?').run(end);
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM delivery WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM model_operation WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM probe WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM backend_task WHERE ended < ?').run(end);
       this.#db.prepare(`DELETE FROM inventory WHERE t < ? AND id NOT IN

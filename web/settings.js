@@ -341,6 +341,9 @@ function edit(s) {
     <div class="fields tight"><label class="line"><input type="checkbox" name="commands"${s?.commands ? ' checked' : ''}> Let administrators load, unload and pin models from here</label><span class="sub">Required for loading models and running benchmarks.</span></div>
     <div class="fields tight"><label class="line"><input type="checkbox" name="backendCommands"${s?.backendCommands ? ' checked' : ''}> Allow backend installation, updates and removal</label>
       <span class="sub">Administrator access only. Changing name, address, key or production use resets this permission.</span></div>
+    <label>Model volume ID<input name="modelVolume" maxlength="48" placeholder="Same ID on nodes sharing the download directory" value="${esc(s?.modelVolume ?? '')}"></label>
+    <label class="line"><input type="checkbox" name="modelDownloads"${s?.modelDownloads ? ' checked' : ''}> Allow model downloads and job controls</label>
+    <label class="line"><input type="checkbox" name="modelPlacement"${s?.modelPlacement ? ' checked' : ''}> Allow verified placement on configured storage routes</label>
     <label>API key<input name="apiKey" type="password" maxlength="500" autocomplete="new-password" placeholder="${s && s.key !== 'none' ? 'Saved. Leave empty to keep it' : 'Only if the server asks for one'}">${s && s.key !== 'none' ? '<span class="sub">With a new address the key must be written again.</span>' : ''}</label>
     ${s && s.key !== 'none' ? '<label class="line"><input type="checkbox" name="removeKey"> Remove the saved key</label>' : ''}
     <p class="said" role="status"></p>
@@ -366,7 +369,7 @@ function edit(s) {
       select.value = '';
     };
   }
-  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, group: form.elements.group.value, tags: form.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean), production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, backendCommands: form.elements.backendCommands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
+  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, group: form.elements.group.value, tags: form.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean), production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, backendCommands: form.elements.backendCommands.checked, modelDownloads: form.elements.modelDownloads.checked, modelPlacement: form.elements.modelPlacement.checked, modelVolume: form.elements.modelVolume.value, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
   $('[data-test]', d).onclick = async (e) => {
     if (!form.elements.url.reportValidity()) return;
     e.target.disabled = true;

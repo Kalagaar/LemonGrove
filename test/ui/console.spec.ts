@@ -266,3 +266,22 @@ test.describe('Backend lab', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 });
+
+test('model tools distinguish declared storage, missing routes and idle chat measurements', async ({ page }) => {
+  await page.getByRole('link', { name: 'Models', exact: true }).click();
+  const tools = page.locator('#model-tools');
+  await expect(tools.getByRole('searchbox')).toBeVisible();
+  await tools.getByRole('button', { name: 'Storage', exact: true }).click();
+  await expect(tools).toContainText('Download volumes');
+  await tools.getByRole('button', { name: 'Distribution' }).click();
+  await expect(tools).toContainText('No configured routes');
+  await tools.getByRole('button', { name: 'Benchmark' }).click();
+  await expect(tools).toContainText('Operator-declared storage');
+  await tools.getByLabel('Execution profile').fill('Layered MoE');
+  await tools.getByRole('button', { name: 'Measure' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Type Alpha to confirm').fill('Alpha');
+  await dialog.getByRole('button', { name: 'Confirm benchmark' }).click();
+  await expect(tools.getByRole('cell', { name: 'Layered MoE' })).toBeVisible();
+  await expect(tools).toContainText('Insufficient matching measurements');
+});

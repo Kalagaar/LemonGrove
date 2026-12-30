@@ -261,3 +261,17 @@ test('changes over HTTP: accepted from the page, refused from another site', asy
   assert.equal((await send('POST', '/api/settings/unknown', {})).status, 405);
   assert.deepEqual((await (await fetch(`${base}/api/settings`, { headers: { cookie } })).json() as { servers: { id: string; name: string }[] }).servers.map((s) => [s.id, s.name]), [['charlie', 'C'], ['bravo', 'Bravo']]);
 });
+
+test('model permissions are opt-in, survive unrelated edits and are revoked when the endpoint changes', () => {
+  const { settings, store } = open();
+  stop.push(() => { settings.notifications.stop(); store.close(); });
+  const server = () => settings.view().servers.find(s => s.id === 'bravo')!;
+  assert(!server().modelDownloads && !server().modelPlacement);
+  settings.update('bravo', { ...server(), modelVolume: 'pool', modelDownloads: true, modelPlacement: true });
+  settings.update('bravo', { ...server(), group: 'Test' });
+  assert.equal(server().modelVolume, 'pool');
+  assert(server().modelDownloads && server().modelPlacement);
+  assert.throws(() => settings.update('bravo', { ...server(), modelVolume: '../folder' }));
+  settings.update('bravo', { ...server(), url: 'http://192.0.2.3:13305' });
+  assert(!server().modelDownloads && !server().modelPlacement);
+});
