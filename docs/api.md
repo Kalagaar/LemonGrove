@@ -146,6 +146,10 @@ With [storage bindings](storage-agent.md), `storage` returns the agent inventory
 availability, and `cachePlan` accepts a model and returns the route, repository size, free
 space, required bytes and revision. Inspection includes agent data when available.
 
+Use `action: "intelligence"` for the administrator-only [resource inventory](#resource-inventory).
+Alternatively send `action: "inspect"` with the boolean `intelligence: true` to include the
+same object under `intelligence`. Ordinary inspection and progress polling do not request it.
+
 Other actions require `model` and `confirm` equal to the server name.
 
 - `pull` requires the reviewed catalog `size` in GB and `volume` (configured ID or null).
@@ -162,3 +166,67 @@ Other actions require `model` and `confirm` equal to the server name.
 For a llama.cpp chat load, `GET plan` accepts optional `ctx_size` (1–1048576) and
 `parallel_requests` (1–32) query parameters. Submit the returned `options` and
 `warnings` unchanged to `POST commands`. Overrides apply only to that load.
+
+## Resource inventory
+
+Send an administrator request to the existing model operations endpoint.
+
+```json
+{"action":"intelligence","node":"alpha","url":"http://192.0.2.10:13305"}
+```
+
+This action reads the selected fresh server's installed catalog with checkpoint paths and
+download status. It reads inventory once per configured agent and reuses the selected
+agent's response. It can inspect configured legacy routes. Use on explicit refresh only.
+There is no inference, read test, copy, download, agent plan or automatic retry.
+The response contains no checkpoint paths, launch arguments, certificate material or agent URLs.
+
+- `at` is the assembly time in Unix milliseconds. `node` is the selected ID. `stale`
+  indicates stale server or agent evidence or an unavailable checkpoint inventory.
+  `pending` indicates an outstanding switch commitment. `inventoryError` is null on
+  success. A cached catalog fallback has unknown checkpoint metadata.
+- `nodes[]` covers the fleet. `agent` is missing, offline, stale or ready. Ready means
+  that an inventory response passed validation and timestamp checks. It does not certify
+  ACLs, firewall rules or certificate lifetime. `kind` is view, direct or unknown.
+  `scope` qualifies the agent's `memory` values (total, free and available bytes).
+  `serverRamGb` and `serverUsedGb` are separate Lemonade readings in GB. Never substitute
+  them for host availability. `reads` and `moves` reflect basic agent and console permissions.
+  `downloads` reflects the server grant alone. Consult individual action checks and
+  `diagnostics` before proceeding. Missing data stays null.
+- `volumes[]` contains id, kind, member node IDs in `nodes`, free and total bytes, stale
+  and conflict flags. Shared agent IDs group shared capacities. Local IDs use the
+  `local:` prefix. Reported capacities group only by explicit download ID, otherwise
+  by `reported:` and node ID. A reported ID colliding with an agent share is stored
+  separately under `declared:` and both are marked conflicting. Fresh members contribute
+  conservative minima. Inconsistent totals flag a conflict. An entirely stale group has
+  no current capacity. Do not sum potentially overlapping groups.
+- `models[]` contains installed IDs for the selected server, type, recipe, decimal
+  `sizeGb`, repository, revision, aliases, loaded and required flags and `files[]`.
+  File entries expose role, presence, format and optional shard and part numbers.
+  `state` is single, split, multi, missing, unsupported or unknown. A single main catalog
+  entry cannot prove that the repository contains no other files. Aliases match the exact
+  logical main path after separator normalization. Letter case is preserved.
+  `location` is local, shared or unknown. `locationSource` is agent, repository, route
+  or unknown. A repository observation does not verify each checkpoint.
+- Each `advisor` contains status, reasons, workload, eligible, target, free, needed, fits,
+  performance, balanced, storageSaving and payback. Blocked takes precedence over insufficient
+  evidence. Eligible permits plan review only. A complete repository size and the ability
+  to reuse a local copy require a separate guarded plan. Estimated advice can retain a
+  shared copy to avoid extra storage. Measured advice uses matching inference results.
+  Unavailable choices and unmeasured savings stay null. Returning to shared storage
+  preserves the parked local copy and does not reclaim space.
+- `benchmarks[]` separates inference from `reads[]` (at, location, mbps and p95ms).
+  It uses the latest 500 model operations on the selected server, ignoring replaced endpoints.
+  The newest valid matching sample selects the profile, runtime fingerprint and exact
+  output length of at least 16 tokens. When loaded, the current runtime must match.
+  Local and shared counts include up to 15 samples per location. `excluded[]` reports
+  reason and count. `result` requires at least three per location. It gives median total
+  duration and TTFT in milliseconds, end-to-end tokens per second, fastest and balanced
+  choices, and optional payback in requests based on an actual verified copy. Unmapped
+  tests have operator-declared locations. Read samples are descriptive historical data.
+  `coldLoadMs` is null because neither inference nor storage reads establish cold-load time.
+
+Models refuses benchmark, read, move and switch on production servers. Inventory timestamps
+over five minutes old or more than 30 seconds ahead cannot authorize agent-dependent
+operations. Existing explicit confirmation, placement and download controls still apply.
+These additions reuse schema 6 and do not persist a new inventory or simulation.

@@ -1,10 +1,10 @@
 import { send } from './login.js';
+import { esc, evidence, modelDetails, resources } from './resources.js';
 
-const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const gb = v => v == null ? 'Unknown' : (v / 1e9).toFixed(2) + ' GB';
 const table = (heads, rows, empty) => `<div class="scroll"><table><thead><tr>${heads.map(s => `<th>${s}</th>`).join('')}</tr></thead>
   <tbody>${rows.join('') || `<tr><td colspan="${heads.length}" class="sub">${empty}</td></tr>`}</tbody></table></div>`;
-const tabs = ['Library', 'Downloads', 'Storage', 'Distribution', 'Benchmark'];
+const tabs = ['Library', 'Downloads', 'Storage', 'Hosts', 'Agents', 'Placement', 'Distribution', 'Benchmark'];
 const button = (text, action, i, enabled = true) => `<button class="btn" data-action="${action}" data-i="${i}" ${enabled ? '' : 'disabled'}>${text}</button>`;
 
 export async function modelTools(root, fleet) {
@@ -13,13 +13,24 @@ export async function modelTools(root, fleet) {
   try { ({ servers } = await send('GET', 'api/settings')); }
   catch (e) { root.textContent = e.message; return; }
   if (!servers.length) return;
-  root.innerHTML = `<div class="history-tools"><div class="model-tabs">${tabs.map(t => `<button class="btn" data-tab="${t}">${t}</button>`).join('')}</div>
+  root.innerHTML = `<div class="history-tools"><div class="model-tabs">${tabs.map(t => `<button class="btn" data-tab="${t}">${t === 'Benchmark' ? 'Benchmark Lab' : t}</button>`).join('')}</div>
     <select aria-label="Model server" data-node>${servers.map((n,i) => `<option value="${i}">${esc(n.name)}</option>`).join('')}</select>
     <button class="btn" data-refresh>Refresh</button></div>
     <div class="card"><div data-panel></div><div role="status" class="said" data-status></div></div>`;
   let tab = tabs[0], generation = 0, timer, profile = 'Default', picked = '', location = 'shared';
   const panel = $('[data-panel]'), status = $('[data-status]');
   const current = () => servers[+$('[data-node]').value];
+  const choose = name => { picked = name; };
+  function open(t, id) {
+    if (id && id !== current().id) {
+      const index = servers.findIndex(n => n.id === id);
+      if (index < 0) { status.textContent = 'Refresh the server list.'; return; }
+      $('[data-node]').value = index;
+      picked = '';
+    }
+    status.textContent = '';
+    switchTab(t);
+  }
   const api = (s, action, data = {}) => send('POST', 'api/settings/models', { node: s.id, url: s.url, volume: s.modelVolume ?? null, action, ...data });
 
   function review(s, action, data, message) {
@@ -57,7 +68,7 @@ export async function modelTools(root, fleet) {
 
   function advice(comparisons, name, streaming) {
     const result = comparisons.find(r => r.model === name)?.result;
-    if (result) return `Measured · ${esc(result.profile)} · balanced: ${result.balanced}, fastest: ${result.fastest}`;
+    if (result) return `Historical samples · ${esc(result.profile)} · check current evidence in Placement`;
     return streaming ? 'Test local storage for disk streaming' : 'No matched measurements';
   }
 
@@ -77,11 +88,12 @@ export async function modelTools(root, fleet) {
       $('[data-rows]').innerHTML = table(['Model', 'Recipe', 'Size', 'State', 'Action'], shown.map(m => {
         const on = loaded.some(l => l.name === m.name);
         const streaming = ['ds4','halogen','strata'].includes(m.recipe);
-        return `<tr><td><b>${esc(m.name)}</b><div class="sub">${esc(m.type)}${s.requiredModels?.includes(m.name) ? ' · required' : ''}</div>
+        const title = m.installed ? `<button class="model-name" data-action="details" data-i="${m.i}">${esc(m.name)}</button>` : `<b>${esc(m.name)}</b>`;
+        return `<tr><td>${title}<div class="sub">${esc(m.type)}${s.requiredModels?.includes(m.name) ? ' · required' : ''}</div>
           <div class="sub">${advice(comparisons, m.name, streaming)}</div></td>
           <td>${esc(m.recipe ?? '—')}${streaming ? '<div class="sub">Storage streaming capable</div>' : ''}</td>
           <td>${m.size == null ? '—' : m.size + ' GB'}</td><td>${on ? 'Loaded' : m.installed ? 'Installed' : 'Available'}${!on && m.pinned ? ' · saved pin' : ''}</td>
-          <td>${m.installed ? button('Placement', 'placement', m.i) + (on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : m.blocked ? 'Repository policy' : 'Manual'}</td></tr>`;
+          <td>${m.installed ? button('Advise', 'placement', m.i) + (on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : m.blocked ? 'Repository policy' : 'Manual'}</td></tr>`;
       }), 'No matching models');
     }
     filter.oninput = state.onchange = paint;
@@ -91,7 +103,17 @@ export async function modelTools(root, fleet) {
       if (!b) return;
       const m = items[b.dataset.i];
       picked = m.name;
-      if (m.installed) switchTab(b.dataset.action === 'compare' ? 'Benchmark' : 'Distribution');
+      if (b.dataset.action === 'details') {
+        const seq = ++generation;
+        status.textContent = 'Reading model details…';
+        api(s,'intelligence').then(data => {
+          if (seq !== generation || !root.isConnected) return;
+          status.textContent = '';
+          modelDetails(root,data,m.name,open);
+        }).catch(e => { if (seq === generation) status.textContent = e.message; });
+        return;
+      }
+      if (m.installed) switchTab(b.dataset.action === 'compare' ? 'Benchmark' : 'Placement');
       else review(s, 'pull', { model: m.name, size: m.size },
         `Download approximately ${m.size} GB to ${s.modelVolume || 'the default model directory'} with ${gb(free)} free. ${peers.length ? 'Volume users: ' + peers.join(', ') : 'Shared mounts are unknown.'} This does not load the model.`);
     };
@@ -118,17 +140,6 @@ export async function modelTools(root, fleet) {
   }
 
   function storage(s, { agent, offline }) {
-    const groups = new Map();
-    for (const s of servers) {
-      const key = s.modelVolume ? 'volume:' + s.modelVolume : 'unknown:' + s.id;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(s);
-    }
-    panel.innerHTML = '<h2>Download volumes</h2><p class="sub">Grouped by the volume IDs in Settings → Servers. Figures use the lowest free space reported by online members. Unknown mounts stay separate.</p>' +
-      table(['Volume','Servers','Free','Capacity'], [...groups.values()].map(group => {
-        const readings = group.map(s => fleet().nodes.find(n => n.id === s.id && n.online)?.specs).filter(r => r?.diskFree != null).sort((a,b) => a.diskFree - b.diskFree);
-        return `<tr><td>${esc(group[0].modelVolume ?? 'Unknown')}</td><td>${esc(group.map(n => n.name).join(', '))}</td><td>${gb(readings[0]?.diskFree)}</td><td>${gb(readings[0]?.diskTotal)}</td></tr>`;
-      }), 'No volume data');
     if (!agent) {
       if (offline) panel.insertAdjacentHTML('beforeend','<p class="warn">Storage agent unavailable</p>');
       return;
@@ -143,13 +154,16 @@ export async function modelTools(root, fleet) {
 
   }
 
-  function distribution(s, { storage, move, audit, comparisons, agent, offline, unresolved }) {
+  function distribution(s, { storage, move, audit, comparisons, agent, offline, unresolved, intelligence }) {
+    const canReview = model => !move && !unresolved && !s.production && s.modelPlacement === true &&
+      intelligence && !intelligence.pending && !intelligence.stale &&
+      intelligence.models.find(m => m.model === model)?.advisor.eligible === true;
     panel.innerHTML = `<h2>Managed routes</h2><p class="sub">Each route switches a single unloaded model. The previous file remains available for rollback. Configure LEMON_GROVE_PLACEMENT to enable routes.</p>
       ${move ? `<div class="alert">${esc(move.model)} · copying and verifying ${gb(move.bytes)} / ${gb(move.total)}</div>` : ''}` +
       table(['Model','Shared volume / nodes','Current','Destination free','Action'], storage.map((r,i) => {
         const d = r.detail;
         return `<tr><td>${esc(r.model)}${r.model === picked ? ' · selected' : ''}<div class="sub">${advice(comparisons, r.model, false)}</div></td><td>${esc(r.volume)}<div class="sub">${esc(r.peers.join(', '))}</div></td>
-          <td>${d?.current ?? 'Unavailable'}</td><td>${gb(d?.free)}</td><td>${d ? button('Switch to ' + d.target,'move',i,!move && d.fits && !!s.modelPlacement) : 'Check mounts'}</td></tr>`;
+          <td>${d?.current ?? 'Unavailable'}</td><td>${gb(d?.free)}</td><td>${d ? button('Switch to ' + d.target,'move',i,d.fits && canReview(r.model)) : 'Check mounts'}</td></tr>`;
       }), 'No configured routes on this server') + activity(audit.filter(a => ['move','switch','read'].includes(a.action)));
     const mapped = storage.length ? [] : agent?.models ?? [];
     if (offline) panel.insertAdjacentHTML('beforeend','<p class="warn">Storage agent unavailable</p>');
@@ -158,8 +172,9 @@ export async function modelTools(root, fleet) {
       '<p class="sub">Read tests require an empty server and can warm the file cache. Allow a minute between tests.</p>' +
       table(['Model','Repository','Current','Actions'],mapped.map((m,i) =>
         `<tr><td>${esc(m.model)}${picked === m.model ? ' · selected' : ''}</td><td>${esc(m.repo)}</td><td>${esc(m.location)}</td>
-        <td>${button('Test reads','read',i,agent.reads === true && s.commands === true && !s.production && !move && ['local','shared'].includes(m.location))}
-        ${button('Review switch','switch',i,!unresolved && agent.moves === true && s.modelPlacement === true && !s.production && !move && ['local','shared'].includes(m.location))}</td></tr>`),'') +
+        <td>${button('Test reads','read',i,agent.reads === true && s.commands === true && !s.production && !move && !intelligence?.pending && !intelligence?.stale &&
+          intelligence?.nodes.find(n => n.id === s.id)?.reads === true && ['local','shared'].includes(m.location))}
+        ${button('Review switch','switch',i,canReview(m.model) && agent.moves === true && ['local','shared'].includes(m.location))}</td></tr>`),'') +
       table(['Read test','Time','Storage','Sequential','Random p95'],audit.filter(a => a.action === 'read' && a.data.status === 'measured').slice(0,12).map(a =>
         `<tr><td>${esc(a.model)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.data.location)}</td>
         <td>${Number(a.data.mbps).toFixed(1)} MB/s</td><td>${Number(a.data.p95ms).toFixed(2)} ms</td></tr>`),'No read tests'));
@@ -186,23 +201,25 @@ export async function modelTools(root, fleet) {
     };
   }
 
-  function benchmark(s, { storage, audit, comparisons, agent, offline }) {
+  function benchmark(s, { storage, audit, comparisons, agent, offline, intelligence }) {
     const loaded = fleet().nodes.find(n => n.id === s.id)?.models.filter(m => m.type === 'llm' && m.status === 'ready') ?? [];
     const rows = audit.filter(a => a.action === 'benchmark');
-    const names = [...new Set([...loaded.map(m => m.name), ...rows.map(a => a.model)])];
+    const names = [...new Set([...loaded.map(m => m.name), ...rows.map(a => a.model), ...(intelligence?.models.map(m => m.model) ?? [])])];
     if (!names.includes(picked)) picked = names[0] ?? '';
     const route = storage.find(r => r.model === picked);
     const mapped = !route && agent?.models.find(m => m.model === picked);
     if (!mapped && location === 'unknown') location = 'shared';
     if (route?.detail) location = route.detail.current;
     else if (mapped) location = mapped.location;
-    const c = comparisons.find(r => r.model === picked)?.result;
+    const cohort = intelligence?.benchmarks.find(b => b.model === picked);
+    const c = intelligence ? cohort?.result : comparisons.find(r => r.model === picked)?.result;
     const live = loaded.find(m => m.name === picked);
     panel.innerHTML = `<h2>Placement benchmark</h2><p class="sub">One fixed chat request, up to 64 output tokens. Repeat at least three times per location with the same model, profile and context. Allow one minute between runs.</p>
       <div class="history-tools"><select aria-label="Benchmark model" data-model>${names.map(name => `<option ${name === picked ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>
       <select data-location aria-label="Storage location" ${route || mapped ? 'disabled' : ''}>${location === 'unknown' ? '<option selected>Unknown</option>' : ''}<option value="shared">Shared</option><option value="local" ${location === 'local' ? 'selected' : ''}>Local</option></select>
       <input data-profile aria-label="Execution profile" maxlength="64" value="${esc(profile)}">
-      ${button('Measure','benchmark',0,!!live && !!s.commands && !offline && location !== 'unknown' && (!route || !!route.detail))}</div>
+      ${button('Measure','benchmark',0,!!live && s.commands === true && !s.production && !offline && !intelligence?.pending && location !== 'unknown' && (!route || !!route.detail))}</div>
+      ${s.production ? '<p class="warn">Production workload protected</p>' : ''}
       <p class="sub">${live ? esc(live.recipe) + ' · context ' + (live.contextTokens ?? 'unknown') : 'Load an idle chat model to measure.'}
       · ${route ? 'Managed link' : offline ? 'Agent unavailable' : mapped ? 'Agent · ' + esc(location) : 'Operator-declared storage'} · Name the active profile, e.g. Layered MoE. This label does not change runtime options.</p>
       ${c ? `<div class="alert"><b>Balanced choice · ${c.balanced}</b> Fastest · ${c.fastest} · ${esc(c.profile)} · ${c.tokens} tokens
@@ -210,6 +227,8 @@ export async function modelTools(root, fleet) {
       ${table(['Location','Runs','Median total','First token','End-to-end'], ['shared','local'].map(k => `<tr><td>${k}</td><td>${c[k].count}</td><td>${Math.round(c[k].duration)} ms</td><td>${Math.round(c[k].ttft)} ms</td><td>${c[k].rate.toFixed(1)} tok/s</td></tr>`))}
       <p class="sub">Prefer shared storage within 10% of the fastest median. The latest sample defines the comparison group.</p>` :
       '<p class="warn">Insufficient matching measurements for a recommendation.</p>'}
+      ${evidence(cohort)}
+      <h3>Recorded samples · including excluded runs</h3>
       ${table(['Profile','Time','Storage','First token','Total','Tokens','Disk read / network RX / major faults'], rows.filter(a => a.model === picked).slice(0,30).map(a =>
         `<tr><td>${esc(a.data.profile)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.data.location)} · ${a.data.managed ? 'link' : a.data.io ? 'agent' : 'declared'}</td><td>${Math.round(a.data.ttft)} ms</td><td>${Math.round(a.data.duration)} ms</td><td>${a.data.tokens ?? '—'}</td>
         <td>${a.data.io ? esc(a.data.scope ?? 'unknown') + ' · ' + gb(a.data.io.disk) + ' / ' + gb(a.data.io.rx) + ' / ' + esc(a.data.io.faults ?? '—') : '—'}</td></tr>`), 'No measurements yet')}
@@ -221,16 +240,21 @@ export async function modelTools(root, fleet) {
       `Send one inference request on ${location} storage with profile “${profile}”. Verify the active weights and cache conditions first.`);
   }
 
-  async function refresh() {
+  async function refresh(progressOnly = false) {
     clearTimeout(timer);
     if (!root.isConnected) return;
     const seq = ++generation, s = current();
     panel.onclick = null;
+    panel.scrollTop = 0;
+    panel.dataset.section = tab;
     panel.textContent = 'Reading…';
     try {
-      if (tab === 'Storage') {
-        const data = await api(s,'storage');
-        if (seq === generation) storage(s,data);
+      if (['Storage','Hosts','Agents','Placement'].includes(tab)) {
+        const data = tab === 'Storage' ? await api(s,'inspect',{ intelligence:true }) : { intelligence: await api(s,'intelligence') };
+        if (seq !== generation) return;
+        if (data.intelligence) resources(panel, tab, data.intelligence, picked, choose, open);
+        else panel.textContent = 'Resource inventory unavailable.';
+        if (tab === 'Storage') storage(s,data);
         return;
       }
       if (tab === 'Library') {
@@ -238,7 +262,7 @@ export async function modelTools(root, fleet) {
         if (seq === generation) library(s, result, summary.comparisons);
         return;
       }
-      const data = await api(s, tab === 'Downloads' ? 'activity' : 'inspect');
+      const data = tab === 'Downloads' ? await api(s,'activity') : await api(s,'inspect',{ intelligence: !progressOnly });
       if (seq !== generation) return;
       if (tab === 'Downloads') {
         const jobs = await api(s, 'jobs');
@@ -247,7 +271,8 @@ export async function modelTools(root, fleet) {
         if (data.watching || jobs.items.some(j => j.running)) timer = setTimeout(refresh, 3000);
       } else if (tab === 'Distribution') {
         distribution(s, data);
-        if (data.move) timer = setTimeout(refresh, 2000);
+        if (data.move) timer = setTimeout(() => refresh(true), 2000);
+        else if (progressOnly) status.textContent = 'Operation finished. Refresh the inventory to review further actions.';
       } else benchmark(s, data);
     } catch (e) { if (seq === generation) panel.textContent = e.message; }
   }
@@ -257,7 +282,7 @@ export async function modelTools(root, fleet) {
     void refresh();
   }
   for (const b of root.querySelectorAll('[data-tab]')) b.onclick = () => { status.textContent = ''; switchTab(b.dataset.tab); };
-  $('[data-node]').onchange = () => { status.textContent = ''; void refresh(); };
-  $('[data-refresh]').onclick = refresh;
+  $('[data-node]').onchange = () => { status.textContent = ''; picked = ''; location = 'shared'; profile = 'Default'; void refresh(); };
+  $('[data-refresh]').onclick = () => { status.textContent = ''; void refresh(); };
   switchTab(tab);
 }

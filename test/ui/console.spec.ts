@@ -10,9 +10,10 @@ import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
 
-const test = base.extend<{ backendLab: boolean }>({
+const test = base.extend<{ backendLab: boolean; resourceLab: boolean }>({
+  resourceLab: [false, { option: true }],
   backendLab: [false, { option: true }],
-  page: async ({ page, backendLab }, use, info) => {
+  page: async ({ page, backendLab, resourceLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -22,6 +23,12 @@ const test = base.extend<{ backendLab: boolean }>({
     await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
     const config = parseConfig({ servers: [{ id: 'alpha', name: 'Alpha', url: await fake.start(), requiredModels: ['chat'] }] });
     fake.models = [model('assistant', { pinned: true })];
+    if (resourceLab) {
+      const path = '/private/cache/models--demo--story/snapshots/' + 'a'.repeat(40) + '/story.gguf';
+      fake.onDisk = ['story','second-id'].map(id => ({
+        id, labels: ['chat'], recipe: 'llamacpp', size: 2, checkpoint_status: [{ type: 'main', path, present: true }],
+      }));
+    }
     config.servers[0]!.commands = true;
     if (backendLab) {
       fake.testBackends();
@@ -313,4 +320,125 @@ test('storage distinguishes scoped memory and repository links without granting 
   await tools.getByRole('button', { name: 'Distribution' }).click();
   await expect(tools.getByRole('button', { name: 'Test reads' })).toBeDisabled();
   await expect(tools.getByRole('button', { name: 'Review switch' })).toBeDisabled();
+});
+
+test.describe('resource intelligence', () => {
+  test.use({ resourceLab: true });
+  test('checkpoint details and protected planning use the authenticated inventory', async ({ page }) => {
+    await page.getByRole('link', { name: 'Models', exact: true }).click();
+    const tools = page.locator('#model-tools');
+    await tools.getByRole('button', { name: 'story', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('models--demo--story');
+    await expect(dialog).toContainText('second-id');
+    await expect(dialog).not.toContainText('/private/');
+    await dialog.getByRole('button', { name: 'Review placement' }).click();
+    await expect(tools.getByLabel('Placement model')).toHaveValue('0');
+    await expect(tools).toContainText('Blocked');
+    await expect(tools).toContainText('Placement permission disabled');
+    await tools.getByLabel('Placement model').selectOption({ label: 'second-id' });
+    await tools.getByText('Simulate copy and rollback').click();
+    const preview = tools.locator('.resource-preview');
+    await preview.getByLabel('Local free · GiB').fill('12');
+    await preview.getByLabel('Repository · GiB').fill('13');
+    await expect(preview.getByRole('button', { name: 'Simulate copy' })).toBeDisabled();
+    await preview.getByLabel('Repository · GiB').fill('5');
+    await preview.getByRole('button', { name: 'Simulate copy' }).click();
+    await expect(preview.locator('output')).toContainText('7 GiB free');
+    await preview.getByLabel('Simulation conditions').selectOption({ label: 'Shared volume offline' });
+    await expect(preview.getByRole('button', { name: 'Simulate rollback' })).toBeDisabled();
+    await preview.getByLabel('Simulation conditions').selectOption('');
+    await preview.getByRole('button', { name: 'Simulate rollback' }).click();
+    await expect(preview.locator('output')).toContainText('Local copy retained · 7 GiB free');
+    await preview.getByRole('button', { name: 'Simulate reuse' }).click();
+    await expect(preview.locator('output')).toContainText('7 GiB free');
+    await tools.getByRole('button', { name: 'Agent checks' }).click();
+    await expect(tools).toContainText('No storage agent configured');
+    await tools.getByRole('button', { name: 'Storage', exact: true }).click();
+    await expect(tools).toContainText('Storage topology');
+    await tools.getByLabel('Checkpoint filter').selectOption('aliases');
+    await expect(tools.locator('[data-checkpoints] button')).toHaveCount(2);
+    await tools.getByLabel('Checkpoint filter').selectOption('split');
+    await expect(tools).toContainText('No matching checkpoints');
+    await tools.getByLabel('Checkpoint filter').selectOption('unknown');
+    await tools.getByRole('button', { name: 'second-id', exact: true }).click();
+    await expect(dialog).toContainText('story');
+    await page.keyboard.press('Escape');
+    const download = page.waitForEvent('download');
+    await tools.getByRole('button', { name: 'Export JSON' }).click();
+    const file = await (await download).path();
+    const summary = readFileSync(file, 'utf8');
+    expect(summary).not.toContain('/private/');
+    expect(JSON.parse(summary).models[0].aliases).toEqual(['second-id']);
+  });
+
+  test('mobile resource views separate shared capacity from container headroom', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const data = {
+      node: 'alpha', at: Date.now(), volumes: [
+        { id: 'pool', kind: 'shared', nodes: ['alpha'], free: 3 * 2**30, total: 4 * 2**30 },
+        { id: 'disk', kind: 'local', nodes: ['alpha'], free: null, total: null },
+      ], nodes: [{ id: 'alpha', name: 'Alpha', fresh: true, kind: 'view', agent: 'ready',
+        scope: 'container', memory: { available: 2**30, total: 4 * 2**30 }, diagnostics: [] }],
+      models: [], benchmarks: [],
+    };
+    await page.route('**/api/settings/models', async route => {
+      const { action } = route.request().postDataJSON();
+      if (action === 'inspect') return route.fulfill({ json: { intelligence: data } });
+      if (action === 'intelligence') return route.fulfill({ json: data });
+      await route.continue();
+    });
+    await page.getByRole('link', { name: 'Models', exact: true }).click();
+    const tools = page.locator('#model-tools');
+    await tools.getByRole('button', { name: 'Storage', exact: true }).click();
+    await expect(tools).toContainText('75.0%');
+    await tools.getByLabel('Volume filter').selectOption('local');
+    await expect(tools.locator('[data-kind=shared]')).toBeHidden();
+    await tools.getByLabel('Inspect volume').selectOption('1');
+    await expect(tools).toContainText('Missing, stale or inconsistent');
+    await tools.locator('[data-agent]').click();
+    await expect(tools).toContainText('Alpha · readiness');
+    await tools.getByRole('button', { name: 'Hosts' }).click();
+    await tools.getByLabel('Parallel requests').fill('4');
+    await expect(tools.locator('output')).toContainText('8 GiB required. Host headroom unknown.');
+    await tools.getByLabel('Context · tokens').fill('-1');
+    await expect(tools.locator('output')).toContainText('Check all values');
+    expect(await tools.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+
+  test('strategies show excluded runs and payback without requesting changes', async ({ page }) => {
+    const commands: string[] = [];
+    await page.route('**/api/settings/models', async route => {
+      const { action } = route.request().postDataJSON();
+      if (action !== 'intelligence') {
+        if (!['library','summary'].includes(action)) commands.push(action);
+        return route.continue();
+      }
+      const result = { local: { duration: 100 }, shared: { duration: 200 } };
+      await route.fulfill({ json: { node: 'alpha', at: Date.now(), pending: true,
+        benchmarks: [{ model: 'story', local: 4, shared: 3, profile: 'standard', tokens: 64,
+          excluded: [{ reason: 'Different runtime', count: 2 }], reads: [], result }],
+        models: [{ model: 'story', location: 'shared', advisor: {
+          workload: 'idle', status: 'blocked', target: 'local', performance: 'local', balanced: 'local',
+          storageSaving: 'shared', payback: 5, reasons: ['Unresolved storage switch'], eligible: false,
+        } }],
+      } });
+    });
+    await page.getByRole('link', { name: 'Models', exact: true }).click();
+    const tools = page.locator('#model-tools');
+    await tools.getByRole('button', { name: 'Placement', exact: true }).click();
+    await expect(tools).toContainText('Unresolved storage switch');
+    await expect(tools).toContainText('2 × Different runtime');
+    const output = tools.locator('[data-strategy] output');
+    await expect(output).toContainText('Matched medians · local');
+    await tools.getByLabel('Copy seconds').fill('25');
+    await expect(output).toContainText('shared · Local copy breaks even after 250 requests');
+    await tools.getByRole('button', { name: 'Performance', exact: true }).click();
+    await expect(output).toContainText('local · Local copy');
+    await tools.getByRole('button', { name: 'Storage saving' }).click();
+    await expect(output).toContainText('shared · Local copy');
+    await tools.getByText('Cold load and storage reads (0)').click();
+    await expect(tools).toContainText('Not measured');
+    expect(commands).toEqual([]);
+  });
 });

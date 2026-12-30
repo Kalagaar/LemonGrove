@@ -59,7 +59,7 @@ export class Probes {
     await this.#batch(tasks);
   }
 
-  async run(input: Record<string, unknown>, who: string): Promise<Probe[]> {
+  async run(input: Record<string, unknown>, who: string, guard?: () => boolean): Promise<Probe[]> {
     const { targets, model, kind } = input;
     if ((kind !== 'benchmark' && kind !== 'synthetic') || typeof model !== 'string' || !model ||
         !Array.isArray(targets) || !targets.length || targets.length > (kind === 'benchmark' ? LIMIT : 1)) {
@@ -82,7 +82,7 @@ export class Probes {
       throw new Refused('Select distinct servers and wait for other tests to finish');
     }
     const batch = randomUUID();
-    return this.#batch(nodes.map((n) => this.#run(n, model, kind, who, batch, now)));
+    return this.#batch(nodes.map((n) => this.#run(n, model, kind, who, batch, now, guard)));
   }
 
   async #batch(tasks: Promise<Probe>[]) {
@@ -94,10 +94,10 @@ export class Probes {
     });
   }
 
-  async #run(node: NodeCollector, model: string, kind: Kind, who: string | null, batch: string, t: number) {
+  async #run(node: NodeCollector, model: string, kind: Kind, who: string | null, batch: string, t: number, guard?: () => boolean) {
     const id = node.state.id, check = node.synthetic;
     const controller = new AbortController();
-    const valid = () => !this.#fleet.stopping && !controller.signal.aborted && !node.retired && node.state.commands &&
+    const valid = () => (!guard || guard()) && !this.#fleet.stopping && !controller.signal.aborted && !node.retired && node.state.commands &&
       (kind === 'benchmark' || node.synthetic === check) && !node.maintenance(Date.now()).until;
     const off = this.#fleet.onChange(() => { if (!valid()) controller.abort(); });
     this.#fleet.busy.add(id);

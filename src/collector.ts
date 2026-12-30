@@ -1,3 +1,5 @@
+import { checkpoints } from './checkpoints.ts';
+import type { Route } from './placement.ts';
 import { repositories } from './agent-client.ts';
 import { createHash } from 'node:crypto';
 import { request as plainRequest } from 'node:http';
@@ -237,6 +239,12 @@ export class NodeCollector {
         !!str(m['recipe']) && !/^(collection|cloud)/.test(m['recipe']) && !list(m['labels']).includes('on-demand') &&
         !['local_upload', 'local_path', 'extra_models_dir'].includes(m['source']),
     }));
+  }
+
+  /** Only the administrator's explicit inventory request asks Lemonade for checkpoint paths. */
+  async checkpointInventory(routes: Route[]) {
+    const data = obj(await this.#json('/v1/models?include_paths=true'))['data'];
+    return checkpoints(data,routes,catalogType);
   }
 
   // Compare privately. A checkpoint path can disclose usernames or directory layouts.

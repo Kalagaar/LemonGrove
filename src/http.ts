@@ -25,6 +25,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/availability.js': ['availability.js', 'text/javascript; charset=utf-8'],
   '/commands.js': ['commands.js', 'text/javascript; charset=utf-8'],
   '/models.js': ['models.js', 'text/javascript; charset=utf-8'],
+  '/resources.js': ['resources.js', 'text/javascript; charset=utf-8'],
   '/comparison.js': ['comparison.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],

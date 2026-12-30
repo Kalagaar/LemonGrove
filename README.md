@@ -164,6 +164,17 @@ For llama.cpp chat models the load dialog accepts temporary context and parallel
 overrides. The preview shows the values and the extra memory risk. Leaving them empty
 preserves the server defaults.
 
+## Upgrading to 0.8.0
+
+The database stays at schema 6. No new credentials, mounts, storage agents or grants are required.
+Use **Models** as an administrator to inspect resources before planning a change.
+
+1. **Storage** groups volumes and distinguishes agent evidence from server reports. Select a volume to see its members. **Export JSON** saves the snapshot, including private server and model names. Handle it as operational data.
+2. **Hosts** separates host and container memory. Adjust the hypothetical weights, KV cache, context and parallel requests to estimate demand. The estimate excludes runtime overhead. **Agents** shows trust prerequisites, workload restrictions and capabilities. An agent connection alone grants no permission.
+3. In **Library**, select an installed model name to check the file set, revision, logical aliases and location evidence. Verify physical link targets and other writers independently. Missing links can cause an external client to trigger a download.
+4. **Placement** compares strategies. Changing expected requests or copy time only changes a local estimate. Expand **Simulate copy and rollback** to try capacity limits, unavailable storage, missing files and uncertain switch outcomes. The exercise never submits an operation. **Benchmark Lab** explains which observations qualify. Read speed, warm inference and cold loads measure different things. The console does not evict caches or initiate a load to populate a chart.
+5. **Distribution** still requires an explicit plan and confirmation. A switch back keeps the parked copy on disk. Follow the [storage guide](docs/storage-agent.md) before enabling writes.
+
 ## Upgrading to 0.7.0
 
 Version 0.7.0 keeps schema 6. Existing installations require no agent, extra mounts or new permissions.

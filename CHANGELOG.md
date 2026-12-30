@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Inspect volumes, selected server storage, agent readiness and scoped memory from Models. Export a resource snapshot or estimate memory demand.
+- Review checkpoint metadata, logical aliases, incomplete file sets and placement restrictions without exposing checkpoint paths.
+- Compare performance, balanced and storage-saving strategies. Inspect matched medians, excluded runs, read tests and copy payback.
+- Protect production workloads in model placement and placement benchmarks. Keep SQLite schema 6 and existing storage permissions.
+
 ## 0.7.0
 
 - Inspect shared and local repository views and scoped memory with an optional [storage agent](docs/storage-agent.md).

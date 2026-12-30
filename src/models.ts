@@ -1,38 +1,15 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { countersDelta } from './agent-storage.ts';
 import { inspectAgent, reviewedPlan, readResult, type Binding, type Call } from './agent-client.ts';
-import { createHash } from 'node:crypto';
+import { intelligence, timely } from './intelligence.ts';
+import { comparePlacement, runtimeFingerprint } from './measurements.ts';
+export { comparePlacement } from './measurements.ts';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectRoute, relocate, type Route } from './placement.ts';
 import type { Probes } from './probes.ts';
 import { Refused } from './settings.ts';
 
 type Input = Record<string, unknown>;
-function median(values: number[]) {
-  const sorted = values.toSorted((a, b) => a - b);
-  return (sorted[Math.floor(sorted.length / 2)]! + sorted[Math.floor((sorted.length - 1) / 2)]!) / 2;
-}
-
-/** Newest result defines the cohort. Compare identical output lengths, including first token latency. */
-export function comparePlacement(samples: Input[], copySeconds: number | null) {
-  const first = samples[0];
-  if (!first?.fingerprint || !Number.isSafeInteger(first.tokens) || Number(first.tokens) < 16) return null;
-  function stats(location: string) {
-    const rows = samples.filter(r => r.location === location && r.profile === first!.profile &&
-      r.fingerprint === first!.fingerprint && r.tokens === first!.tokens &&
-      typeof r.duration === 'number' && r.duration > 0 && typeof r.ttft === 'number' && r.ttft >= 0).slice(0, 15);
-    if (rows.length < 3) return null;
-    const duration = median(rows.map(r => Number(r.duration)));
-    return { duration, count: rows.length, ttft: median(rows.map(r => Number(r.ttft))), rate: Number(first!.tokens) * 1000 / duration };
-  }
-  const local = stats('local'), shared = stats('shared');
-  if (!local || !shared) return null;
-  const delta = shared.duration - local.duration;
-  return { local, shared, fastest: delta === 0 ? 'tie' : delta > 0 ? 'local' : 'shared',
-    payback: copySeconds !== null && delta > 0 ? Math.ceil(copySeconds * 1000 / delta) : null,
-    balanced: local.duration * 1.1 < shared.duration ? 'local' : 'shared', profile: first.profile, tokens: first.tokens };
-}
-
 const number = (v: unknown) => typeof v === 'number' && v >= 0 && Number.isFinite(v) ? v : null;
 function jobView(job: Input) {
   if (job.type !== 'model' || typeof job.id !== 'string' || typeof job.model_name !== 'string') return [];
@@ -140,7 +117,7 @@ export class Models {
         if (!binding?.repositories.includes(repo)) return false;
         if (!call) return true;
         const key = 'models--' + repo.toLowerCase().replace('/','--');
-        return report?.kind === 'direct' && !report.truncated &&
+        return report?.kind === 'direct' && timely(report) && !report.truncated &&
           !report.models.some(m => m.repo.toLowerCase() === key) &&
           !report.entries.some(e => e.repo.toLowerCase() === key && (e.linked || e.location !== 'shared'));
       };
@@ -155,7 +132,7 @@ export class Models {
       audit: this.#fleet.store.modelOperations(id).filter(a => ['pull', 'pause', 'cancel'].includes(a.action)),
       watching: this.#watch.has(id),
     };
-    if (action === 'inspect' || action === 'summary' || action === 'storage') {
+    if (action === 'intelligence' || action === 'inspect' || action === 'summary' || action === 'storage') {
       const agent = call ? await inspectAgent(call,id).catch(() => null) : null;
       const available = { agent, offline: !!call && !agent, unresolved: !!this.#pending && !this.#writing };
       if (action === 'storage') return available;
@@ -166,6 +143,11 @@ export class Models {
         model: r.model, volume: r.volume, peers: this.#routes.filter(p => p.shared === r.shared).map(p => p.node),
         detail: await inspectRoute(r).catch(() => null),
       })));
+      const extra = action === 'intelligence' || (action === 'inspect' && input.intelligence === true) ?
+        await intelligence({ fleet: this.#fleet, selected: n, url: input.url, bindings: this.#agents, report: agent,
+          routes, storage, audit, pending: () => !!this.#pending, writing: () => this.#writing,
+          watching: () => this.#watch.size > 0 }).catch(() => { throw new Refused('Refresh storage and server inventory'); }) : null;
+      if (action === 'intelligence') return extra;
       const endpoint = n.endpointId;
       const measurements = audit.filter(a => a.action === 'benchmark' && a.data.endpoint === endpoint &&
         a.data.digest === digest(a.model));
@@ -176,14 +158,26 @@ export class Models {
         return { model: name, result: comparePlacement(samples, number(copy?.data.seconds)) };
       });
       if (action === 'summary') return { comparisons };
-      return { ...available, storage, audit, comparisons, move: this.#moves.get(id) ?? null, watching: this.#watch.has(id) };
+      return { ...available, ...(extra ? { intelligence: extra } : {}), storage, audit, comparisons, move: this.#moves.get(id) ?? null, watching: this.#watch.has(id) };
     }
     try {
-      if (action === 'cachePlan' && call && !routes.length && typeof model === 'string') return await reviewedPlan(call,model);
+      if (action === 'cachePlan' && call && !routes.length && typeof model === 'string') {
+        const report = await inspectAgent(call,id);
+        if (!timely(report) || !n.fresh) throw new Refused('Stale server or agent inventory');
+        if (report.kind !== 'view' || report.truncated || !report.models.some(m => m.model === model)) {
+          throw new Refused('Check agent inventory and mapping');
+        }
+        const plan = await reviewedPlan(call,model);
+        if (!timely(report) || !n.fresh || n.retired || !n.matches(input.url)) throw new Refused('Stale placement plan');
+        return plan;
+      }
       if (action === 'library') return { items: await library(), free: await n.storageFree().catch(() => null) };
       if (action === 'jobs') return { items: (await n.downloads()).flatMap(jobView) };
       if (typeof model !== 'string' || !model || input.confirm !== n.state.name) throw new Refused('Type the server name');
       const valid = () => {
+        if (n.state.production && ['benchmark','move','read','switch'].includes(String(action))) {
+          throw new Refused('Production server protected');
+        }
         if (n.retired || !n.fresh || this.#fleet.stopping || n.maintenance(Date.now()).until ||
             n.state.name !== input.confirm || !n.matches(input.url)) throw new Refused('Server unavailable or changed');
       };
@@ -206,13 +200,14 @@ export class Models {
           if (!call || routes.length) throw new Refused('Check agent and route configuration');
           const recheck = async () => {
             const report = await inspectAgent(call,id);
-            if (!(action === 'read' ? report.reads : report.moves) ||
+            if (!timely(report)) throw new Refused('Stale agent inventory');
+            if (report.truncated || !(action === 'read' ? report.reads : report.moves) ||
                 !report.models.some(m => m.model === model && m.location !== 'unknown')) throw new Refused('Check agent permissions');
             if ((await n.residents()).loaded.length || (await n.downloads()).some(j => j.running !== false)) {
               throw new Refused('An idle server with no loaded models is required');
             }
             valid();
-            if (n.state.production || this.#watch.size || (action === 'read' ? n.state.commands !== true :
+            if (!timely(report) || this.#watch.size || (action === 'read' ? n.state.commands !== true :
                 n.modelPlacement !== true || n.state.requiredModels.length || n.synthetic)) throw new Refused('Check grants and server workload');
           };
           await recheck();
@@ -349,6 +344,7 @@ export class Models {
     if ((location !== 'local' && location !== 'shared') || typeof profile !== 'string' ||
         !profile.trim() || profile.length > 64) throw new Refused('Choose the storage and execution profile');
     const report = !route && call ? await inspectAgent(call,n.state.id) : null;
+    if (report && !timely(report)) throw new Refused('Stale agent inventory');
     const mapped = report?.models.find(m => m.model === model);
     const digest = route?.sha256 ?? mapped?.sha256 ?? null;
     const sample = async () => {
@@ -358,22 +354,17 @@ export class Models {
       return value.counters;
     };
     const loaded = () => n.state.models.find(m => m.name === model);
-    // The launcher may allocate a new HTTP port on every load. It has no bearing on the workload.
-    const normalizeLaunch = (args: string[]) => args.map((arg, i) =>
-      args[i - 1] === '--port' ? '<port>' : arg.replace(/^--port=\d+$/, '--port=<port>'));
-    const fingerprint = () => {
-      const m = loaded();
-      return createHash('sha256').update(JSON.stringify([input.url, digest, !!mapped, n.state.version,
-        m?.recipe, m?.engine?.backend, m?.engine?.version, m?.contextTokens, m?.device, normalizeLaunch(m?.launch ?? [])])).digest('hex');
-    };
+    const fingerprint = () => runtimeFingerprint(n,input.url,model,digest,!!mapped);
     const before = fingerprint();
     if (route && ((await inspectRoute(route)).current !== location || !await n.usesCheckpoint(model, route.link))) {
       throw new Refused('Check the storage route and registered checkpoint');
     }
     if (n.retired || !n.fresh || n.state.name !== input.confirm) throw new Refused('Refresh the server first');
     const initial = await sample();
+    if (n.state.production || !n.matches(input.url) || (report && !timely(report))) throw new Refused('Refresh benchmark permissions');
     const [result] = await this.#probes.run({ kind: 'benchmark', model, targets: [{ node: n.state.id,
-      url: input.url, confirm: input.confirm }] }, who);
+      url: input.url, confirm: input.confirm }] }, who,
+      () => !n.state.production && n.matches(input.url) && n.state.name === input.confirm && (!report || timely(report)));
     if (!result || result.outcome !== 'passed') throw new Refused(result?.reason ?? 'No successful measurement');
     if (n.retired || !loaded() || fingerprint() !== before || (route && (await inspectRoute(route)).current !== location)) {
       throw new Refused('Profile changed during the test');

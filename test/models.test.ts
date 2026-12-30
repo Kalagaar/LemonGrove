@@ -120,8 +120,8 @@ test('model API uses the administrator gate and hides deployment paths', async t
   const viewer = await access.login({ name: 'Sam', password: 'testing only' }, '', '');
   const server = createApp(fleet, [], settings, access);
   t.after(async () => { server.emit('close'); await fleet.drain(); store.close(); });
-  const request = (session: string) => new Promise<number>(resolve => {
-    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ node: 'alpha', url: 'http://localhost', action: 'inspect' }))]), {
+  const request = (session: string, action = 'inspect') => new Promise<number>(resolve => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ node: 'alpha', url: 'http://localhost', action }))]), {
       socket: {}, method: 'POST', url: '/api/v1/settings/models',
       headers: { host: 'localhost', cookie: 'fleet_session=' + session, 'content-type': 'application/json' },
     });
@@ -130,6 +130,9 @@ test('model API uses the administrator gate and hides deployment paths', async t
   assert.equal(await request(''), 401);
   assert.equal(await request(viewer), 403);
   assert.equal(await request(admin), 200);
+  assert.equal(await request('', 'intelligence'), 401);
+  assert.equal(await request(viewer, 'intelligence'), 403);
+  assert.equal(await request(admin, 'intelligence'), 200);
 });
 
 test('after restart the download watcher checks the catalog and never resubmits a job', async t => {
