@@ -1,0 +1,34 @@
+{
+  "applianceId": "nas-01",
+  "bind": "0.0.0.0",
+  "port": 9444,
+  "ca": "/tls/console-ca.pem",
+  "cert": "/tls/nas.pem",
+  "key": "/tls/nas.key",
+  "roots": [
+    {
+      "rootId": "hub",
+      "poolId": "pool-a",
+      "datasetId": "dataset-a",
+      "protocols": [
+        "NFS",
+        "SMB"
+      ],
+      "path": "/inventory/hub",
+      "source": "/mnt/tank/models/hub",
+      "dataset": "tank/models"
+    }
+  ],
+  "portal": {
+    "bind": "0.0.0.0",
+    "port": 9445,
+    "origin": "https://nas.example.org:9445",
+    "ca": "/tls/admin-ca.pem",
+    "cert": "/tls/portal.pem",
+    "key": "/tls/portal.key",
+    "state": "/state",
+    "initial": [
+      "hub"
+    ]
+  }
+}

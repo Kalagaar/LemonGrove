@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0
+
+- Add an optional administrator portal for the NAS companion. Review mounted model folders, identify NFS and SMB exports, choose a primary cache and set a display name.
+- Add an administrator NAS dashboard with optional host reporting, 24-hour sample history, local alerts, repository comparisons and reviewed registry changes with undo. Inventory-only configurations remain supported.
+- Give Backends its own page, retain per-server shortcuts and redirect the legacy Settings link. Cover navigation and NAS flows on desktop and mobile.
+
 ## 0.12.0
 
 - Add a read-only Linux NAS companion and two TrueNAS Custom App templates for standalone and bundled installations.

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { NasDashboard } from '../src/nas-dashboard.ts';
+import { parseStatus } from '../src/nas-status.ts';
+import type { NasStatus } from '../src/companion-status.ts';
 import { NasInventory } from '../src/nas.ts';
 import { nasRepoId, type NasReport, type NasProvider } from '../src/nas-client.ts';
 import { parseNasConfig } from '../src/nas-companion.ts';
@@ -31,7 +34,7 @@ function fixture() {
   const providers:NasProvider[] = [{applianceId:'one',fetch:async()=>report}];
   const nas = new NasInventory(fleet,providers,[{node,url,call,repositories:[]}]);
   const run = (action='refresh') => nas.request({action},'admin',()=>true);
-  return {store,fleet,run,report,agent,providers,actions,nas,mapping};
+  return {store,fleet,run,report,agent,providers,actions,nas,mapping,call,url,node};
 }
 
 test('NAS is opt-in. Listing, invalid requests and stale data cannot trigger agent calls',async t=>{
@@ -109,4 +112,126 @@ test('TrueNAS sample configurations use a matching identity with an empty TLS co
   assert.match(bundle,/target: \/data\s+read_only: false/);
   assert(!bundle.includes('target: /app/'));
   assert.deepEqual(console.servers,[]);
+});
+
+function dashboardLab() {
+  const lab=fixture();
+  const {fleet,providers,node,url,call,report}=lab;
+  const status:NasStatus={
+    name:'Orchard',hostname:'orchard.local',version:'TrueNAS',protocol:1,applianceId:'one',at:Date.now(),
+    uptime:144,cores:8,primary:'extra',
+    metrics:{at:Date.now(),cpu:22,ramTotal:1024,ramAvailable:220,arc:17,hit:98,temperature:null,
+      read:42,write:0,readOps:null,writeOps:null,rx:null,tx:null},
+    pools:[{poolId:'a',total:100,free:11,health:'online'}],
+    datasets:[{datasetId:'ds',poolId:'a',used:20,available:4,quota:24}]
+  };
+  providers[0]!.status=async()=>status;
+  report.roots.push({...report.roots[0]!,rootId:'extra',repositories:report.roots[0]!.repositories.slice(1)});
+  const dash=new NasDashboard(fleet,providers,[{node,url,call,repositories:[]}]);
+  const send=(action:string,data:Record<string,unknown>={},session='demo')=>
+    dash.request({action,id:'one',...data},session,'admin',()=>true);
+  const review=async()=>{
+    const p=await send('preview',{revision:1,from:'hub'});
+    assert('token' in p);
+    return p;
+  };
+  return {...lab,dash,status,send,review};
+}
+
+test('host reports have bounded fields, isolated identities and no undeclared data',t=>{
+  const {store,status}=dashboardLab();
+  t.after(()=>store.close());
+  assert.deepEqual(parseStatus(status,'one'),status);
+  for (const change of [{protocol:2},{applianceId:'wrong'},{primary:'../x'},{at:0},{name:'  '},
+    {unexpected:'field'},{metrics:{...status.metrics,cpu:105}},{metrics:{...status.metrics,at:status.at+45000}},
+    {metrics:{...status.metrics,ramAvailable:2000}},{metrics:{...status.metrics,hostPath:'x'}},
+    {pools:[...status.pools,...status.pools]},{pools:[{...status.pools[0],free:120}]},
+    {datasets:[{...status.datasets[0],poolId:'other'}]}]) assert.throws(()=>parseStatus({...status,...change},'one'));
+});
+
+test('host polling coalesces, retains previous observations and does not enumerate models',async t=>{
+  const {store,dash,send,providers,actions,status}=dashboardLab();
+  t.after(()=>store.close());
+  let polls=0, scans=0;
+  providers[0]!.fetch=async()=>{ scans++; throw Error(); };
+  providers[0]!.status=async()=>{ polls++; return status; };
+  await Promise.all([dash.poll(),dash.poll()]);
+  assert.equal(polls,1);
+  const data=await send('show');
+  assert('device' in data && data.device);
+  assert.equal(data.device.samples.length,1);
+  assert(data.device.alerts[0]?.includes('15%'));
+  await send('policy',{threshold:10,enabled:true,revision:0});
+  await assert.rejects(send('policy',{threshold:20,enabled:true,revision:0}));
+  await assert.rejects(send('policy',{threshold:101,enabled:true,revision:1}));
+  status.metrics!.at-=300000;
+  await dash.poll();
+  const old=await send('show');
+  assert('device' in old && !old.device?.metricsLive);
+  providers[0]!.status=async()=>{ throw Error('private data'); };
+  await dash.poll();
+  const down=await send('show');
+  assert('device' in down && down.device);
+  assert.equal(down.device.status,null);
+  assert.equal(down.device.samples.length,1);
+  assert.equal(down.device.policy.threshold,10);
+  assert(!JSON.stringify(down).includes('private data'));
+  assert.equal(scans,0);
+  assert.deepEqual(actions,[]);
+});
+
+test('primary cache review and undo update only the registry after explicit session confirmation',async t=>{
+  const {store,send,review,actions,mapping}=dashboardLab();
+  t.after(()=>store.close());
+  const plan=await review();
+  assert.equal(plan.count,3);
+  assert.equal(plan.previous,4);
+  assert.equal(plan.nodes[0]?.path,mapping.path);
+  await assert.rejects(send('apply',{token:plan.token},'different'));
+  const current=await send('apply',{token:plan.token});
+  assert('device' in current && current.device?.undo);
+  assert.equal(current.device.mappings[0]?.root,'extra');
+  await assert.rejects(send('apply',{token:plan.token}));
+  await assert.rejects(send('undo',{revision:2},'another'));
+  const undo=await send('undo',{revision:2});
+  assert('token' in undo);
+  await send('apply',{token:undo.token});
+  assert.deepEqual(store.setting('storageRegistry'),{revision:3,rows:[mapping]});
+  assert.deepEqual(actions,Array(4).fill('inventory'));
+});
+
+test('review rejects ambiguous, stale, partial or modified evidence and concurrent registry edits',async t=>{
+  const {store,send,review,agent,status,providers,report,fleet}=dashboardLab();
+  t.after(()=>store.close());
+  const plan=await review();
+  const apply=()=>send('apply',{token:plan.token});
+  report.roots[1]!.repositories.pop();
+  await assert.rejects(apply());
+  report.partial=true;
+  await assert.rejects(review());
+  report.partial=false;
+  agent.truncated=true;
+  await assert.rejects(review());
+  agent.truncated=false;
+  providers.push({applianceId:'two',fetch:async()=>({...report,applianceId:'two'})});
+  await assert.rejects(review());
+  providers.pop();
+  status.at-=300000;
+  await assert.rejects(review());
+  status.at+=300000;
+  const next=await review();
+  saveRegistry(fleet,{revision:1,rows:[]},'admin');
+  await assert.rejects(send('apply',{token:next.token}));
+  assert.deepEqual(store.setting('storageRegistry'),{revision:2,rows:[]});
+});
+
+test('dashboard rejects revoked access, arbitrary destinations and unknown actions',async t=>{
+  const {store,dash,send,providers,report}=dashboardLab();
+  t.after(()=>store.close());
+  await assert.rejects(send('show',{endpoint:'not-a-provider'}));
+  await assert.rejects(send('delete'));
+  await assert.rejects(dash.request({action:'show'},'s','admin',()=>false));
+  let active=true;
+  providers[0]!.fetch=async()=>{active=false;return report;};
+  await assert.rejects(dash.request({action:'preview',id:'one',revision:1,from:'hub'},'s','admin',()=>active));
 });

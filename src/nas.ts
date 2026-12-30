@@ -113,7 +113,7 @@ export class NasInventory {
       const shares = sources.flatMap(({applianceId,report}) => {
         if (!report || !nasFresh(report,at)) return [];
         return report.roots.map(({repositories,...root}) => ({
-          ...root, applianceId, count:repositories.length, at:report.at
+          ...root, applianceId, count:repositories.length, at:report.at, repositories
         }));
       });
       const comparisons = mapped.map(row => reconcile(row,sources,agents.get(row.node),at));

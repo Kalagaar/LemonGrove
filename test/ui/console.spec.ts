@@ -329,9 +329,59 @@ test.describe('Hardware choices', () => {
 test.describe('Backend lab', () => {
   test.use({ backendLab: true });
 
+  test('Backends replaces the legacy entry and stays independent of Settings on return', async ({ page }) => {
+    await page.locator('#tosettings').click();
+    const settings = page.getByRole('navigation', { name: 'Settings' });
+    await expect(settings).toBeVisible();
+    await expect(settings.getByRole('link', { name: 'Backends' })).toHaveCount(0);
+    await page.goto(new URL('/#settings-backends', page.url()).href);
+    await expect(page).toHaveURL(/#backends$/);
+    await expect(page.locator('main h1')).toHaveText('Backends');
+    await expect(page.locator('.top nav [aria-current]')).toHaveText(['Backends']);
+    await expect(settings).toHaveCount(0);
+    const refreshed = () => page.waitForResponse('**/api/settings/backends?node=alpha');
+    await Promise.all([refreshed(), page.locator('[data-node-filter]').selectOption('alpha')]);
+    await page.locator('[data-key]').selectOption('llamacpp:rocm');
+    await Promise.all([refreshed(), page.getByRole('button', { name: 'Refresh', exact: true }).click()]);
+    await expect(page.locator('[data-key]')).toHaveValue('llamacpp:rocm');
+    await page.goBack();
+    await expect(page).toHaveURL(/#settings$/);
+    await expect(settings).toBeVisible();
+    await expect(page.locator('[data-node-filter]')).toHaveCount(0);
+    await page.goForward();
+    await expect(page.locator('main h1')).toHaveText('Backends');
+    await expect(page.locator('[data-node-filter]')).toHaveValue('');
+    await expect(page.locator('.top nav [aria-current]')).toHaveText(['Backends']);
+  });
+
+  test('viewer and open sessions cannot load the manager through direct or legacy links', async ({ page }) => {
+    const requests: string[] = [];
+    page.on('request', request => {
+      if (/\/api\/settings\/(backends|nas)/.test(request.url())) requests.push(request.url());
+    });
+    for (const user of [{ name: 'reader', role: 'viewer' }, null]) {
+      await page.route('**/api/session', route => route.fulfill({ json: { user, openView: true, setup: false } }));
+      await page.reload();
+      await expect(page.locator('#me')).toBeVisible();
+      await expect(page.locator('#tobackends')).toBeHidden();
+      await expect(page.locator('#tonas')).toBeHidden();
+      for (const hash of ['#backends', '#backends-alpha', '#settings-backends', '#nas']) {
+        await page.goto(new URL('/' + hash, page.url()).href);
+        await expect(page).toHaveURL(new URL('/' + (hash === '#settings-backends' ? '#backends' : hash), page.url()).href);
+        await expect(page.locator('.top nav [aria-current]')).toHaveText(['Fleet']);
+        await expect(page.locator('[data-node-filter]')).toHaveCount(0);
+      }
+      await page.unroute('**/api/session');
+    }
+    expect(requests).toEqual([]);
+  });
+
   test('bulk install preview, download control and persistent history on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('link', { name: 'Backends' }).click();
+    await expect(page.locator('main h1')).toHaveText('Backends');
+    await expect(page.locator('.top nav [aria-current]')).toHaveText(['Backends']);
+    await expect(page.getByRole('navigation', { name: 'Settings' })).toHaveCount(0);
     await page.getByRole('combobox', { name: 'Runtime' }).selectOption('llamacpp:rocm');
     await page.getByLabel('Select eligible').check();
     await page.getByRole('button', { name: 'Preview selected (1)' }).click();
@@ -349,6 +399,10 @@ test.describe('Backend lab', () => {
   test('compares runtimes then selects one in the normal load dialog', async ({ page }) => {
     await page.getByRole('link', { name: 'Alpha', exact: true }).click();
     await page.getByRole('main').getByRole('link', { name: 'Backends' }).click();
+    await expect(page).toHaveURL(/#backends-alpha$/);
+    await expect(page.locator('main h1')).toHaveText('Backends');
+    await expect(page.locator('[data-node-filter]')).toHaveValue('alpha');
+    await expect(page.locator('[data-test-node]')).toHaveValue('alpha');
     await page.getByRole('checkbox', { name: 'cpu', exact: true }).check();
     await page.getByRole('checkbox', { name: 'vulkan', exact: true }).check();
     await page.getByRole('button', { name: 'Preview comparison' }).click();
@@ -760,4 +814,95 @@ test('NAS inventory is opt-in and separates mount evidence from historical check
   await panel.getByRole('button',{name:'History'}).click();
   await expect(panel.locator('summary')).toContainText('admin');
   expect(requests).toBe(1);
+});
+
+test('NAS dashboard keeps host metrics separate from scans and reviews registry changes on mobile',async ({page})=>{
+  const id='orchard', at=Date.now();
+  const samples=Array.from({length:13},(_,i)=>({at:at-(12-i)*300000,cpu:20+i%5*7,ramTotal:64*2**30,
+    ramAvailable:(30-i%4)*2**30,arc:17*2**30,hit:97,temperature:47,read:(40+i%5*20)*2**20,write:19*2**20,
+    readOps:605,writeOps:80,rx:41*2**20,tx:112*2**20}));
+  const status={name:'Orchard NAS',primary:'new',hostname:'orchard.local',version:'TrueNAS 25.10',cores:8,
+    uptime:28*86400,at,metrics:samples.at(-1),pools:[{poolId:'tank',total:16*2**40,free:6*2**40,health:'online'}],
+    datasets:[{datasetId:'models',poolId:'tank',used:6.5*2**40,quota:8*2**40,available:1.5*2**40}]};
+  const source={applianceId:id,at,status:'Ready',observations:2,roots:2};
+  let revision=2, scans=0, policy=15, delayed=false;
+  await page.route('**/api/settings/nas/dashboard',async route=>{
+    const req=route.request().postDataJSON();
+    if (req.action==='preview'||req.action==='undo') {
+      return route.fulfill({json:{token:'reviewed',pool:'tank',dataset:'models',from:'hub',to:'new',previous:1,count:1,
+        nodes:[{node:'alpha',protocol:'NFS',mode:'direct',path:'/hub'}]}});
+    }
+    if(req.action==='apply'){ expect(req.token).toBe('reviewed');revision++; }
+    if(req.action==='policy') policy=req.threshold;
+    await route.fulfill({json:{configured:[id],device:{id,now:at,revision,enabled:true,status,metricsLive:!delayed,samples,
+      alerts:delayed?['Host metrics unavailable or delayed']:[],policy:{threshold:policy,enabled:true,revision:0},events:[],
+      mappings:[{node:'alpha',root:revision===3?'new':'hub',pool:'tank',mode:'direct'}],
+      undo:revision===3?{from:'new',to:'hub'}:null}}});
+  });
+  await page.route('**/api/settings/nas', async route=>{
+    if (route.request().postDataJSON().action==='list') return route.fulfill({json:{history:[]}});
+    scans++;
+    const shares=['hub','new'].map(rootId=>({applianceId:id,poolId:'tank',rootId,datasetId:'models',protocols:['NFS','SMB'],
+      count:1,skippedLinks:0,at,total:8*2**30,free:2**30,repositories:[{repoId:'a'.repeat(64),revision:null}]}));
+    await route.fulfill({json:{history:[{at,who:'admin',sources:[source],revision}],snapshot:{at,revision,sources:[source],shares,
+      comparisons:[{node:'alpha',applianceId:id,mode:'direct',pool:'tank',root:'hub',at,protocol:'NFS',status:'Compared',
+        comparison:{count:1,items:[{name:'models--demo',id:'a'.repeat(64),result:'Shared name'}]}}]}}});
+  });
+  const panel=page.locator('#nas-dashboard');
+  const click=(name:string)=>panel.getByRole('button',{name,exact:true}).click();
+  await page.locator('#tonas').click();
+  await expect(page.locator('main h1')).toHaveText('Orchard NAS');
+  await expect(panel).toContainText('6 TiB free');
+  await click('Metrics');
+  await click('24h');
+  const range=panel.getByRole('button',{name:'24h',exact:true});
+  await expect(range).toHaveAttribute('aria-pressed','true');
+  await expect(range).toHaveCSS('color','rgb(20, 19, 13)');
+  await expect(range).not.toHaveCSS('background-color','rgb(20, 19, 13)');
+  await page.getByLabel('Inspect metric sample').press('ArrowLeft');
+  await expect(panel.locator('output')).toContainText('Read 60 MiB/s');
+  expect(scans).toBe(0);
+  await click('Overview');
+  await click('Check inventory');
+  await expect(panel).toContainText('1.5 TiB');
+  await expect(panel).toContainText('1 shared');
+  await page.setViewportSize({width:390,height:844});
+  await click('Reconcile');
+  await expect(panel.getByRole('table')).toContainText('models--demo');
+  await panel.getByRole('searchbox').fill('absent');
+  await expect(panel.locator('[data-repo]')).toBeHidden();
+  await click('Shares');
+  await expect(panel).toContainText('NFS + SMB');
+  await click('Review hub → new');
+  await expect(panel.getByRole('dialog')).toContainText('/hub');
+  expect(revision).toBe(2);
+  await click('Confirm mappings');
+  await expect(panel).toContainText('Registry saved');
+  expect(revision).toBe(3);
+  await click('Check inventory');
+  await click('Undo mapping');
+  await click('Confirm mappings');
+  await expect(panel).toContainText('Registry 4');
+  await click('History & alerts');
+  await panel.getByLabel('Pool free space below (%)').fill('20');
+  await click('Save alerts');
+  await expect(panel).toContainText('Alert settings saved');
+  expect(policy).toBe(20);
+  delayed=true;
+  await click('Overview');
+  await click('Refresh dashboard');
+  await expect(panel).toContainText('Host metrics unavailable or delayed');
+  await expect(panel.locator('.nas-mini b').first()).toHaveText('Unknown');
+  for(const width of [320,390,768,1024,1440]){
+    await page.setViewportSize({width,height:844});
+    expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThan(3);
+  }
+  expect(scans).toBe(2);
+});
+
+test('NAS dashboard has a safe initial state with no providers',async ({page})=>{
+  await page.locator('#tonas').click();
+  await expect(page.getByRole('main')).toContainText('No companions configured');
+  await page.getByRole('link',{name:'Storage settings'}).click();
+  await expect(page.locator('[data-nas]')).toContainText('No companions configured');
 });

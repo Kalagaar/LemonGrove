@@ -20,7 +20,7 @@ function overview({shares,sources}) {
     ${appliances(sources)}<p class="sub">Counts use fresh reports only. Shared roots can overlap. Mount sizes are never added to pool totals.</p>`;
 }
 
-function sharesView(shares) {
+export function sharesView(shares) {
   return shares.map(s => {
     const used = s.total ? Math.round((s.total-s.free)*100/s.total) : null;
     return `<article class="card"><div class="sh"><strong>${esc(s.applianceId)} / ${esc(s.poolId)} / ${esc(s.datasetId)}</strong>
@@ -33,7 +33,7 @@ function sharesView(shares) {
   }).join('') || '<p>No fresh shares reported.</p>';
 }
 
-function reconciliation(rows) {
+export function reconciliation(rows) {
   if (!rows.length) return '<p>Save a shared folder mapping above to compare a node with a NAS root.</p>';
   return `<p class="sub">Directory names only. A matching name cannot confirm the mount, revision or file contents.
     Agents report one cache per node. Map a single shared root per node to compare it.</p>` +
@@ -49,7 +49,7 @@ function reconciliation(rows) {
     }).join('');
 }
 
-function historyView(history) {
+export function historyView(history) {
   return history.map(h => `<details><summary>${date(h.at)} · ${esc(h.who)} · Registry ${h.revision}</summary>
     ${appliances(h.sources)}</details>`).join('') || '<p>No recorded checks.</p>';
 }
@@ -62,7 +62,7 @@ export async function nasView(box,revision) {
   catch (e) { box.textContent = e.message; return; }
   if (!box.isConnected) return;
   const enabled = !!data.configured.length;
-  box.innerHTML = `<div class="sh"><h3>NAS companions</h3>
+  box.innerHTML = `<div class="sh"><h3>NAS companions</h3><a class="btn" href="#nas">NAS dashboard</a>
     <button class="btn main" data-scan ${enabled ? '' : 'disabled'}>Check inventory</button></div>
     <p class="sub">${enabled ? 'Read-only · Uses the saved registry and inventory agents. Checks run on demand.' :
     'No companions configured. Install the TrueNAS Custom App and set LEMON_GROVE_NAS on the console. See apps/truenas/README.md.'}</p>

@@ -332,3 +332,69 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .nas code{overflow-wrap:anywhere}
 .nas .nas-stack{max-height:28rem;overflow:auto}
 .nas progress{max-width:100%;accent-color:var(--prog)}
+
+/* NAS host telemetry is separate from the inventory and the node meters. */
+#nas-dashboard{border:0;padding:0;margin:0;overflow-wrap:anywhere}
+#nas-dashboard .sh{align-items:center;justify-content:space-between}
+#nas-dashboard .plan-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0}
+#nas-dashboard label{display:grid;gap:5px;max-width:100%}
+#nas-dashboard label:has([type=checkbox]){display:flex}
+#nas-dashboard :is(select,input:not([type=range],[type=checkbox])){min-width:0;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:inherit;background:var(--s1);font:inherit}
+#nas-dashboard .btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;color:inherit;font-size:14px}
+#nas-dashboard .btn.main{color:#16150c}
+#nas-dashboard .btn[aria-pressed=true]{color:#14130d;background:var(--acc)}
+#nas-dashboard .nas-tabs{margin-top:20px}
+.nas-identity{display:grid;grid-template-columns:170px 1.4fr 1fr auto;align-items:center;gap:20px;background:linear-gradient(100deg,var(--warnbg),var(--s1) 40%)}
+.nas-identity>*{min-width:0}
+.nas-identity h1{margin:4px 0}
+.nas-identity>.plan-actions{flex-direction:column;justify-content:center}
+.nas-drawing{background:radial-gradient(circle,#aa871730 1px, transparent 1.2px) 2px 3px/13px 13px}
+.nas-drawing svg{display:block;width:100%}
+.nas-cap{display:flex;gap:14px;align-items:center}
+.nas-cap b{display:block;font-size:21px}
+.nas-ring{display:grid;place-items:center;flex:none;width:84px;aspect-ratio:1;border-radius:50%;background:conic-gradient(var(--acc) var(--pct),var(--line) 0)}
+.nas-ring strong{display:grid;place-items:center;width:78%;aspect-ratio:1;background:var(--s1);border-radius:50%;font-size:18px}
+.nas-tag{display:inline-flex;padding:4px 8px;font-size:13px;border-radius:7px;background:var(--s2);font-weight:550}
+.nas-content{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.nas-content :is(article,.scroll,.nas-cols,.nas-mini){min-width:0}
+.nas-content .card{padding:21px}
+.nas-content .scroll td{white-space:normal;min-width:125px}
+.nas-content .scroll td:first-child{min-width:210px}
+.nas-content .scroll tr[hidden]{display:none}
+.nas-cols,.nas-mini{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.nas-mini{grid-template-columns:repeat(4,minmax(0,1fr));gap:0}
+.nas-mini button{min-width:0;border:0;border-left:1px solid var(--line);padding:10px 18px;text-align:left;background:none}
+.nas-mini button:first-child{border:0}
+.nas-mini button:hover{background:var(--s2);border-radius:10px}
+.nas-mini button b{display:block;font-size:22px;font-weight:600;margin:6px 0}
+.nas-mini small{color:var(--ink3)}
+.nas-plot{height:200px;position:relative;margin:12px 0}
+.nas-plot.mini{height:56px;margin-bottom:0}
+.nas-plot svg{display:block;width:100%;height:100%}
+.nas-plot input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:crosshair}
+.nas-plot i{position:absolute;top:0;bottom:0;border-left:1px dashed var(--ink3)}
+.nas-plot:focus-within{outline:2px solid var(--accink)}
+.nas-pair{display:flex;justify-content:space-between;gap:12px;align-items:baseline;border-bottom:1px solid var(--line);padding:11px 0;font-size:14px}
+.nas-pair strong{text-align:right;font-weight:550}
+.nas-pair span{color:var(--ink3)}
+.nas-pair>*{min-width:0}
+#nas-dashboard[aria-busy=true] button{cursor:progress;opacity:.65}
+@media(max-width:1120px){
+  .top nav{order:3;flex:1 1 100%;overflow-x:auto;border-radius:14px}
+  .top nav a{flex:1;text-align:center;padding-inline:10px}
+  .nas-identity{grid-template-columns:140px 1fr 1fr}
+  .nas-identity>.plan-actions{grid-column:1/-1;flex-direction:row}
+}
+@media(max-width:840px){
+  .nas-mini{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .nas-mini button{border:0;padding:10px}
+  .nas-cols{grid-template-columns:minmax(0,1fr)}
+  .nas-identity{grid-template-columns:26% minmax(0,1fr);gap:10px}
+  .nas-identity .nas-cap,.nas-identity>.sub{grid-column:1/-1;justify-content:center}
+  .nas-identity .nas-ring{width:64px}
+  #nas-dashboard .nas-identity{padding:12px}
+  #nas-dashboard .btn{min-height:42px}
+  .nas-content .card{padding:14px}
+  .nas-mini button b{font-size:17px}
+}
+@media(max-width:420px){.top nav a{padding-inline:6px}.nas-mini button{padding:6px}.nas-identity .nas-tag{font-size:12px}}

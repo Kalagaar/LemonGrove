@@ -116,6 +116,7 @@ test('over HTTP: what each visitor may see and change', async () => {
 
   for (const path of ['templates', 'preview', 'apply', 'updates', 'backends/control']) CHANGES.push(['POST', '/api/settings/' + path, {}]);
   CHANGES.push(['PUT', '/api/settings/notifications', { enabled: true }], ['POST', '/api/settings/notifications/test', {}]);
+  CHANGES.push(['POST', '/api/settings/nas/dashboard', { action: 'show' }]);
   CHANGES.push(['PUT', '/api/settings/backups', {}], ['POST', '/api/settings/deliveries/retry', { id: 1 }]);
   CHANGES.push(['POST', '/api/settings/probes', {}], ['PUT', '/api/v1/settings/performance', {}]);
   CHANGES.push(['POST', '/api/v1/settings/storage', {}], ['PUT', '/api/settings/storage', { revision: 0, rows: [] }]);

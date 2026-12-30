@@ -191,3 +191,34 @@ test('server refuses parameters, request bodies and mutation methods before scan
   }
   assert.equal(open.mock.callCount(),0);
 });
+
+test('console reads opt-in status from the Companion over mutual TLS independently of inventory',linux,async t=>{
+  fixture(t);
+  const dir=folder(t), server=credentials(dir,'host'), client=credentials(dir,'observer');
+  const cfg=parseNasConfig(config);
+  const { asStatus,emptyObservation }=await import('../src/companion-status.ts');
+  const obs=emptyObservation();
+  obs.system={version:'25.10',hostname:'orchard',cores:8};
+  const status=asStatus(cfg,'Orchard','hub',obs);
+  const app=nasServer(cfg,{ca:readFileSync(client.cert),cert:readFileSync(server.cert),key:readFileSync(server.key)},
+    {selected:()=>cfg,status:async()=>status});
+  const calls:string[]=[];
+  app.on('request',req=>calls.push(req.url!));
+  await new Promise<void>(resolve=>app.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{app.closeAllConnections();app.close();});
+  const addr=app.address();
+  assert(addr && typeof addr==='object');
+  const base={applianceId:cfg.applianceId,endpoint:'https://127.0.0.1:'+addr.port,ca:server.cert,...client};
+  assert.equal(nasProviders([base])[0]?.status,undefined);
+  const provider=nasProviders([{...base,telemetry:true,portal:'https://nas.example.org:9445'}])[0]!;
+  assert.equal(provider.portal,'https://nas.example.org:9445');
+  assert.deepEqual(await provider.status!(),status);
+  assert.deepEqual(calls,['/v1/status']);
+  assert.equal((await provider.fetch()).roots[0]?.rootId,'hub');
+  assert.deepEqual(calls,['/v1/status','/v1/inventory']);
+  for (const portal of [base.endpoint,'http://nas.example.org','https://nas.example.org/path']) {
+    assert.throws(()=>nasProviders([{...base,telemetry:true,portal}]));
+  }
+  assert.throws(()=>nasProviders([{...base,telemetry:'false'}]));
+  await assert.rejects(nasProviders([{...base,telemetry:true,applianceId:'other'}])[0]!.status!(),/unavailable/);
+});

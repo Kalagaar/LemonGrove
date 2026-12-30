@@ -18,8 +18,10 @@ export type NasReport = {
   partial: boolean; pools: NasPool[]; roots: NasRoot[];
 };
 
-type Mount = Pick<NasRoot, 'rootId'|'poolId'|'datasetId'|'protocols'> & { path:string };
-type Config = { applianceId:string; bind:string; port:number; ca:string; cert:string; key:string; roots:Mount[] };
+export type Mount = Pick<NasRoot, 'rootId'|'poolId'|'datasetId'|'protocols'> & { path:string; source?:string; dataset?:string };
+export type Portal = { bind:string; port:number; origin:string; ca:string; cert:string; key:string; state:string; initial:string[] };
+export type TrueNas = { endpoint:string; secret:string; interface?:string };
+export type Config = { portal?:Portal; truenas?:TrueNas; applianceId:string; bind:string; port:number; ca:string; cert:string; key:string; roots:Mount[] };
 function packageVersion():string {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   if (typeof version !== 'string' || !/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(version)) throw Error('Invalid NAS version');
@@ -56,22 +58,69 @@ function file(value: unknown, dir: string) {
   return value;
 }
 
+export function safeSource(value:unknown):value is string {
+  return typeof value === 'string' && value.startsWith('/mnt/') && value.length <= 512 &&
+    value.slice(5).split('/').every(part => /^[a-zA-Z0-9_][a-zA-Z0-9_. -]{0,127}$/.test(part) && !part.endsWith(' '));
+}
+
+function parsePortal(value:unknown, config:Config):Portal {
+  exact(value,'bind port origin ca cert key state' + (value && Object.hasOwn(value,'initial') ? ' initial' : ''));
+  const { bind,port,origin,ca,cert,key,state,initial = config.roots.map(r => r.rootId) } = value;
+  if (typeof bind !== 'string' || !isIP(bind) || typeof port !== 'number' || !Number.isInteger(port) ||
+      port < 1024 || port > 65535 || port === config.port || ca === config.ca || state !== '/state' ||
+      typeof origin !== 'string' || !origin.startsWith('https://') || new URL(origin).origin !== origin ||
+      !Array.isArray(initial) || !initial.length || initial.length > config.roots.length ||
+      new Set(initial).size !== initial.length || !initial.every(id => config.roots.some(r => r.rootId === id))) {
+    throw Error('Invalid portal configuration');
+  }
+  return { bind,port,origin,ca:file(ca,'/tls/'),cert:file(cert,'/tls/'),key:file(key,'/tls/'),state,initial };
+}
+
 export function parseNasConfig(raw: unknown): Config {
-  const optional = ['bind','port'].filter(k => raw && Object.hasOwn(raw,k));
+  const optional = ['bind','port','portal','truenas'].filter(k => raw && Object.hasOwn(raw,k));
   exact(raw, ['applianceId ca cert key roots', ...optional].join(' '));
   const { applianceId, bind = '0.0.0.0', port = 9444, ca, cert, key, roots } = raw;
   if (!identifier(applianceId) || typeof bind !== 'string' || !isIP(bind) ||
       typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65535 ||
       !Array.isArray(roots) || !roots.length || roots.length > 16) throw Error('Invalid NAS configuration');
   const datasets = new Map<string,string>(), seen = new Set<string>();
-  return { applianceId, bind, port, ca:file(ca,'/tls/'), cert:file(cert,'/tls/'), key:file(key,'/tls/'),
+  const sources = new Set<string>(), pools = new Map<string,string>(), names = new Map<string,string>();
+  function mapLabel(labels:Map<string,string>, id:string, value:string) {
+    if (labels.has(id) ? labels.get(id) !== value : [...labels.values()].includes(value)) throw Error('Inconsistent NAS mapping');
+    labels.set(id,value);
+  }
+  const config:Config = { applianceId, bind, port, ca:file(ca,'/tls/'), cert:file(cert,'/tls/'), key:file(key,'/tls/'),
     roots:roots.map((entry: unknown) => {
-      exact(entry,'rootId poolId datasetId protocols path');
+      const mapped = entry && Object.hasOwn(entry,'source');
+      exact(entry,'rootId poolId datasetId protocols path' + (mapped ? ' source dataset' : ''));
       const labels = mountLabels(entry,datasets);
       if (seen.has(labels.rootId) || entry.path !== '/inventory/' + labels.rootId) throw Error('Invalid NAS mount');
       seen.add(labels.rootId);
-      return { ...labels, path:entry.path as string };
+      const mount:Mount = { ...labels, path:entry.path as string };
+      if (mapped) {
+        const { source,dataset } = entry;
+        if (!safeSource(source) || sources.has(source) || typeof dataset !== 'string' || !safeSource('/mnt/' + dataset) ||
+            !(source === '/mnt/' + dataset || source.startsWith('/mnt/' + dataset + '/'))) throw Error('Invalid NAS source');
+        sources.add(source);
+        mapLabel(pools,labels.poolId,dataset.split('/')[0]!);
+        mapLabel(names,labels.datasetId,dataset);
+        Object.assign(mount,{ source,dataset });
+      }
+      return mount;
     }) };
+  if ('portal' in raw) config.portal = parsePortal(raw.portal,config);
+  if ('truenas' in raw) {
+    exact(raw.truenas,'endpoint secret' + (raw.truenas && Object.hasOwn(raw.truenas,'interface') ? ' interface' : ''));
+    const { endpoint,secret } = raw.truenas;
+    if (typeof endpoint !== 'string' || !endpoint.startsWith('wss://') ||
+        new URL(endpoint).origin + '/api/current' !== endpoint) throw Error('Invalid TrueNAS endpoint');
+    config.truenas = { endpoint,secret:file(secret,'/secrets/') };
+    if ('interface' in raw.truenas) {
+      if (!identifier(raw.truenas.interface)) throw Error('Invalid network interface');
+      config.truenas.interface = raw.truenas.interface;
+    }
+  }
+  return config;
 }
 
 // Keep the parent descriptor open until its child is pinned. Each untrusted component
@@ -135,8 +184,8 @@ async function snapshot(repo:FileHandle, mount:string, root:NasRoot, budget:Budg
   }
 }
 
-async function scan(spec:Mount, table:string[][], budget:Budget):Promise<NasRoot> {
-  const { path, ...labels } = spec;
+async function scan(spec:Mount, table:string[][], budget:Budget, identities?:Map<string,string>):Promise<NasRoot> {
+  const { path, source:_, dataset:__, ...labels } = spec;
   const root:NasRoot = { ...labels, total:null, free:null, repositories:[], skippedLinks:0, partial:false, error:null };
   if (performance.now() >= budget.deadline) {
     incomplete(root,'limit');
@@ -149,6 +198,10 @@ async function scan(spec:Mount, table:string[][], budget:Budget):Promise<NasRoot
     const base = await fs.open('/inventory',flags);
     try {
       await directory(fdPath(base) + '/' + root.rootId,mount,async handle => {
+        if (identities) {
+          const info = await handle.stat({ bigint:true });
+          identities.set(root.rootId,[mount,info.dev,info.ino].join(':'));
+        }
         try {
           const s = await fs.statfs(fdPath(handle),{ bigint:true });
           const total = s.blocks*s.bsize, free = s.bavail*s.bsize;
@@ -187,29 +240,38 @@ async function scan(spec:Mount, table:string[][], budget:Budget):Promise<NasRoot
   return root;
 }
 
-export async function nasInventory(config:Config):Promise<NasReport> {
+export async function nasInventory(config:Config, identities?:Map<string,string>):Promise<NasReport> {
   const at = Date.now(), budget = { remaining:maxRepositories, deadline:performance.now()+5000 };
   const table = await mounts().catch(() => []);
   const roots:NasRoot[] = [];
-  for (const spec of config.roots) roots.push(await scan(spec,table,budget));
+  for (const spec of config.roots) roots.push(await scan(spec,table,budget,identities));
   const pools = [...new Set(roots.map(r => r.poolId))].map(poolId => ({ poolId,total:null,free:null }));
   return { applianceId:config.applianceId, protocol:1, version:packageVersion(), at, partial:roots.some(r => r.partial), pools, roots };
 }
 
-export function nasServer(config:Config, tls:{ ca:Buffer; cert:Buffer; key:Buffer }) {
-  let active:Promise<NasReport>|undefined;
+export function nasServer(config:Config, tls:{ ca:Buffer; cert:Buffer; key:Buffer },
+  companion?:{ selected:()=>Config; status:()=>Promise<unknown> }) {
+  let active:Promise<NasReport>|undefined, scope = '';
   const server = https.createServer({ ca:tls.ca, cert:tls.cert, key:tls.key, requestCert:true, rejectUnauthorized:true,
     minVersion:'TLSv1.2', handshakeTimeout:5000, headersTimeout:5000, requestTimeout:10000 }, async (req,res) => {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Connection','close');
-    if (req.method !== 'GET' || req.url !== '/v1/inventory' || req.headers['transfer-encoding'] ||
+    if (req.method !== 'GET' || (req.url !== '/v1/inventory' && !(companion && req.url === '/v1/status')) || req.headers['transfer-encoding'] ||
         (req.headers['content-length'] ?? '0') !== '0') {
       res.writeHead(404).end();
       return;
     }
     try {
-      active ??= nasInventory(config).finally(() => { active = undefined; });
-      const body = JSON.stringify(await active);
+      let body:string;
+      if (req.url === '/v1/status') body = JSON.stringify(await companion!.status());
+      else {
+        const selected = companion?.selected() ?? config;
+        const key = selected.roots.map(r => r.rootId).join(',');
+        if (active && scope !== key) { res.writeHead(503).end(); return; }
+        scope = key;
+        active ??= nasInventory(selected).finally(() => { active = undefined; });
+        body = JSON.stringify(await active);
+      }
       res.writeHead(200,{ 'Content-Type':'application/json' }).end(body);
     } catch { res.writeHead(503).end(); }
   });
@@ -225,12 +287,19 @@ async function main() {
   if (process.platform !== 'linux' || !['x64','arm64'].includes(process.arch) || process.getuid?.() === 0 ||
       process.argv.length !== 4 || (mode !== 'inventory' && mode !== 'serve')) throw Error();
   const config = parseNasConfig(JSON.parse(readFileSync(file(path,'/config/'),'utf8')));
+  const extension = config.portal || config.truenas
+    ? await (await import('./companion-portal.ts')).companion(config) : undefined;
   if (mode === 'inventory') {
-    console.log(JSON.stringify(await nasInventory(config)));
+    console.log(JSON.stringify(await nasInventory(extension?.selected() ?? config)));
     return;
   }
-  const server = nasServer(config,{ ca:readFileSync(config.ca), cert:readFileSync(config.cert), key:readFileSync(config.key) });
-  server.on('error', () => { console.error('NAS listener unavailable'); process.exitCode = 1; });
+  const server = nasServer(config,{ ca:readFileSync(config.ca), cert:readFileSync(config.cert), key:readFileSync(config.key) },extension);
+  if (config.portal && extension) {
+    const portal = extension.server();
+    portal.on('error', () => { console.error('Portal unavailable'); process.exit(1); });
+    portal.listen(config.portal.port,config.portal.bind);
+  }
+  server.on('error', () => { console.error('NAS listener unavailable'); process.exit(1); });
   server.listen(config.port, config.bind);
 }
 

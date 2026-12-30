@@ -1,11 +1,13 @@
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
+import { parseStatus } from './nas-status.ts';
+import type { NasStatus } from './companion-status.ts';
 import { createSecureContext, type TLSSocket } from 'node:tls';
 import { exact, identifier, maxRepositories, mountLabels, type NasReport } from './nas-companion.ts';
 
 export { nasRepoId, type NasPool, type NasRepository, type NasRoot, type NasReport } from './nas-companion.ts';
-export type NasProvider = { applianceId:string; fetch:() => Promise<NasReport> };
+export type NasProvider = { applianceId:string; fetch:() => Promise<NasReport>; status?:() => Promise<NasStatus>; portal?:string };
 
 export function nasFresh(report:NasReport, now = Date.now()) {
   const age = now-report.at;
@@ -55,27 +57,31 @@ function validate(raw:unknown, applianceId:string):NasReport {
 }
 
 function provider(value:unknown, origins:Set<string>):NasProvider {
-  exact(value,'applianceId endpoint ca cert key');
-  const { applianceId, endpoint, ca, cert, key } = value;
+  const enabled = value != null && typeof value === 'object' && Object.hasOwn(value,'telemetry');
+  const link = value != null && typeof value === 'object' && Object.hasOwn(value,'portal');
+  exact(value, 'applianceId endpoint ca cert key' + (enabled ? ' telemetry' : '') + (link ? ' portal' : ''));
+  if (enabled && typeof value.telemetry !== 'boolean') throw Error();
+  const { applianceId, endpoint, ca, cert, key, portal } = value;
+  if (link && (value.telemetry !== true || typeof portal !== 'string' ||
+      !/^https:\/\/[a-zA-Z0-9.\[\]:-]+\/?$/.test(portal) || new URL(portal).port === '0')) throw Error();
   if (!identifier(applianceId) || typeof endpoint !== 'string' || typeof ca !== 'string' ||
       typeof cert !== 'string' || typeof key !== 'string' ||
       !/^https:\/\/[a-zA-Z0-9.\[\]:-]+\/?$/.test(endpoint)) throw Error();
   const url = new URL(endpoint);
   if (!url.hostname || url.port === '0' || origins.has(url.origin)) throw Error();
   origins.add(url.origin);
-  url.pathname = '/v1/inventory';
   const tls = { ca:readFileSync(ca), cert:readFileSync(cert), key:readFileSync(key) };
   new X509Certificate(tls.ca);
   new X509Certificate(tls.cert);
   createSecureContext(tls);
 
-  const fetch = async ():Promise<NasReport> => {
+  const read = async (path:'/v1/inventory'|'/v1/status'):Promise<unknown> => {
     try {
       const body = await new Promise<Buffer>((resolve,reject) => {
-        const request = https.request(url,{ ...tls, agent:false, rejectUnauthorized:true, minVersion:'TLSv1.2',
+        const request = https.request(new URL(path,url),{ ...tls, agent:false, rejectUnauthorized:true, minVersion:'TLSv1.2',
           method:'GET', signal:AbortSignal.timeout(10000) }, response => {
           response.on('error',reject);
-          const limit = 512000;
+          const limit = path === '/v1/inventory' ? 512000 : 32768;
           if (!(response.socket as TLSSocket).authorized || response.statusCode !== 200 ||
               response.headers['content-type']?.split(';')[0]?.trim() !== 'application/json' ||
               response.headers['content-encoding'] || Number(response.headers['content-length']) > limit) {
@@ -94,10 +100,21 @@ function provider(value:unknown, origins:Set<string>):NasProvider {
         request.on('error',reject);
         request.end();
       });
-      return validate(JSON.parse(new TextDecoder('utf-8',{ fatal:true }).decode(body)),applianceId);
+      return JSON.parse(new TextDecoder('utf-8',{ fatal:true }).decode(body));
     } catch { throw Error('NAS inventory unavailable or invalid'); }
   };
-  return Object.freeze({ applianceId, fetch });
+  const fetch = async () => {
+    try { return validate(await read('/v1/inventory'),applianceId); }
+    catch { throw Error('NAS inventory unavailable or invalid'); }
+  };
+  if (!value.telemetry) return Object.freeze({ applianceId, fetch });
+  const status = async () => {
+    try { return parseStatus(await read('/v1/status'),applianceId); }
+    catch { throw Error('NAS status unavailable or invalid'); }
+  };
+  const origin = typeof portal === 'string' ? new URL(portal).origin : undefined;
+  if (origin === url.origin) throw Error();
+  return Object.freeze({ applianceId, fetch, status, ...(origin ? {portal:origin} : {}) });
 }
 
 export function nasProviders(raw: unknown):NasProvider[] {

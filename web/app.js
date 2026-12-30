@@ -4,7 +4,9 @@ import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
-import { dialog, paintSettings, settingsView } from './settings.js';
+import { nasDashboard } from './nas-dashboard.js';
+import { backendView } from './backends.js';
+import { ask, dialog, paintSettings, settingsView } from './settings.js';
 import { availabilityView } from './availability.js';
 import { incidentsView } from './incidents.js';
 
@@ -318,7 +320,16 @@ function paintModels() {
   }).join('')}</tr>`).join('') || '<tr><td colspan="3" class="sub">No list read yet.</td></tr>';
 }
 
-const current = () => { const h = location.hash.slice(1); return { models: h === 'models', settings: /^backends(-|$)/.test(h) && session.user?.role === 'admin' ? 'backends' : /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined, node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
+function current() {
+  const h = location.hash.slice(1);
+  return {
+    models: h === 'models',
+    nas: h === 'nas' && session.user?.role === 'admin',
+    backends: /^backends(-|$)/.test(h) && session.user?.role === 'admin',
+    settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined,
+    node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined,
+  };
+}
 /** Rebuilds the page only when its structure changes; the figures are then updated in place. */
 function render() {
   if (!fleet) return;
@@ -337,14 +348,22 @@ function render() {
     return;
   }
   refreshHistory = undefined;
-  const { models, node, settings } = current();
-  const shape = settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const { models, node, settings, backends, nas } = current();
+  const shape = backends || nas ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
-    if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
-    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings === 'backends' ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    if (nas) {
+      $('#main').innerHTML = '<div id="nas-dashboard" class="nas"></div>';
+      void nasDashboard($('#nas-dashboard'));
+    } else if (backends) {
+      // Give each visit a fresh mount so a late response or poll sees a detached view.
+      $('#main').innerHTML = '<div class="head"><h1>Backends</h1></div><div id="backend-manager"></div>';
+      void backendView($('#backend-manager'), ask, dialog, location.hash.slice('#backends-'.length));
+    } else if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
+    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (nas ? '#nas' : backends ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     drawn = shape;
-    if (!settings && !models && !node) paintTimeline();
+    if (!nas && !backends && !settings && !models && !node) paintTimeline();
   }
+  if (backends || nas) return;
   if (settings) paintSettings(fleet); else if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
 }
 
@@ -356,8 +375,8 @@ async function refresh() {
   const id = ++refreshId;
   if (!fleet || paused) return;
   if (refreshHistory) return refreshHistory();
-  const { models, node, settings } = current();
-  if (settings) return;
+  const { models, node, settings, backends, nas } = current();
+  if (settings || backends || nas) return;
   fetching = location.hash;
   try {
     const details = models ? get('api/models') : node
@@ -406,6 +425,7 @@ paintPause();
 
 /** The screen that stands before the console for this visitor, if any. */
 function barrier() {
+  if (location.hash === '#settings-backends') window.history.replaceState(window.history.state, '', '#backends');
   const { user, setup, openView } = session;
   if (setup) return 'setup';
   if (user?.mustChange) return 'change';
@@ -432,6 +452,7 @@ async function start() {
   me.href = session.user ? '#settings-account' : '#login';
   me.title = session.user ? `${session.user.name}: your account` : 'Log in';
   me.setAttribute('aria-label', me.title);
+  $('#tonas').hidden = session.user?.role !== 'admin';
   $('#tobackends').hidden = session.user?.role !== 'admin';
   $('#tosettings').hidden = !session.user;
   try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }

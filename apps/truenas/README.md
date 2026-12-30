@@ -4,15 +4,16 @@ Target: TrueNAS Community Edition 25.10, as a Docker Compose [Custom App](https:
 
 | Choose one | Contents | Exposure |
 | --- | --- | --- |
-| [companion.yaml](companion.yaml) | Inventory service for an existing Lemon Grove 0.12 console | TCP 9444, mutual TLS, restrict to that console |
+| [companion.yaml](companion.yaml) | Inventory service for an existing Lemon Grove console | TCP 9444, mutual TLS, restrict to that console |
+| [portal.yaml](portal.yaml) | Companion with local selection and alias | TCP 9444 for the console, TCP 9445 for administrator browsers, distinct mutual TLS trust |
 | [bundle.yaml](bundle.yaml) | Independent console and companion containers | TCP 13400, HTTPS, restrict to administrators. The companion only joins the internal inventory network |
 
 ## Stage a release
 
 Use a verified archive or a clean, reviewed release tree. For a source install copy the following **regular files** under a new version directory, preserving relative paths. No build, npm install, Docker socket or TrueNAS API token is needed.
 
-- `0.12.0/companion/` contains `package.json`, `LICENSE.md` and `src/nas-companion.ts`.
-- For the bundle, `0.12.0/console/` contains `package.json`, `LICENSE.md`, `src/` and `web/`.
+- `0.13.0/companion/` contains `package.json`, `LICENSE.md` and `src/nas-companion.ts` plus all `src/companion-*.ts` files.
+- For the bundle, `0.13.0/console/` contains `package.json`, `LICENSE.md`, `src/` and `web/`.
 - Keep the templates and examples outside both runtime mounts. Never copy a checkout with private files or dependencies into the app. For the packaged layout, run `sha256sum -c SHA256SUMS` in the extracted directory before editing anything.
 
 Replace **every** example path under `/mnt/tank/apps/lemon-grove` and `/mnt/tank/models/hub`. Replace `192.0.2.10` with a management address assigned to the NAS. Provision paths first. The templates refuse to create absent bind sources. Use a reviewed Node 24 Bookworm Slim image (24.2 or newer). Pin its verified digest for repeatable deployments.
@@ -38,3 +39,27 @@ Use the same volume and root IDs in a node mapping. Reconcile compares one share
 ## Update or remove
 
 Save the manifest, configuration, trust material and a consistent console backup privately. Stage a new version alongside the old one. Change the versioned bind sources and restart the app. Verify inventory and console access again. Revert to the earlier paths and compatible runtime if needed. Restore the matching database backup separately only after preserving newer data. For removal, detach the provider and restart the external console, then remove the app without deleting host datasets. Revoke its certificates. Never remove the model dataset.
+
+## Optional local portal
+
+Use [portal.yaml](portal.yaml) **instead of** the standalone template and start from [portal.example.json](portal.example.json) as nas.json. Keep TCP 9444 restricted to the console. Allow TCP 9445 only from the administrative network. Configure the exact browser HTTPS origin and a matching certificate. Install a dedicated client certificate in the administrator browser. Supply a single dedicated admin CA in admin-ca.pem, independent of the console client CA. Do not mix certificate authorities or share client keys.
+
+Prepare a separate private state directory owned by the service UID, mode 0700. This is the only writable mount. Keep one companion instance per directory. The portal can select only predefined hub IDs, including nested hubs individually bound at their own read-only targets. Review the initial IDs before starting. Check that the server reports only the selected roots and that a console certificate cannot open the portal.
+
+### Optional host information
+
+Add the following service properties to the portal template for a private server CA. The environment and volumes keys belong under companion. Append the bind to the existing volumes list. Put only the dedicated, least-privilege API key file in the secrets directory. Keep it outside the package, state directory and browser. Restrict outbound access to the intended TrueNAS HTTPS endpoint.
+
+```yaml
+environment:
+  NODE_EXTRA_CA_CERTS: /tls/truenas-ca.pem
+volumes:
+  - type: bind
+    source: /mnt/tank/apps/lemon-grove/companion/secrets
+    target: /secrets
+    read_only: true
+    bind:
+      create_host_path: false
+```
+
+Add the optional truenas object described in the [protocol](../../docs/nas-protocol.md). The default templates require no API credentials. Keep the bundle inventory network isolated. Rotate secrets offline and restart. For rollback preserve the state directory and use a saved matching configuration. Remove the optional keys and use the original inventory template to return to static inventory.
