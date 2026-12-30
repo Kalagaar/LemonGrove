@@ -10,6 +10,8 @@ type Obj = Record<string, unknown>;
 
 /** What a command would do now, told before it is sent. */
 export interface Plan {
+  backend?: string;
+  recipe?: string;
   action: Action;
   model: string;
   /** Why it cannot be done. Nothing is sent. */
@@ -57,23 +59,29 @@ export class Commands {
     fleet.onChange(() => monitor.check());
   }
 
-  view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean }[]; recent: CommandRecord[] } {
+  view(id: string): { models: { name: string; type: string; sizeGb: number | null; pinned: boolean; backends: string[] }[]; recent: CommandRecord[] } {
     const node = this.#node(id);
     const loaded = new Set(node.state.models.map((m) => m.name));
     return {
-      models: node.catalog.filter((m) => m.loadable && !loaded.has(m.name)).map(({ name, type, sizeGb, pinned }) => ({ name, type, sizeGb, pinned })),
+      models: node.catalog.filter((m) => m.loadable && !loaded.has(m.name)).map(({ name, type, sizeGb, pinned, recipe }) => ({
+        name, type, sizeGb, pinned, backends: node.backends.items.filter((b) =>
+          b.recipe === recipe && b.selectable && b.state === 'installed').map((b) => b.backend),
+      })),
       recent: this.#fleet.store.commands(id, 20),
     };
   }
 
-  async plan(id: string, action: unknown, model: unknown): Promise<Plan> { return (await this.#check(this.#node(id), action, model)).plan; }
+  async plan(id: string, action: unknown, model: unknown, backend?: unknown): Promise<Plan> {
+    return (await this.#check(this.#node(id), action, model, backend)).plan;
+  }
 
-  async #check(node: NodeCollector, action: unknown, model: unknown): Promise<{ plan: Plan; loaded: Resident[] }> {
+  async #check(node: NodeCollector, action: unknown, model: unknown, backend?: unknown): Promise<{ plan: Plan; loaded: Resident[] }> {
     if (!ACTIONS.includes(action as Action)) throw new Refused('Unknown command');
     // Lemonade takes an unload without a name as "unload everything".
     if (typeof model !== 'string' || !model.trim()) throw new Refused('Choose a model');
     if (!node.state.commands) throw new Refused(`Commands are off for ${node.state.name}: turn them on in Settings`);
-    const checked = await this.#look(node, action as Action, model);
+    if (backend && (action !== 'load' || typeof backend !== 'string')) throw new Refused('Choose a backend for a load');
+    const checked = await this.#look(node, action as Action, model, typeof backend === 'string' ? backend : undefined);
     if (node.retired || !node.state.commands) throw new Refused('Server settings changed. Review the command again');
     for (const name of checked.plan.unloads) if (node.state.requiredModels.includes(name)) {
       checked.plan.warnings.push(name + ' is required on this server. Removing it will trigger an alert.');
@@ -93,7 +101,7 @@ export class Commands {
     if (this.#fleet.busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
     this.#fleet.busy.add(s.id);
     try {
-      const { plan, loaded } = await this.#check(node, input['action'], input['model']);
+      const { plan, loaded } = await this.#check(node, input['action'], input['model'], input['backend']);
       if (plan.refusal) throw new Refused(plan.refusal);
       const seen = Array.isArray(input['unloads']) ? input['unloads'] : [];
       const warnings = input['warnings'] ?? [];
@@ -158,7 +166,7 @@ export class Commands {
   async #send(node: NodeCollector, plan: Plan, pinned: boolean | undefined, before: Resident[], record: number, automatic = false): Promise<void> {
     let error: string | null = null;
     try {
-      const body = { model_name: plan.model };
+      const body = { model_name: plan.model, ...(plan.backend ? { [plan.recipe + '_backend']: plan.backend } : {}) };
       if (plan.action === 'load') await node.order('/v1/load', pinned === undefined ? body : { ...body, pinned }, LOAD_MS);
       else if (plan.action === 'unload') await node.order('/v1/unload', body, OTHER_MS);
       else await node.order('/internal/pin', { ...body, pinned: plan.action === 'pin' }, OTHER_MS);
@@ -196,7 +204,7 @@ export class Commands {
     return node;
   }
 
-  async #look(node: NodeCollector, action: Action, model: string): Promise<{ plan: Plan; loaded: Resident[]; saved?: OnDisk }> {
+  async #look(node: NodeCollector, action: Action, model: string, backend?: string): Promise<{ plan: Plan; loaded: Resident[]; saved?: OnDisk }> {
     const s = node.state;
     const plan: Plan = { action, model, refusal: null, effects: [], warnings: [], unloads: [], confirm: s.production && action !== 'pin' ? s.name : null };
     let seen: Awaited<ReturnType<NodeCollector['residents']>>;
@@ -214,6 +222,16 @@ export class Commands {
       const saved = disk.find((m) => m.name === model);
       if (!saved) return no(`${model} is not on the disk of ${s.name}`);
       if (!saved.loadable) return no(`${model} is not a model that can be loaded by itself`);
+      if (backend) {
+        const catalog = await node.backendCatalog().catch(() => null);
+        if (!catalog?.items.some((b) => b.recipe === saved.recipe && b.backend === backend && b.selectable && b.state === 'installed')) {
+          return no('This backend is not installed and selectable for the model');
+        }
+        plan.recipe = saved.recipe;
+        plan.backend = backend;
+        saved.npu = backend === 'npu' || saved.recipe === 'flm' || saved.recipe === 'ryzenai-llm';
+        plan.effects.push('Use ' + saved.recipe + ':' + backend + ' for this load only.');
+      }
       const limit = places[saved.type] ?? null;
       const room = makeRoom(saved, loaded, limit);
       if (room.full) return no(`${s.name} keeps ${limit} ${word(saved.type)} model${limit === 1 ? '' : 's'} at a time, and ${names(room.full)} ${room.full.length === 1 ? 'is' : 'are'} pinned. Unpin or unload one first`);

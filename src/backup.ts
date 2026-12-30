@@ -17,6 +17,7 @@ function verify(db: DatabaseSync): ServerConfig[] {
   if (schema >= 2) required.push('delivery');
   if (schema >= 3) required.push('probe');
   if (schema >= 4) required.push('inventory');
+  if (schema >= 5) required.push('backend_task');
   for (const name of required) {
     if (!tables.has(name)) throw new Error('Not a Lemon Grove database');
   }
@@ -60,6 +61,7 @@ export async function copyDatabase(action: 'backup' | 'restore', source: string,
         db.exec("DELETE FROM setting WHERE key IN ('backupSchedule','backupOwner','backupRun','lastBackup')");
         for (const server of servers) {
           delete server.commands;
+          delete server.backendCommands;
           delete server.synthetic;
           if (server.policy) delete server.policy.recovery;
         }

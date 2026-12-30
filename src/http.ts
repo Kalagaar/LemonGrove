@@ -26,6 +26,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/management.js': ['management.js', 'text/javascript; charset=utf-8'],
+  '/backends.js': ['backends.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
   '/operations.js': ['operations.js', 'text/javascript; charset=utf-8'],
   '/performance.js': ['performance.js', 'text/javascript; charset=utf-8'],
@@ -152,6 +153,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       case 'POST /api/settings/preview': return management.preview(await body(req), v.session);
       case 'POST /api/settings/apply': return management.apply(await body(req), v.session, v.name);
       case 'POST /api/settings/updates': await body(req); return management.check();
+      case 'POST /api/settings/backends/control': await management.backends.control(await body(req), v.name); return ok;
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
       case 'POST /api/settings/probes': return { items: await probes.run(await body(req), v.name) };
       case 'PUT /api/settings/backups': {
@@ -237,10 +239,12 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
         case '/api/settings/management':
+        case '/api/settings/backends':
         case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': case '/api/settings/probes': {
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
           if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
           if (url.pathname === '/api/settings/management') return json(res, management.view());
+          if (url.pathname === '/api/settings/backends') return json(res, management.backends.view(url.searchParams.get('node') ?? ''));
           if (url.pathname === '/api/settings/probes') return json(res, probes.view(url.searchParams.get('node') ?? ''));
           if (url.pathname === '/api/settings/backups') return json(res, { files: snapshots.list(), ...snapshots.status() });
           const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
@@ -253,7 +257,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         case '/api/commands': return json(res, commands.view(url.searchParams.get('node') ?? ''));
         case '/api/plan':
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only an administrator can do this' }, v ? 403 : 401);
-          fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
+          fleet.track(commands.plan(url.searchParams.get('node') ?? '', url.searchParams.get('action'), url.searchParams.get('model'), url.searchParams.get('backend')).then((plan) => json(res, plan), (e: unknown) => failed(res, url.pathname, e)));
           return;
         case '/api/fleet': return json(res, fleet.snapshot());
         case '/api/availability': {
@@ -315,6 +319,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     server.once('close', snapshots.start(fleet));
     server.once('close', probes.start());
     server.once('close', management.start());
+    server.once('close', management.backends.start());
   });
   server.on('close', off);
   server.on('close', () => settings.notifications.stop());

@@ -220,7 +220,7 @@ export class Settings {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
-    const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands'] as const)
+    const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands', 'backendCommands'] as const)
       .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]))
       .map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
@@ -329,6 +329,11 @@ export class Settings {
       // Kept only for the same address: a new address must not be able to collect the key of the old one.
       if (old.apiKey) out.apiKey = old.apiKey;
       if (old.apiKeyEnv) out.apiKeyEnv = old.apiKeyEnv;
+    }
+    const sameTarget = !old || (old.url === out.url && old.apiKey === out.apiKey && old.apiKeyEnv === out.apiKeyEnv &&
+      old.production === out.production && old.name === out.name);
+    if (sameTarget && (input['backendCommands'] === undefined ? old?.backendCommands : input['backendCommands'] === true)) {
+      out.backendCommands = true;
     }
     if (old?.deviation) out.deviation = old.deviation;
     if (old?.synthetic && out.commands && old.url === out.url && old.apiKey === out.apiKey &&

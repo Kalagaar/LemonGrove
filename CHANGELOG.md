@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+- Inspect all six local backend states and choose a runtime when loading a model.
+- Preview, confirm and verify backend installation, updates and removal on up to ten servers.
+- Track progress, pause or cancel downloads and reconnect to known jobs after restart.
+- Compare two or three installed backends on an empty test server and review each measurement.
+- Add backend history in SQLite schema 5. Restore disables backend management permissions.
 
 - Inventory history no longer records the small changes in total disk space that pooled filesystems such as ZFS report all the time.
 

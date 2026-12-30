@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Fleet } from './collector.ts';
 import type { Commands, Plan } from './commands.ts';
+import { Backends, type BackendPlan } from './backends.ts';
 import { profile, Refused, type Settings } from './settings.ts';
 
 type Input = Record<string, unknown>;
-interface Target { id: string; name: string; plan?: Plan; refusal?: string }
+interface Target { id: string; name: string; plan?: Plan; backend?: BackendPlan; refusal?: string }
 interface Preview { revision: number; session: string; expires: number; input: Input; targets: Target[] }
 interface Release { version?: string; checked?: number; attempted?: number; error?: string }
 
@@ -19,6 +20,7 @@ export function updateStatus(installed: string | null, latest?: string) {
 }
 
 export class Management {
+  readonly backends: Backends;
   #fleet: Fleet;
   #settings: Settings;
   #commands: Commands;
@@ -30,6 +32,7 @@ export class Management {
     this.#fleet = fleet;
     this.#settings = settings;
     this.#commands = commands;
+    this.backends = new Backends(fleet);
   }
 
   #release(): Release { return this.#fleet.store.setting<Release>('lemonadeRelease') ?? {}; }
@@ -96,7 +99,8 @@ export class Management {
   async preview(input: Input, session: string) {
     const ids = input['ids'];
     const model = input['operation'] === 'model';
-    const max = model ? 10 : 50;
+    const backend = input['operation'] === 'backend';
+    const max = backend && input['action'] === 'compare' ? 1 : backend || model ? 10 : 50;
     if (!Array.isArray(ids) || !ids.length || ids.length > max || new Set(ids).size !== ids.length) {
       throw new Refused('Choose 1 to ' + max + ' different servers');
     }
@@ -106,10 +110,22 @@ export class Management {
       if (!node) throw new Refused('Unknown server');
       return { id, name: node.state.name };
     });
-    const rows = model ? await Promise.all(targets.map(async (target) => {
+    const rows = backend ? await Promise.all(targets.map(async (target) => {
+      const { id, name } = target;
+      try {
+        this.#available(id);
+        const node = this.#fleet.nodes.find((n) => n.state.id === id)!;
+        const plan = await this.backends.plan(node, input);
+        target.backend = plan;
+        return { id, name, effects: plan.effects, confirm: plan.confirm };
+      } catch (e) {
+        target.refusal = e instanceof Refused ? e.message : 'Cannot verify backend support or access';
+        return { id, name, refusal: target.refusal, effects: [] };
+      }
+    })) : model ? await Promise.all(targets.map(async (target) => {
       try {
         this.#available(target.id);
-        const plan = await this.#commands.plan(target.id, input['action'], input['model']);
+        const plan = await this.#commands.plan(target.id, input['action'], input['model'], input['backend']);
         if (plan.refusal) target.refusal = plan.refusal;
         else target.plan = plan;
       } catch (e) { target.refusal = e instanceof Refused ? e.message : 'Cannot verify command'; }
@@ -139,10 +155,24 @@ export class Management {
     const ids = p.targets.map((t) => t.id);
     const confirmations = body['confirm'];
     const confirm = (i: number) => Array.isArray(confirmations) ? confirmations[i] : undefined;
-    p.targets.forEach(({ plan }, i) => {
+    p.targets.forEach(({ plan, backend }, i) => {
+      if (backend?.confirm && confirm(i) !== backend.confirm) throw new Refused('Type ' + backend.confirm + ' to confirm');
       if (plan?.confirm && confirm(i) !== plan.confirm) throw new Refused('Type ' + plan.confirm + ' to confirm');
     });
     this.#pending.delete(token);
+    if (p.input['operation'] === 'backend') {
+      const batch = randomUUID();
+      const rows = await Promise.all(p.targets.map(async ({ id, name, backend, refusal }) => {
+        if (!backend) return { name, result: 'Skipped · ' + refusal };
+        try {
+          this.#available(id);
+          const node = this.#fleet.nodes.find((n) => n.state.id === id)!;
+          await this.backends.submit(node, backend, p.input, who, batch, () => this.#settings.revision === p.revision);
+          return { name, result: 'Submitted · check backend history for completion' };
+        } catch (e) { return { name, result: 'Skipped · ' + (e instanceof Refused ? e.message : 'Cannot submit') }; }
+      }));
+      return { rows };
+    }
     if (p.input['operation'] !== 'model') {
       return { rows: this.#settings.batch(ids, p.input, who).map((r) => ({ name: r.name, result: r.effects.length ? 'Saved' : 'Unchanged' })) };
     }

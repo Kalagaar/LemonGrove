@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate, version, schemaVersion } from './migrations.ts';
 import { DeliveryLog } from './deliveries.ts';
 import { ProbeLog, compare } from './performance.ts';
+import { BackendLog } from './backend-log.ts';
 import { IncidentCenter } from './incidents.ts';
 import { availability, Observations } from './availability.ts';
 import type { CommandRecord, Inventory, Meters, RequestRecord, Speed } from './types.ts';
@@ -32,6 +33,7 @@ const COLS = METERS.join(', ');
 export class Store {
   readonly deliveries: DeliveryLog;
   readonly probes: ProbeLog;
+  readonly backends: BackendLog;
   readonly incidents: IncidentCenter;
   observe(node: string) { return new Observations(this.#db, node); }
   availability(node: string, since: number, now: number) { return availability(this.#db, node, since, now); }
@@ -52,6 +54,7 @@ export class Store {
       this.incidents = new IncidentCenter(this.#db);
       this.deliveries = new DeliveryLog(this.#db);
       this.probes = new ProbeLog(this.#db);
+      this.backends = new BackendLog(this.#db);
     } catch (e) { this.#db.close(); throw e; }
   }
 
@@ -63,7 +66,7 @@ export class Store {
 
   /** Reusing an id would attach a removed server's records to its replacement. */
   hasHistory(node: string): boolean {
-    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe', 'inventory'].some((table) =>
+    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe', 'inventory', 'backend_task'].some((table) =>
       this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
   }
 
@@ -281,6 +284,7 @@ export class Store {
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM delivery WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM probe WHERE t < ?').run(end);
+      this.#db.prepare('DELETE FROM backend_task WHERE ended < ?').run(end);
       this.#db.prepare(`DELETE FROM inventory WHERE t < ? AND id NOT IN
         (SELECT max(id) FROM inventory WHERE node IN
           (SELECT json_extract(value,'$.id') FROM json_each((SELECT value FROM setting WHERE key='servers'))) GROUP BY node)`).run(end);

@@ -7,7 +7,7 @@ import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
-import { engineOf, readSpecs } from './specs.ts';
+import { backendCatalog, engineOf, readSpecs } from './specs.ts';
 import type { Store } from './store.ts';
 import type { CatalogModel, LoadedModel, Meters, NodeState, Progress } from './types.ts';
 
@@ -52,7 +52,7 @@ export function readProgress(slots: unknown): Progress | null {
 }
 
 /** A model in a server's memory, as far as making room for another one is concerned. */
-export interface Resident { name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
+export interface Resident { backend?: string; name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
 export interface OnDisk { name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
 /** Models that load nothing by themselves, or something else. */
 const NOT_LOADABLE = /^(collection\.|cloud$)/;
@@ -63,6 +63,9 @@ export class NodeCollector {
   readonly readings = { lastAttempt: null as number | null, failures: 0, consecutive: 0 };
   readonly state: NodeState;
   catalog: OnDisk[] = [];
+  backends = backendCatalog(null);
+  get backendCommands() { return this.#server.backendCommands === true; }
+  invalidateCatalog() { this.#slowAt = -Infinity; }
   #server: ServerConfig;
   #observations: ReturnType<Store['observe']>;
   #thresholds = new Thresholds();
@@ -172,6 +175,8 @@ export class NodeCollector {
       places: Object.fromEntries(Object.entries(obj(health['max_models'])).filter(([, v]) => num(v) !== null)),
       loaded: list(health['all_models_loaded']).map(obj).filter((m) => str(m['model_name'])).map((m) => ({
         name: m['model_name'], type: str(m['type']) ?? 'unknown', recipe: str(m['recipe']) ?? 'unknown', device: str(m['device']) ?? '', pinned: m['pinned'] === true,
+        backend: engineOf(this.backends.items, m['recipe'], list(m['launch_command']).map(String),
+          obj(m['recipe_options'])[m['recipe'] + '_backend'], false)?.backend,
         busy: m['is_busy'] === true || m['backend_health'] === 'busy',
         ready: m['status'] === 'ready' && m['is_busy'] === false && m['backend_health'] !== 'busy',
         lastUse: num(m['last_use']) ?? 0, helper: (str(m['residency_class']) ?? 'standard') !== 'standard',
@@ -203,7 +208,32 @@ export class NodeCollector {
     });
   }
 
-  /** Everything else is a GET. */
+  async backendCatalog() {
+    const catalog = backendCatalog(await this.#json('/v1/system-info'));
+    if (!catalog.items.length) throw new Error('Backend catalog unavailable');
+    return this.backends = catalog;
+  }
+
+  async downloads() {
+    const jobs = await this.#json('/v1/downloads');
+    if (!Array.isArray(jobs)) throw new Error('Invalid download list');
+    return jobs.map(obj);
+  }
+
+  async backendRequest(path: '/v1/install' | '/v1/install/dry-run' | '/v1/uninstall' | '/v1/downloads/control',
+      input: Record<string, unknown>) {
+    const res = await fetch(this.#server.url + path, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(path.endsWith('dry-run') ? 8000 : 30000),
+      headers: { 'content-type': 'application/json', ...(this.#server.apiKey ? { authorization: 'Bearer ' + this.#server.apiKey } : {}) },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(path + ' answered HTTP ' + res.status);
+    }
+    return obj(await res.json());
+  }
+
   async #get(path: string): Promise<Response> {
     const headers: Record<string, string> = this.#server.apiKey ? { authorization: `Bearer ${this.#server.apiKey}` } : {};
     const res = await fetch(this.#server.url + path, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error' });
@@ -330,6 +360,7 @@ export class NodeCollector {
     if (!Object.keys(info).length) return false;
     const s = this.state;
     s.specs = readSpecs(info);
+    this.backends = backendCatalog(info);
     const ram = parseFloat(String(info['Physical Memory'] ?? ''));
     if (Number.isFinite(ram)) s.ramTotal = ram;
     s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;

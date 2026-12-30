@@ -61,6 +61,12 @@ const steps: ((db: DatabaseSync) => void)[] = [
     db.exec(`CREATE TABLE inventory(id INTEGER PRIMARY KEY, node TEXT NOT NULL, t INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE INDEX inventory_node ON inventory(node, id DESC);`);
   },
+  (db) => {
+    db.exec(`CREATE TABLE backend_task(id INTEGER PRIMARY KEY AUTOINCREMENT, node TEXT NOT NULL,
+      t INTEGER NOT NULL, ended INTEGER, data TEXT NOT NULL);
+      CREATE INDEX backend_history ON backend_task(node, id DESC);
+      CREATE INDEX backend_pending ON backend_task(node) WHERE ended IS NULL;`);
+  },
 ];
 
 export const schemaVersion = steps.length;

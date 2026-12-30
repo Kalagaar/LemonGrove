@@ -228,7 +228,7 @@ function paintTimeline() {
 }
 
 function nodeView(n) {
-  $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><a class="btn" href="#history-${n.id}">History</a><span class="pill"></span></div>
+  $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div>${session.user?.role === 'admin' ? `<a class="btn" href="#backends-${n.id}">Backends</a>` : ''}<a class="btn" href="#history-${n.id}">History</a><span class="pill"></span></div>
     <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
     <div class="card about full" data-about></div>
     ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
@@ -316,7 +316,7 @@ function paintModels() {
   }).join('')}</tr>`).join('') || '<tr><td colspan="3" class="sub">No list read yet.</td></tr>';
 }
 
-const current = () => { const h = location.hash.slice(1); return { models: h === 'models', settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined, node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
+const current = () => { const h = location.hash.slice(1); return { models: h === 'models', settings: /^backends(-|$)/.test(h) && session.user?.role === 'admin' ? 'backends' : /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined, node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined }; };
 /** Rebuilds the page only when its structure changes; the figures are then updated in place. */
 function render() {
   if (!fleet) return;
@@ -336,10 +336,10 @@ function render() {
   }
   refreshHistory = undefined;
   const { models, node, settings } = current();
-  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const shape = settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
-    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings === 'backends' ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     drawn = shape;
     if (!settings && !models && !node) paintTimeline();
   }
@@ -430,6 +430,7 @@ async function start() {
   me.href = session.user ? '#settings-account' : '#login';
   me.title = session.user ? `${session.user.name}: your account` : 'Log in';
   me.setAttribute('aria-label', me.title);
+  $('#tobackends').hidden = session.user?.role !== 'admin';
   $('#tosettings').hidden = !session.user;
   try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
   const stream = new EventSource('api/stream');

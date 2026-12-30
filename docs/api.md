@@ -27,6 +27,8 @@ schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":
 | GET plan?node=ID&action=load&model=NAME | Administrator | Proposed command, side effects, warnings and required confirmation |
 | POST commands | Administrator | Send node, action, model, unloads, warnings and any required confirm from the preview. Check commands for the final result. |
 | GET settings | Administrator | Server configuration without API keys, notification status and recent changes |
+| GET settings/backends | Administrator | Per-server catalogs, active tasks and latest 100 history rows. Optional node filter for history. |
+| POST settings/backends/control | Administrator | Send numeric task id and action pause or cancel. Check the observed outcome in history. |
 | GET settings/management | Administrator | Servers with labels, monitoring profile, local policies, last ten inventory snapshots and update status, plus templates and cached release information |
 | POST settings/templates | Administrator | Send action save, name and source node, or action delete and name. Up to 50 unique names. |
 | POST settings/preview | Administrator | Send ids and operation. Returns token, expires and rows with effects, refusal or required confirmation. |
@@ -99,6 +101,8 @@ Use `POST settings/preview` with an array of 1–50 unique server IDs in `ids` a
 | required | requiredModels array of exact names |
 | maintenance | action start, schedule or end, with the same window fields as settings/maintenance |
 | model | action load, unload, pin or unpin and model name, maximum 10 servers |
+| backend | action install, update or uninstall, recipe and backend, maximum 10 servers |
+| backend | action compare, model and backends array of 2–3 distinct installed runtimes on one empty server |
 
 For example, preview `{"ids":["alfa","bravo"],"operation":"maintenance","action":"start","minutes":30}`.
 Review every row. Apply with `{"token":"<token from preview>"}` in the same session within two minutes.
@@ -107,3 +111,25 @@ invalidate previews. For production commands supply the server name at its origi
 `confirm`, using null for other rows. Configuration changes commit together. Model commands are
 checked individually before submission. Skipped servers are listed in the response. Poll the command
 history for final outcomes.
+
+## Backend operations
+
+Set `backendCommands` to true when editing a server to enable administration. Comparisons also
+require `commands`. Both `GET plan` and `POST commands` take an optional `backend` for a single
+load. The backend must be installed and selectable for the model. The same field works with
+bulk model loads.
+
+Example request bodies for `POST settings/preview` follow.
+
+```json
+{"ids":["alfa","bravo"],"operation":"backend","action":"install","recipe":"llamacpp","backend":"vulkan"}
+```
+
+```json
+{"ids":["alfa"],"operation":"backend","action":"compare","model":"chat","backends":["vulkan","cpu"]}
+```
+
+Submit the returned token via `settings/apply`. Read `settings/backends` for active tasks and
+history, including batch, actor, progress and terminal status. Comparisons return measurements
+in `results` with `duration` and `ttft` in milliseconds and nullable `tokens`. Check the task
+status before using results. A failed comparison may retain partial measurements.

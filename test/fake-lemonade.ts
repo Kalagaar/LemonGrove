@@ -30,6 +30,19 @@ export class FakeLemonade {
   gpuName = 'Radeon Test';
   /** Replaces parts of the system-info answer. */
   info: Record<string, unknown> = {};
+  jobs: Record<string, unknown>[] = [];
+  install: 'job' | 'manual' | 'success' | 'unchanged' = 'job';
+  runtimeOverride?: string;
+  testBackends() {
+    const backends = {
+      cpu: { state: 'installed', version: 'b3' }, vulkan: { state: 'installed', version: 'b3' },
+      rocm: { state: 'installable', version: 'b3' }, old: { state: 'update_available', version: 'b2' },
+      other: { state: 'update_required', version: 'b1' }, cuda: { state: 'unsupported' }, container: { state: 'action_required' },
+    };
+    this.info['recipes'] = { llamacpp: { selectable_backend: true, backends } };
+    this.onDisk = [{ id: 'chat', labels: ['chat'], size: 2, recipe: 'llamacpp' }];
+    return backends;
+  }
   gpuTotal = 64;
   gpus?: Record<string, unknown>[];
   ramTotal = 16;
@@ -67,6 +80,7 @@ export class FakeLemonade {
     if (path === '/metrics') { res.writeHead(200, { 'content-type': 'text/plain' }).end(this.#metrics()); return; }
     const recent = this.models.toSorted((a, b) => b.lastUse - a.lastUse)[0];
     const routes: Record<string, () => unknown> = {
+      '/v1/downloads': () => this.jobs,
       '/v1/health': () => ({ status: 'ok', version: this.version, models_generation: this.generation, max_models: Object.fromEntries(['llm', 'embedding', 'reranking', 'transcription'].map((t) => [t, this.places])), model_loaded: recent?.name ?? null, all_models_loaded: this.models.map((m) => ({ model_name: m.name, type: m.type, device: m.device ?? 'gpu', recipe: m.recipe ?? 'llamacpp', status: 'ready', pinned: m.pinned, is_busy: m.busy, last_use: m.lastUse, launch_command: m.launch ?? ['llama-server', '--ctx-size', String(m.ctx ?? 4096)], recipe_options: { ctx_size: m.ctx ?? 4096, ...m.options } })) }),
       '/v1/system-stats': () => ({ cpu_percent: this.stats.cpu, gpu_percent: this.stats.gpu, npu_percent: this.stats.npu, vram_gb: this.stats.vram, memory_gb: this.stats.ram, gpus: this.gpus ?? [{ name: this.gpuName, memory_total_gb: this.gpuTotal }] }),
       '/v1/stats': () => ({ live: { active_requests: 0, estimated_tokens_per_second: this.stats.tps } }),
@@ -81,6 +95,27 @@ export class FakeLemonade {
 
   async #order(path: string, body: any, key: string | undefined, send: (status: number, body: unknown) => void): Promise<void> {
     this.orders.push({ path, body });
+    if (path === '/v1/downloads/control') {
+      const job = this.jobs.find((j) => j['id'] === body.id);
+      if (!job) return send(404, {});
+      Object.assign(job, { running: false, status: body.action === 'pause' ? 'paused' : 'cancelled' });
+      return send(200, job);
+    }
+    if (path.startsWith('/v1/install') || path === '/v1/uninstall') {
+      const { backend, recipe } = body;
+      const entry = (this.info['recipes'] as any)?.[recipe]?.backends?.[backend];
+      if (!entry) return send(400, {});
+      if (path.endsWith('dry-run')) return send(200, { supported: true, version: 'b3', filename: backend + '.zip' });
+      if (path === '/v1/uninstall') entry.state = 'installable';
+      else if (this.install === 'manual') return send(200, { action: 'https://example.org/setup.html' });
+      else if (this.install === 'job') {
+        const job = { id: 'backend:' + recipe + ':' + backend, type: 'backend', running: true,
+          status: 'downloading', total_download_size: 1000, cumulative_bytes_downloaded: 200 };
+        this.jobs = [job];
+        return send(200, job);
+      } else if (this.install === 'success') Object.assign(entry, { state: 'installed', version: 'b3' });
+      return send(200, { status: 'success', recipe, backend });
+    }
     const name = body.model_name as string;
     const it = this.models.find((m) => m.name === name);
     if (path === '/v1/unload') {
@@ -106,7 +141,7 @@ export class FakeLemonade {
     }
     await new Promise((done) => setTimeout(done, this.loadMs));
     if (this.unloadable.has(name)) { this.models = []; return send(500, { error: { message: 'llama-server failed\n  to start', code: 'model_load_error' } }); }
-    this.models = [...this.models, model(name, { type, recipe: file.recipe ?? 'llamacpp', device: file.recipe === 'flm' ? 'npu' : 'gpu', pinned: body.pinned ?? file.recipe_options?.['pinned'] === true, lastUse: Date.now(), options: { llamacpp_backend: 'vulkan' } })];
+    this.models = [...this.models, model(name, { type, recipe: file.recipe ?? 'llamacpp', device: file.recipe === 'flm' ? 'npu' : 'gpu', pinned: body.pinned ?? file.recipe_options?.['pinned'] === true, lastUse: Date.now(), options: { llamacpp_backend: this.runtimeOverride ?? body.llamacpp_backend ?? 'vulkan' } })];
     send(200, { status: 'success', model_name: name });
   }
 

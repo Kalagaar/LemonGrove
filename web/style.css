@@ -170,3 +170,12 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .management [role=status]:empty{display:none}
 .management .acts{flex-wrap:wrap}
 .batch .entry{white-space:normal}
+.backends .entry{white-space:normal;font-size:14px}
+.backends .entry .sub{padding:4px 0}
+.backends p{margin:0}
+.backends [role=status]{color:var(--ink2)}
+.backends td:nth-child(3){min-width:145px}
+.backends td:last-child{min-width:130px}
+.backends progress{accent-color:var(--accink);max-width:100%}
+.backends .entry table td{white-space:nowrap;min-width:95px}
+.backends .entry table td:first-child{min-width:150px}

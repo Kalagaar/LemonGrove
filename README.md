@@ -25,6 +25,7 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **Operations** with console health, storage, collector failures, delivery history and guarded retries.
 - **Performance** with comparable chat benchmarks, scheduled synthetic checks, anomaly alerts and P95/P99 metrics.
 - **Fleet management** with groups, tags, reusable templates, configuration comparisons, bulk actions and inventory history.
+- **Backends** with install, update and removal across servers, progress, history and comparative benchmarks.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -150,11 +151,11 @@ capacity require manual review. Other resident models block automatic loads unle
 the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
 including pinned ones. Checks and commands are separate requests. External changes can race them.
 
-## Upgrading to 0.4.0
+## Upgrading to 0.5.0
 
 Keep a verified copy of your current database before upgrading. Lemon Grove uses SQLite
 `user_version` to apply pending migrations in a single transaction on startup. It upgrades
-unversioned, 0.2 and 0.3 databases automatically to schema version 4 and refuses newer, unsupported schema versions. A migration
+unversioned, 0.2, 0.3 and 0.4 databases automatically to schema version 5 and refuses newer, unsupported schema versions. A migration
 failure rolls back the transaction and stops startup. To roll back the release, use the previous
 application with the pre-upgrade copy. See the [release notes](CHANGELOG.md).
 
@@ -390,6 +391,59 @@ Failed deliveries are retried while relevant, after 1, 2, 4, 8 and then 15 minut
 Retry deadlines survive restarts. Explicitly changing the notification mode resets pending retry delays.
 Successful openings survive restarts. A lost acknowledgement can cause a repeat.
 Removing a server or deselecting a rule drops its incident without claiming a recovery.
+
+## Backend management
+
+Open **Backends** in the top navigation or on a server page. Administrators can filter the
+catalog by server, group, tag, runtime and state. A runtime is a recipe and backend pair such
+as `llamacpp:vulkan`. The catalog comes from Lemonade's
+[system information](https://github.com/lemonade-sdk/lemonade/blob/v2026.52.0/docs/api/lemonade.md#get-v1system-info).
+The console reads it on connection, on model or version changes and about every five minutes.
+Refresh reads the latest console snapshot. Review **Requirements** for manual host setup.
+Driver, kernel and container runtime installation remain host operations.
+
+### Install, update or uninstall
+
+1. Under **Settings → Servers → Edit** enable **Allow backend installation, updates and removal**.
+   This permission starts off and resets on restore or a change to the server's identity, key or production use.
+   Keep the server API key on the console host and use a trusted network and HTTPS. Backend packages
+   run on the target machine. Check the publisher and tier before confirming.
+2. Choose a row action, or filter by runtime, choose the bulk action and select up to ten servers.
+   Review the effects and refusals. Type each required production server name.
+3. Confirm and check **Backend history**. Each server runs independently. **Submitted** means work
+   has started. Completion requires a fresh catalog check. Keep other clients from starting models
+   during changes. Lemonade can unload models during removal.
+
+The console uses the [Lemonade backend API](https://github.com/lemonade-sdk/lemonade/blob/v2026.52.0/docs/api/lemonade.md#post-v1install).
+The server must support the download job list. Native packages use the experimental dry run where
+available. An asset preview does not guarantee availability. The console leaves sources and hardware
+checks under Lemonade's control. It blocks changes in maintenance, concurrent backend downloads and
+updates or removals with resident models of the same recipe. Existing production traffic and jobs
+started outside the console can race these checks.
+
+Pause or cancel a running download in **Backend history**. To retry a paused download, preview the
+operation again. Lemonade owns the job even when the browser closes. On restart the console resumes
+monitoring known downloads for up to two hours from submission. It never replays commands. Inspect
+the target server before retrying interrupted or unverified operations. History keeps the actor,
+timestamps, versions and results according to the console's retention setting. The page shows the
+latest 100 records, optionally filtered by server.
+
+### Compare backends on one server
+
+Use an idle test server with no resident or required models, no scheduled synthetic checks and no
+external traffic. Enable both model commands and backend management. Choose a downloaded chat model
+and two or three up-to-date installed backends with a selectable recipe. Preview and confirm.
+The console loads each backend in turn, checks which backend actually runs, sends the same fixed
+benchmark prompt and unloads the test model. It leaves saved model options alone. When the runtime
+or an idle model cannot be verified it stops and may leave the model loaded for manual review.
+
+Compare first-token latency, request time, reported output tokens and output tokens per second
+including time to first token. Loading time is excluded. Each row represents one request, so repeat
+the comparison before drawing conclusions. A missing token count leaves throughput blank.
+
+For everyday use, **Load a model → Backend** selects an installed backend for that load only.
+The default uses Lemonade's normal selection. Lemonade itself can fetch runtime files on model
+load even when explicit backend management is disabled. Enforce download policy on the host.
 
 ## Commands
 

@@ -10,8 +10,9 @@ import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
 
-const test = base.extend({
-  page: async ({ page }, use, info) => {
+const test = base.extend<{ backendLab: boolean }>({
+  backendLab: [false, { option: true }],
+  page: async ({ page, backendLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -22,6 +23,12 @@ const test = base.extend({
     const config = parseConfig({ servers: [{ id: 'alpha', name: 'Alpha', url: await fake.start(), requiredModels: ['chat'] }] });
     fake.models = [model('assistant', { pinned: true })];
     config.servers[0]!.commands = true;
+    if (backendLab) {
+      fake.testBackends();
+      fake.models = [];
+      config.servers[0]!.requiredModels = [];
+      config.servers[0]!.backendCommands = true;
+    }
     const store = new Store(info.outputPath('fleet.db'));
     const fleet = new Fleet(config, store);
     const settings = new Settings(store, fleet, config, {
@@ -217,4 +224,45 @@ test('fleet management previews, filters, compares and reapplies a template', as
   await page.getByLabel('Filter by group').selectOption('Lab');
   await page.getByLabel('Filter by tag').selectOption('gpu');
   await expect(page.locator('[data-node="alpha"]')).toBeVisible();
+});
+
+test.describe('Backend lab', () => {
+  test.use({ backendLab: true });
+
+  test('bulk install preview, download control and persistent history on mobile', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('link', { name: 'Backends' }).click();
+    await page.getByRole('combobox', { name: 'Runtime' }).selectOption('llamacpp:rocm');
+    await page.getByLabel('Select eligible').check();
+    await page.getByRole('button', { name: 'Preview selected (1)' }).click();
+    await expect(page.getByRole('dialog')).toContainText('rocm.zip');
+    await page.getByRole('button', { name: 'Confirm changes' }).click();
+    await expect(page.getByText(/20% ·/)).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await expect(page.getByText('cancelled', { exact: true })).toBeVisible({ timeout: 10000 });
+    await page.reload();
+    await expect(page.getByText('cancelled', { exact: true })).toBeVisible();
+    expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390);
+  });
+
+  test('compares runtimes then selects one in the normal load dialog', async ({ page }) => {
+    await page.getByRole('link', { name: 'Alpha', exact: true }).click();
+    await page.getByRole('main').getByRole('link', { name: 'Backends' }).click();
+    await page.getByRole('checkbox', { name: 'cpu', exact: true }).check();
+    await page.getByRole('checkbox', { name: 'vulkan', exact: true }).check();
+    await page.getByRole('button', { name: 'Preview comparison' }).click();
+    await page.getByRole('button', { name: 'Confirm changes' }).click();
+    const results = page.getByRole('table', { name: 'Comparison results' });
+    await expect(results).toContainText('cpu · b3');
+    await expect(results).toContainText('vulkan · b3');
+    await page.getByRole('link', { name: 'Fleet', exact: true }).click();
+    await page.getByRole('link', { name: 'Alpha', exact: true }).click();
+    await page.getByRole('button', { name: 'Load a model' }).click();
+    await page.getByRole('combobox', { name: /Model/ }).selectOption('chat');
+    await page.getByRole('combobox', { name: 'Backend' }).selectOption('cpu');
+    await expect(page.getByRole('dialog')).toContainText('llamacpp:cpu');
+    await page.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
 });

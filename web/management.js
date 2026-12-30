@@ -55,7 +55,7 @@ function fields(operation, templates) {
     <label>Note<input name="note" maxlength="120"></label>`;
 }
 
-function review(dialog, { rows, token, expires }, title, done) {
+export function review(dialog, { rows, token, expires }, title, done) {
   const d = dialog(`<form class="fields batch"><h2>${esc(title)}</h2><span class="sub">Preview expires at ${when(expires)}.</span>
     ${rows.map((r, i) => `<div class="entry"><b>${esc(r.name)}</b>${r.refusal ? `<p class="bad">Skipped · ${esc(r.refusal)}</p>` :
       r.effects.map((effect) => `<div>${esc(effect)}</div>`).join('') || '<div>No changes</div>'}

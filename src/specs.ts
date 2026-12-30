@@ -50,9 +50,31 @@ export function engineVersion(recipe: string, raw: unknown): string | null {
 
 export function readEngines(recipes: unknown): Engine[] {
   return Object.entries(obj(recipes)).flatMap(([recipe, r]) => Object.entries(obj(obj(r)['backends']))
-    .filter(([, b]) => ['installed', 'update_required'].includes(obj(b)['state']))
-    .map(([backend, b]): Engine => ({ recipe, backend, name: engineName(recipe), on: backendName(backend), version: engineVersion(recipe, obj(b)['version']), updateNeeded: obj(b)['state'] === 'update_required' })));
+    .filter(([, b]) => ['installed', 'update_required', 'update_available'].includes(obj(b)['state']))
+    .map(([backend, b]): Engine => ({ recipe, backend, name: engineName(recipe), on: backendName(backend), version: engineVersion(recipe, obj(b)['version']), updateNeeded: obj(b)['state'] !== 'installed' })));
 }
+
+const states = ['installed', 'installable', 'update_available', 'update_required', 'action_required', 'unsupported'];
+const identifier = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+
+/** Separate admin catalog. Never forward provider credentials or arbitrary server configuration. */
+export function backendCatalog(info: unknown) {
+  const root = obj(info);
+  const items = Object.entries(obj(root['recipes'])).flatMap(([recipe, value]) => {
+    if (!identifier.test(recipe) || recipe === 'cloud') return [];
+    const r = obj(value);
+    return Object.entries(obj(r['backends'])).flatMap(([backend, raw]) => {
+      const b = obj(raw), state = str(b['state']);
+      if (!identifier.test(backend) || backend === 'cloud' || !state || !states.includes(state)) return [];
+      return [{ recipe, backend, state, version: engineVersion(recipe, b['version']),
+        selectable: r['selectable_backend'] === true || (r['selectable_backend'] == null && ['llamacpp', 'whispercpp'].includes(recipe)),
+        tier: str(b['tier']), format: str(b['format']), publisher: str(b['publisher']),
+        message: str(b['message'])?.slice(0, 500) ?? null, action: state === 'action_required' ? str(b['action'])?.slice(0, 500) : undefined }];
+    });
+  });
+  return { items, blocked: root['no_fetch_executables'] === true || root['offline'] === true };
+}
+export type Backend = ReturnType<typeof backendCatalog>['items'][number];
 
 export function readSpecs(info: unknown): Specs {
   const i = obj(info);
@@ -74,10 +96,10 @@ export function readSpecs(info: unknown): Specs {
 }
 
 /** The installed engine a loaded model runs on. Its program's path is the surest sign, then the option it was loaded with. */
-export function engineOf(engines: Engine[], recipe: string, launch: string[], option: unknown): Engine | null {
+export function engineOf<T extends Pick<Engine, 'recipe' | 'backend'>>(engines: T[], recipe: string, launch: string[], option: unknown, inferSingle = true): T | null {
   const own = engines.filter((e) => e.recipe === recipe);
   const parts = (launch[0] ?? '').split(/[\\/]/);
   const folder = parts[parts.indexOf(recipe) + 1] ?? '';
   const byPath = parts.includes(recipe) ? own.find((e) => folder === e.backend || folder.startsWith(`${e.backend}-`)) : undefined;
-  return byPath ?? own.find((e) => e.backend === option) ?? (own.length === 1 ? own[0]! : null);
+  return byPath ?? own.find((e) => e.backend === option) ?? (inferSingle && own.length === 1 ? own[0]! : null);
 }

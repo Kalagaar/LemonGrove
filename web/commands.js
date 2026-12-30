@@ -11,7 +11,7 @@ const YES = { load: 'Load', unload: 'Unload', pin: 'Pin in memory', unpin: 'Unpi
 /** Tells what a command would do, as the server is now, and sends it only after a yes to exactly that. */
 export async function commandDialog(node, action, model, done) {
   const d = dialog(`<form class="fields" autocomplete="off"><h2>${TITLE[action]} ${esc(node.name)}</h2>
-    ${action === 'load' ? '<label>Model<select name="model" required><option value="">Reading the list…</option></select><span class="sub">Only models already on this server’s disk: nothing is downloaded.</span></label>' : `<p class="who"><b>${esc(model)}</b></p>`}
+    ${action === 'load' ? '<label>Model<select name="model" required><option value="">Reading the list…</option></select><span class="sub">Only models already on disk. Lemonade may fetch a runtime on load.</span></label><label>Backend<select name="backend"><option value="">Server default</option></select></label>' : `<p class="who"><b>${esc(model)}</b></p>`}
     <div class="plan" aria-live="polite"></div>
     ${action === 'load' ? '<label class="line"><input type="checkbox" name="pinned"> Pin it: Lemonade does not unload it by itself</label>' : ''}
     <label data-confirm hidden><span>Type <b>${esc(node.name)}</b> to confirm: ${esc(node.production ?? '')} depends on this server</span><input name="confirm" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
@@ -21,7 +21,7 @@ export async function commandDialog(node, action, model, done) {
   const box = $('.plan', d);
   const yes = $('[data-yes]', d);
   const said = $('.said', d);
-  const { model: list, pinned, confirm } = form.elements;
+  const { model: list, pinned, confirm, backend } = form.elements;
   let plan = null;
   let asked = 0;
   const ready = () => { yes.disabled = !plan || plan.refusal !== null || (plan.confirm !== null && confirm.value.trim() !== plan.confirm); };
@@ -33,7 +33,7 @@ export async function commandDialog(node, action, model, done) {
     if (!name) { box.innerHTML = ''; return; }
     box.innerHTML = '<p class="sub">Looking at the server…</p>';
     let found;
-    try { found = await send('GET', `api/plan?${new URLSearchParams({ node: node.id, action, model: name })}`); } catch (e) { found = { refusal: e.message, effects: [], warnings: [], confirm: null }; }
+    try { found = await send('GET', `api/plan?${new URLSearchParams({ node: node.id, action, model: name, backend: backend?.value ?? '' })}`); } catch (e) { found = { refusal: e.message, effects: [], warnings: [], confirm: null }; }
     if (mine !== asked) return; // another model was chosen meanwhile
     plan = found;
     const lines = (items, ic) => items.map((x) => `<li>${icon(ic)}<span>${esc(x)}</span></li>`).join('');
@@ -48,7 +48,7 @@ export async function commandDialog(node, action, model, done) {
     yes.disabled = true;
     said.textContent = '';
     try {
-      await send('POST', 'api/commands', { node: node.id, action, model: plan.model, unloads: plan.unloads, warnings: plan.warnings, confirm: confirm.value.trim(), ...(pinned && { pinned: pinned.checked }) });
+      await send('POST', 'api/commands', { node: node.id, action, model: plan.model, backend: plan.backend, unloads: plan.unloads, warnings: plan.warnings, confirm: confirm.value.trim(), ...(pinned && { pinned: pinned.checked }) });
     } catch (err) {
       await look();
       said.textContent = `▲ ${err.message}`;
@@ -63,6 +63,12 @@ export async function commandDialog(node, action, model, done) {
   const other = models.filter((m) => !TYPES.some(([t]) => t === m.type));
   const group = (label, items) => (items.length ? `<optgroup label="${label}">${items.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${m.sizeGb === null ? '' : ` (${m.sizeGb.toFixed(1)} GB)`}</option>`).join('')}</optgroup>` : '');
   list.innerHTML = `<option value="">${models.length ? 'Choose a model' : 'No other model on its disk'}</option>${TYPES.map(([t, label]) => group(label, models.filter((m) => m.type === t))).join('')}${group('Other', other)}`;
-  list.onchange = () => { pinned.checked = models.find((m) => m.name === list.value)?.pinned ?? false; void look(); };
+  list.onchange = () => {
+    const choice = models.find((m) => m.name === list.value);
+    pinned.checked = choice?.pinned ?? false;
+    backend.replaceChildren(new Option('Server default', ''), ...(choice?.backends ?? []).map((b) => new Option(b, b)));
+    void look();
+  };
+  backend.onchange = look;
   list.focus();
 }

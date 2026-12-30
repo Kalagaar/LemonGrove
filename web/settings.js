@@ -1,3 +1,4 @@
+import { backendView } from './backends.js';
 import { managementView } from './management.js';
 import { channelList, editChannel } from './channels.js';
 import { operations } from './operations.js';
@@ -8,7 +9,7 @@ import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['backends', 'Backends', 'engine'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -48,7 +49,7 @@ function serversSection(fleet) {
     const n = live(s.id);
     return `<li data-id="${s.id}">${icon(s.machine ?? 'unknown', (MACHINES.find(([k]) => k === (s.machine ?? '')) ?? MACHINES[0])[1])}
       <div class="who"><b>${esc(s.name)}</b><span class="sub">${esc(s.url)}</span>${s.requiredModels?.length ? `<span class="sub">Required: ${esc(s.requiredModels.join(', '))}</span>` : ''}</div>
-      <div class="sub tags">${s.production ? `<span>${icon('production', 'Production')} ${esc(s.production)}</span>` : ''}${s.key === 'none' ? '' : `<span>${icon('key', 'API key')} ${s.key === 'saved' ? 'key saved' : 'key from the environment'}</span>`}${s.commands ? `<span>${icon('play', 'Commands')} commands on</span>` : ''}</div>
+      <div class="sub tags">${s.production ? `<span>${icon('production', 'Production')} ${esc(s.production)}</span>` : ''}${s.key === 'none' ? '' : `<span>${icon('key', 'API key')} ${s.key === 'saved' ? 'key saved' : 'key from the environment'}</span>`}${s.backendCommands ? '<span>backend management on</span>' : ''}${s.commands ? `<span>${icon('play', 'Commands')} commands on</span>` : ''}</div>
       <span class="pill ${n?.online ? 'ok' : 'off'}" data-live>${n?.online ? '● Online' : '○ Offline'}</span>
       <div class="acts"><button class="btn sq" data-up aria-label="Move ${esc(s.name)} up" title="Move up"${i ? '' : ' disabled'}>${icon('up')}</button><button class="btn sq" data-down aria-label="Move ${esc(s.name)} down" title="Move down"${i < data.servers.length - 1 ? '' : ' disabled'}>${icon('down')}</button><button class="btn" data-edit>Edit</button><button class="btn" data-remove>Remove</button></div></li>`;
   }).join('');
@@ -252,6 +253,7 @@ function draw() {
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
   if (section === 'maintenance') { drawMaintenance(box); return; }
   if (section === 'operations') { operations(box, data.notifications.channels, ask); return; }
+  if (section === 'backends') { void backendView(box, ask, dialog, location.hash.startsWith('#backends-') ? location.hash.slice(10) : ''); return; }
   if (section === 'management') { void managementView(box, ask, dialog); return; }
   if (section === 'performance') { void performanceView(box, data.servers, ask, dialog); return; }
   if (section === 'account') { box.innerHTML = accountSection(); drawAccount(); return; }
@@ -336,7 +338,9 @@ function edit(s) {
       <span class="sub">One name per line, case-sensitive. Set up optional recovery under Alerts. Changing the list, address, key or production setting turns recovery off.</span>
       <select aria-label="Add a required model" data-suggest hidden><option value="">Add from this server…</option></select>
     </div>
-    <div class="fields tight"><label class="line"><input type="checkbox" name="commands"${s?.commands ? ' checked' : ''}> Let administrators load, unload and pin models from here</label><span class="sub">Off, this console only reads the server.</span></div>
+    <div class="fields tight"><label class="line"><input type="checkbox" name="commands"${s?.commands ? ' checked' : ''}> Let administrators load, unload and pin models from here</label><span class="sub">Required for loading models and running benchmarks.</span></div>
+    <div class="fields tight"><label class="line"><input type="checkbox" name="backendCommands"${s?.backendCommands ? ' checked' : ''}> Allow backend installation, updates and removal</label>
+      <span class="sub">Administrator access only. Changing name, address, key or production use resets this permission.</span></div>
     <label>API key<input name="apiKey" type="password" maxlength="500" autocomplete="new-password" placeholder="${s && s.key !== 'none' ? 'Saved. Leave empty to keep it' : 'Only if the server asks for one'}">${s && s.key !== 'none' ? '<span class="sub">With a new address the key must be written again.</span>' : ''}</label>
     ${s && s.key !== 'none' ? '<label class="line"><input type="checkbox" name="removeKey"> Remove the saved key</label>' : ''}
     <p class="said" role="status"></p>
@@ -362,7 +366,7 @@ function edit(s) {
       select.value = '';
     };
   }
-  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, group: form.elements.group.value, tags: form.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean), production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
+  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, group: form.elements.group.value, tags: form.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean), production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, backendCommands: form.elements.backendCommands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
   $('[data-test]', d).onclick = async (e) => {
     if (!form.elements.url.reportValidity()) return;
     e.target.disabled = true;
