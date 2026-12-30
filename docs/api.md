@@ -142,12 +142,20 @@ Read actions are `library` (items and free bytes), `jobs` (model jobs only), `ac
 (audit and watcher status), `summary` (historical comparisons) and `inspect` (managed
 routes, transfer progress, audit and comparisons). Paths and API keys are excluded.
 
+With [storage bindings](storage-agent.md), `storage` returns the agent inventory and
+availability, and `cachePlan` accepts a model and returns the route, repository size, free
+space, required bytes and revision. Inspection includes agent data when available.
+
 Other actions require `model` and `confirm` equal to the server name.
 
 - `pull` requires the reviewed catalog `size` in GB and `volume` (configured ID or null).
 - `pause` and `cancel` require `volume` and the active model `job` ID.
 - `move` requires `target` (local or shared), source `bytes` and `existing` destination
   bytes or null from inspection. A started response is asynchronous. Follow the audit.
+- `read` measures bounded sequential and random reads for a mapped checkpoint.
+- `switch` requires the reviewed `revision` and opposite `target` (local or shared).
+  Follow progress with `inspect`. An unresolved switch blocks console file writes across all
+  servers. Follow [manual recovery](storage-agent.md#unconfirmed-switches) if status cannot be verified.
 - `benchmark` requires `location` (local or shared) and an execution `profile` label of up
   to 64 characters. It runs one benchmark and returns a measurement.
 

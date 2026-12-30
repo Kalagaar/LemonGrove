@@ -5,6 +5,7 @@ import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
 import { Management } from './management.ts';
+import { bindings } from './agent-client.ts';
 import { Models } from './models.ts';
 import { parseRoutes } from './placement.ts';
 import { Probes } from './probes.ts';
@@ -87,7 +88,9 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const management = new Management(fleet, settings, commands);
   const probes = new Probes(fleet);
   const manifest = process.env['LEMON_GROVE_PLACEMENT'];
-  const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : []);
+  const agents = process.env['LEMON_GROVE_AGENTS'];
+  const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [],
+    agents ? bindings(JSON.parse(readFileSync(agents, 'utf8'))) : undefined);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
   const mayLook = (v: Visitor | null): boolean => access.openView || (v !== null && !v.mustChange);

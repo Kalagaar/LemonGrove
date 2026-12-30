@@ -285,3 +285,32 @@ test('model tools distinguish declared storage, missing routes and idle chat mea
   await expect(tools.getByRole('cell', { name: 'Layered MoE' })).toBeVisible();
   await expect(tools).toContainText('Insufficient matching measurements');
 });
+
+test('storage distinguishes scoped memory and repository links without granting actions', async ({ page }) => {
+  let malformed = false;
+  await page.route('**/api/settings/models', async route => {
+    const action = route.request().postDataJSON().action;
+    if (!['storage','inspect'].includes(action)) return route.continue();
+    await route.fulfill({ json: { storage: [], audit: [], comparisons: [], agent: {
+      ...(malformed ? { reads: 'false', moves: 1 } : {}),
+      memory: { scope: 'container', total: 8e9, free: 2e9, available: 4e9 }, platform: 'linux',
+      volume: 'pool', local: { free: 1e9 }, shared: { free: 5e9 }, at: Date.now(),
+      entries: [{ repo: 'models--team--chat', location: 'shared', linked: true }],
+      models: [{ repo: 'models--team--chat', model: 'chat', location: 'shared' }],
+    } } });
+  });
+  await page.getByRole('link', { name: 'Models', exact: true }).click();
+  const tools = page.locator('#model-tools');
+  await tools.getByRole('button', { name: 'Storage', exact: true }).click();
+  await expect(tools).toContainText('container · 4.00 GB available');
+  await expect(tools.getByRole('row').filter({ hasText: 'models--team--chat' })).toContainText('Link');
+  await tools.getByRole('button', { name: 'Distribution' }).click();
+  await expect(tools.getByRole('button', { name: 'Test reads' })).toBeDisabled();
+  await expect(tools.getByRole('button', { name: 'Review switch' })).toBeDisabled();
+  malformed = true;
+  await tools.getByRole('button', { name: 'Storage', exact: true }).click();
+  await expect(tools).toContainText('container · 4.00 GB available');
+  await tools.getByRole('button', { name: 'Distribution' }).click();
+  await expect(tools.getByRole('button', { name: 'Test reads' })).toBeDisabled();
+  await expect(tools.getByRole('button', { name: 'Review switch' })).toBeDisabled();
+});

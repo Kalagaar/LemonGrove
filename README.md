@@ -155,12 +155,19 @@ including pinned ones. Checks and commands are separate requests. External chang
 
 Administrators can search the server catalog, download registered models, monitor jobs and
 compare inference on shared and local storage in **Models**. File switching is optional and
-requires operator-managed mounts and a placement manifest. The model stays available at
-the original location. See [setup, safeguards and benchmark methodology](docs/model-placement.md).
+supports [managed single-file routes](docs/model-placement.md) and an optional
+[storage agent](docs/storage-agent.md) for repository views. The agent reports local and
+shared locations, scoped memory, read performance and available I/O counters. A separate
+repository allowlist can restrict downloads even without an agent.
 
 For llama.cpp chat models the load dialog accepts temporary context and parallel request
 overrides. The preview shows the values and the extra memory risk. Leaving them empty
 preserves the server defaults.
+
+## Upgrading to 0.7.0
+
+Version 0.7.0 keeps schema 6. Existing installations require no agent, extra mounts or new permissions.
+Read the [storage guide](docs/storage-agent.md) before enabling repository operations.
 
 ## Upgrading to 0.6.0
 

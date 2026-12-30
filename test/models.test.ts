@@ -60,7 +60,10 @@ test('model catalog, job transport and placement benchmark work through the coll
   const store = new Store(':memory:');
   const fleet = new Fleet(config, store);
   t.after(async () => { await fleet.drain(); store.close(); });
-  const service = new Models(fleet, new Probes(fleet), []);
+  let rx = 10;
+  const service = new Models(fleet, new Probes(fleet), [], [{ node: 'alpha', url: 'http://localhost', repositories: ['org/away'],
+    call: async action => (action === 'inventory' ? { ...inventoryReply(), models: [{ ...inventoryReply().models[0], location: 'local' }] } :
+      { location: 'local', sha256: 'a'.repeat(64), counters: { rx: rx += 10, faults: null, disk: 1 } }) as never }]);
   const n = fleet.nodes[0]!;
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -71,7 +74,7 @@ test('model catalog, job transport and placement benchmark work through the coll
     ] });
     if (path.startsWith('/v1/models')) return Response.json({ data: [
       { id: 'chat', downloaded: true, recipe: 'strata', size: 2 },
-      { id: 'away', downloaded: false, recipe: 'llamacpp', size: 1 },
+      { id: 'away', downloaded: false, recipe: 'llamacpp', size: 1, checkpoint: 'org/away:q4' },
       { id: 'user.x', downloaded: false, recipe: 'llamacpp', size: 1 },
     ] });
     if (path === '/v1/system-info') return Response.json({ model_storage: { free_bytes: 10e9 } });
@@ -93,7 +96,9 @@ test('model catalog, job transport and placement benchmark work through the coll
   assert.ok(calls.includes('/v1/models?show_all=true'));
   await request({ action: 'pull', model: 'away', size: 1 });
   const probe = { action: 'benchmark', model: 'chat', location: 'local', profile: 'Layered MoE' };
+  await assert.rejects(request({ ...probe, location: 'shared' }),/mapping changed/);
   await request(probe);
+  assert.deepEqual(store.modelOperations('alpha')[0]?.data.io,{ rx: 10, faults: null, disk: null });
   assert.equal(store.modelOperations('alpha')[0]?.data.tokens, 64);
   await assert.rejects(request(probe), /last minute/);
   assert.equal(calls.filter(p => p === '/v1/chat/completions').length, 1);
@@ -191,4 +196,88 @@ test('replacing a server at the same ID invalidates historical placement advice'
   assert.match(JSON.stringify(await summary('http://localhost')), /fastest/);
   fleet.configure([{ ...config.servers[0]!, url: 'http://localhost:9000' }], 2);
   assert.doesNotMatch(JSON.stringify(await summary('http://localhost:9000')), /fastest/);
+});
+
+test('repository policy checks every checkpoint and refuses stale eligibility at pull time', async t => {
+  const { repositories, bindings } = await import('../src/agent-client.ts');
+  assert.deepEqual(repositories({ checkpoints: { main: 'org/chat:q4', vision: 'org/eyes' } }), ['org/chat','org/eyes']);
+  assert.deepEqual(repositories({ checkpoint: '/local/private' }), []);
+  assert.deepEqual(repositories({ checkpoint: 'org/eyes', checkpoints: { main: 'org/chat' } }), ['org/chat','org/eyes']);
+  assert.deepEqual(repositories({ checkpoints: { main: 'org/chat', extra: null } }), []);
+  const url = 'http://localhost';
+  const store = new Store(':memory:');
+  const fleet = new Fleet(parseConfig({ servers: [{ id: 'alpha', name: 'Alpha', url }] }),store);
+  t.after(async () => { await fleet.drain(); store.close(); });
+  const n = fleet.nodes[0]!;
+  Object.defineProperties(n,{ fresh: { value: true }, modelDownloads: { value: true } });
+  const service = new Models(fleet,new Probes(fleet),[],bindings([{ node: 'alpha', url, repositories: ['org/chat'] }]));
+  let allowed = true;
+  n.modelLibrary = async () => [{ name: 'chat', type: 'llm', size: 2, recipe: 'llamacpp', installed: false,
+    pinned: false, eligible: true, repositories: allowed ? ['org/chat'] : ['org/chat','org/eyes'] }];
+  n.storageFree = async () => 10e9;
+  n.downloads = async () => [];
+  const input = { node: 'alpha', model: 'chat', confirm: 'Alpha', url, volume: n.modelVolume, size: 2 };
+  const library = async () => (await service.request({ ...input, action: 'library' },'admin') as {items: {eligible:boolean}[]}).items[0]!.eligible;
+  assert(await library());
+  allowed = false;
+  assert(!await library());
+  await assert.rejects(service.request({ ...input, action: 'pull' },'admin'), /catalog|policy/);
+});
+
+function inventoryReply() {
+  return { node: 'alpha', kind: 'direct', at: Date.now(), platform: 'linux', volume: 'pool',
+    memory: { scope: 'container', total: 1e9, free: 1e8, available: null }, local: null,
+    shared: { type: 1, total: 1e11, free: 1e10 }, entries: [] as object[], truncated: false,
+    models: [{ model: 'chat', repo: 'models--org--chat', location: 'shared', sha256: 'a'.repeat(64) }] };
+}
+
+test('inventory projects known fields and rejects linked, mapped, mixed and ambiguous pulls', async t => {
+  const url = 'http://localhost', node = 'alpha';
+  const store = new Store(':memory:');
+  const fleet = new Fleet(parseConfig({ servers: [{ id: node, name: 'Alpha', url }] }),store);
+  t.after(async () => { await fleet.drain(); store.close(); });
+  const n = fleet.nodes[0]!;
+  Object.defineProperties(n,{ fresh: { value: true }, modelDownloads: { value: true } });
+  const report = { ...inventoryReply(), reads: 'false', moves: 1, privatePath: 'not-for-ui' };
+  const service = new Models(fleet,new Probes(fleet),[],[{ node,url,repositories: ['org/away','org/chat'],
+    call: async () => report as never }]);
+  const input = { node, url, model: 'away', size: 2, confirm: 'Alpha', volume: null };
+  const result = await service.request({ ...input, action: 'storage' },'admin') as {agent: Record<string,unknown>};
+  assert.equal(result.agent.reads,false);
+  assert.equal(result.agent.moves,false);
+  assert(!JSON.stringify(result).includes('not-for-ui'));
+  let name = 'org/chat';
+  n.modelLibrary = async () => [{ name: 'away', type: 'llm', size: 2, recipe: 'llamacpp', installed: false,
+    pinned: false, eligible: true, repositories: [name] }];
+  n.storageFree = async () => 10e9;
+  n.downloads = async () => [];
+  const pull = () => service.request({ ...input, action: 'pull' },'admin');
+  await assert.rejects(pull(),/policy/);
+  name = 'org/away';
+  report.entries = [{ repo: 'models--org--away', linked: true, location: 'shared' }];
+  await assert.rejects(pull(),/policy/);
+  report.entries = [];
+  report.kind = 'view';
+  await assert.rejects(pull(),/policy/);
+  report.kind = 'direct';
+  report.truncated = true;
+  await assert.rejects(pull(),/policy/);
+});
+
+test('a watched job blocks a second writer on the same volume even before the peer lists it', async t => {
+  const store = new Store(':memory:');
+  const config = parseConfig({ servers: [{ id: 'alpha', url: 'http://localhost' },
+    { id: 'bravo', name: 'Bravo', url: 'http://localhost:9000' }] });
+  for (const server of config.servers) Object.assign(server,{ modelDownloads: true, modelVolume: 'pool' });
+  const fleet = new Fleet(config,store);
+  t.after(async () => { await fleet.drain(); store.close(); });
+  for (const n of fleet.nodes) {
+    Object.defineProperty(n,'fresh',{ value: true });
+    n.downloads = async () => [];
+    n.modelLibrary = async () => [];
+  }
+  store.modelOperation('alpha','pull','chat','Ada',{ status: 'downloading', job: '1', target: fleet.nodes[0]!.endpointId });
+  const service = new Models(fleet,new Probes(fleet),[]);
+  await assert.rejects(service.request({ action: 'pull', node: 'bravo', url: 'http://localhost:9000',
+    model: 'chat', volume: 'pool', confirm: 'Bravo' },'Ada'),/previous download|verification/);
 });

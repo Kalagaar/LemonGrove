@@ -40,7 +40,8 @@ export async function modelTools(root, fleet) {
       try {
         const answer = await api(s, action, { ...data, confirm: dialog.querySelector('input').value });
         status.textContent = action === 'benchmark' ? 'Measured in ' + Math.round(answer.duration) + ' ms' :
-          action === 'move' ? 'Checking files. Follow progress in Distribution.' : 'Server job · ' + answer.status;
+          action === 'read' ? answer.mbps.toFixed(1) + ' MB/s · random p95 ' + answer.p95ms.toFixed(2) + ' ms' :
+          action === 'move' || action === 'switch' ? 'Checking files. Follow progress in Distribution.' : 'Server job · ' + answer.status;
         if (action === 'pull') {
           tab = 'Downloads';
           for (const b of root.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
@@ -80,7 +81,7 @@ export async function modelTools(root, fleet) {
           <div class="sub">${advice(comparisons, m.name, streaming)}</div></td>
           <td>${esc(m.recipe ?? '—')}${streaming ? '<div class="sub">Storage streaming capable</div>' : ''}</td>
           <td>${m.size == null ? '—' : m.size + ' GB'}</td><td>${on ? 'Loaded' : m.installed ? 'Installed' : 'Available'}${!on && m.pinned ? ' · saved pin' : ''}</td>
-          <td>${m.installed ? button('Placement', 'placement', m.i) + (on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : 'Manual'}</td></tr>`;
+          <td>${m.installed ? button('Placement', 'placement', m.i) + (on && m.type === 'llm' ? button('Compare', 'compare', m.i) : '') : m.eligible ? button('Download', 'pull', m.i, !!s.modelDownloads && m.size > 0 && free >= m.size * 1e9) : m.blocked ? 'Repository policy' : 'Manual'}</td></tr>`;
       }), 'No matching models');
     }
     filter.oninput = state.onchange = paint;
@@ -113,10 +114,10 @@ export async function modelTools(root, fleet) {
 
   function activity(rows) {
     return '<h3>Recent operations</h3>' + table(['Model','Time','Operator','Action','Result'], rows.slice(0,12).map(a =>
-      `<tr><td>${esc(a.model)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.who)}</td><td>${esc(a.action)} ${esc(a.action === 'move' ? a.data.target : '')}</td><td>${esc(a.data.status)}</td></tr>`), 'No operations recorded');
+      `<tr><td>${esc(a.model)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.who)}</td><td>${esc(a.action)} ${esc(['move','switch'].includes(a.action) ? a.data.target : '')}</td><td>${esc(a.data.status)}</td></tr>`), 'No operations recorded');
   }
 
-  function storage() {
+  function storage(s, { agent, offline }) {
     const groups = new Map();
     for (const s of servers) {
       const key = s.modelVolume ? 'volume:' + s.modelVolume : 'unknown:' + s.id;
@@ -128,48 +129,91 @@ export async function modelTools(root, fleet) {
         const readings = group.map(s => fleet().nodes.find(n => n.id === s.id && n.online)?.specs).filter(r => r?.diskFree != null).sort((a,b) => a.diskFree - b.diskFree);
         return `<tr><td>${esc(group[0].modelVolume ?? 'Unknown')}</td><td>${esc(group.map(n => n.name).join(', '))}</td><td>${gb(readings[0]?.diskFree)}</td><td>${gb(readings[0]?.diskTotal)}</td></tr>`;
       }), 'No volume data');
+    if (!agent) {
+      if (offline) panel.insertAdjacentHTML('beforeend','<p class="warn">Storage agent unavailable</p>');
+      return;
+    }
+    const m = agent.memory;
+    panel.insertAdjacentHTML('beforeend', `<h2>${esc(s.name)} · ${esc(agent.platform)}</h2>
+      <p>Memory · ${esc(m.scope)} · ${gb(m.available)} available · ${gb(m.free)} free of ${gb(m.total)}</p>
+      <p>${agent.kind === 'direct' ? 'Direct share' : agent.kind === 'view' ? 'Local view · ' + gb(agent.local?.free) + ' free' : 'Unverified view'} · Shared ${esc(agent.volume)} · ${gb(agent.shared?.free)} free</p>
+      <p class="sub">Resolved repository roots at ${new Date(agent.at).toLocaleString()}. Volumes may overlap. ${agent.truncated ? 'First 1,000 entries only.' : ''}</p>` +
+      table(['Repository','Location','Entry'],agent.entries.map(r =>
+        `<tr><td>${esc(r.repo)}</td><td>${esc(r.location)}</td><td>${r.linked ? 'Link' : 'Direct'}</td></tr>`),'No repositories'));
+
   }
 
-  function distribution(s, { storage, move, audit, comparisons }) {
+  function distribution(s, { storage, move, audit, comparisons, agent, offline, unresolved }) {
     panel.innerHTML = `<h2>Managed routes</h2><p class="sub">Each route switches a single unloaded model. The previous file remains available for rollback. Configure LEMON_GROVE_PLACEMENT to enable routes.</p>
       ${move ? `<div class="alert">${esc(move.model)} · copying and verifying ${gb(move.bytes)} / ${gb(move.total)}</div>` : ''}` +
       table(['Model','Shared volume / nodes','Current','Destination free','Action'], storage.map((r,i) => {
         const d = r.detail;
         return `<tr><td>${esc(r.model)}${r.model === picked ? ' · selected' : ''}<div class="sub">${advice(comparisons, r.model, false)}</div></td><td>${esc(r.volume)}<div class="sub">${esc(r.peers.join(', '))}</div></td>
           <td>${d?.current ?? 'Unavailable'}</td><td>${gb(d?.free)}</td><td>${d ? button('Switch to ' + d.target,'move',i,!move && d.fits && !!s.modelPlacement) : 'Check mounts'}</td></tr>`;
-      }), 'No configured routes on this server') + activity(audit.filter(a => a.action === 'move'));
+      }), 'No configured routes on this server') + activity(audit.filter(a => ['move','switch','read'].includes(a.action)));
+    const mapped = storage.length ? [] : agent?.models ?? [];
+    if (offline) panel.insertAdjacentHTML('beforeend','<p class="warn">Storage agent unavailable</p>');
+    if (unresolved) panel.insertAdjacentHTML('beforeend','<p class="warn">Unresolved switch. Writes are blocked until the agent confirms the result.</p>');
+    if (mapped.length) panel.insertAdjacentHTML('beforeend', '<h2>Repository placement</h2>' +
+      '<p class="sub">Read tests require an empty server and can warm the file cache. Allow a minute between tests.</p>' +
+      table(['Model','Repository','Current','Actions'],mapped.map((m,i) =>
+        `<tr><td>${esc(m.model)}${picked === m.model ? ' · selected' : ''}</td><td>${esc(m.repo)}</td><td>${esc(m.location)}</td>
+        <td>${button('Test reads','read',i,agent.reads === true && s.commands === true && !s.production && !move && ['local','shared'].includes(m.location))}
+        ${button('Review switch','switch',i,!unresolved && agent.moves === true && s.modelPlacement === true && !s.production && !move && ['local','shared'].includes(m.location))}</td></tr>`),'') +
+      table(['Read test','Time','Storage','Sequential','Random p95'],audit.filter(a => a.action === 'read' && a.data.status === 'measured').slice(0,12).map(a =>
+        `<tr><td>${esc(a.model)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.data.location)}</td>
+        <td>${Number(a.data.mbps).toFixed(1)} MB/s</td><td>${Number(a.data.p95ms).toFixed(2)} ms</td></tr>`),'No read tests'));
     panel.onclick = e => {
       const b = e.target.closest('[data-action]');
       if (!b) return;
+      if (b.dataset.action === 'read') return review(s,'read',{ model: mapped[b.dataset.i].model },
+        'Read up to 64 MiB sequentially and 128 random blocks of up to 64 KiB. This may warm the cache.');
+      if (b.dataset.action === 'switch') {
+        const { model, repo } = mapped[b.dataset.i], seq = generation;
+        b.disabled = true;
+        api(s,'cachePlan',{ model }).then(plan => {
+          if (seq !== generation) return;
+          if (!plan.fits) throw Error('Insufficient or unknown local space');
+          const target = plan.location === 'shared' ? 'local' : 'shared';
+          review(s,'switch',{ model, target, revision: plan.revision },
+            `Switch the entire ${repo} repository to ${target}. Verify ${gb(plan.repositoryBytes)}, copy ${gb(plan.needed)}. Both copies remain. Stop external writers, sync tasks and model loads first.`);
+        }).catch(e => { if (seq === generation) status.textContent = e.message; }).finally(() => { b.disabled = false; });
+        return;
+      }
       const r = storage[b.dataset.i], { target, bytes, existing } = r.detail;
       review(s, 'move', { model: r.model, target, bytes, existing },
         `${existing == null ? 'Copy and verify' : 'Verify existing'} ${gb(bytes)} on ${target} storage. Switch the managed link and retain the original. Shared users: ${r.peers.join(', ')}. Stop external loads during this operation.`);
     };
   }
 
-  function benchmark(s, { storage, audit, comparisons }) {
+  function benchmark(s, { storage, audit, comparisons, agent, offline }) {
     const loaded = fleet().nodes.find(n => n.id === s.id)?.models.filter(m => m.type === 'llm' && m.status === 'ready') ?? [];
     const rows = audit.filter(a => a.action === 'benchmark');
     const names = [...new Set([...loaded.map(m => m.name), ...rows.map(a => a.model)])];
     if (!names.includes(picked)) picked = names[0] ?? '';
     const route = storage.find(r => r.model === picked);
+    const mapped = !route && agent?.models.find(m => m.model === picked);
+    if (!mapped && location === 'unknown') location = 'shared';
     if (route?.detail) location = route.detail.current;
+    else if (mapped) location = mapped.location;
     const c = comparisons.find(r => r.model === picked)?.result;
     const live = loaded.find(m => m.name === picked);
     panel.innerHTML = `<h2>Placement benchmark</h2><p class="sub">One fixed chat request, up to 64 output tokens. Repeat at least three times per location with the same model, profile and context. Allow one minute between runs.</p>
       <div class="history-tools"><select aria-label="Benchmark model" data-model>${names.map(name => `<option ${name === picked ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>
-      <select data-location aria-label="Storage location" ${route ? 'disabled' : ''}><option value="shared">Shared</option><option value="local" ${location === 'local' ? 'selected' : ''}>Local</option></select>
+      <select data-location aria-label="Storage location" ${route || mapped ? 'disabled' : ''}>${location === 'unknown' ? '<option selected>Unknown</option>' : ''}<option value="shared">Shared</option><option value="local" ${location === 'local' ? 'selected' : ''}>Local</option></select>
       <input data-profile aria-label="Execution profile" maxlength="64" value="${esc(profile)}">
-      ${button('Measure','benchmark',0,!!live && !!s.commands && (!route || !!route.detail))}</div>
+      ${button('Measure','benchmark',0,!!live && !!s.commands && !offline && location !== 'unknown' && (!route || !!route.detail))}</div>
       <p class="sub">${live ? esc(live.recipe) + ' · context ' + (live.contextTokens ?? 'unknown') : 'Load an idle chat model to measure.'}
-      · ${route ? 'Managed link' : 'Operator-declared storage'} · Name the active profile, e.g. Layered MoE. This label does not change runtime options.</p>
+      · ${route ? 'Managed link' : offline ? 'Agent unavailable' : mapped ? 'Agent · ' + esc(location) : 'Operator-declared storage'} · Name the active profile, e.g. Layered MoE. This label does not change runtime options.</p>
       ${c ? `<div class="alert"><b>Balanced choice · ${c.balanced}</b> Fastest · ${c.fastest} · ${esc(c.profile)} · ${c.tokens} tokens
       ${c.payback == null ? '' : ' · Local copy pays off after about ' + c.payback + ' requests'}</div>
       ${table(['Location','Runs','Median total','First token','End-to-end'], ['shared','local'].map(k => `<tr><td>${k}</td><td>${c[k].count}</td><td>${Math.round(c[k].duration)} ms</td><td>${Math.round(c[k].ttft)} ms</td><td>${c[k].rate.toFixed(1)} tok/s</td></tr>`))}
       <p class="sub">Prefer shared storage within 10% of the fastest median. The latest sample defines the comparison group.</p>` :
       '<p class="warn">Insufficient matching measurements for a recommendation.</p>'}
-      ${table(['Profile','Time','Storage','First token','Total','Tokens'], rows.filter(a => a.model === picked).slice(0,30).map(a =>
-        `<tr><td>${esc(a.data.profile)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.data.location)} · ${a.data.managed ? 'link' : 'declared'}</td><td>${Math.round(a.data.ttft)} ms</td><td>${Math.round(a.data.duration)} ms</td><td>${a.data.tokens ?? '—'}</td></tr>`), 'No measurements yet')}`;
+      ${table(['Profile','Time','Storage','First token','Total','Tokens','Disk read / network RX / major faults'], rows.filter(a => a.model === picked).slice(0,30).map(a =>
+        `<tr><td>${esc(a.data.profile)}</td><td>${new Date(a.t).toLocaleString()}</td><td>${esc(a.data.location)} · ${a.data.managed ? 'link' : a.data.io ? 'agent' : 'declared'}</td><td>${Math.round(a.data.ttft)} ms</td><td>${Math.round(a.data.duration)} ms</td><td>${a.data.tokens ?? '—'}</td>
+        <td>${a.data.io ? esc(a.data.scope ?? 'unknown') + ' · ' + gb(a.data.io.disk) + ' / ' + gb(a.data.io.rx) + ' / ' + esc(a.data.io.faults ?? '—') : '—'}</td></tr>`), 'No measurements yet')}
+        <p class="sub">Host counters include other workloads. Container RX may exclude shared storage traffic. Disk and major faults are hidden outside host scope. Missing or reset counters are unknown.</p>`;
     $('[data-model]').onchange = e => { picked = e.target.value; void refresh(); };
     $('[data-location]').onchange = e => { location = e.target.value; };
     $('[data-profile]').oninput = e => { profile = e.target.value; };
@@ -184,7 +228,11 @@ export async function modelTools(root, fleet) {
     panel.onclick = null;
     panel.textContent = 'Reading…';
     try {
-      if (tab === 'Storage') return storage();
+      if (tab === 'Storage') {
+        const data = await api(s,'storage');
+        if (seq === generation) storage(s,data);
+        return;
+      }
       if (tab === 'Library') {
         const [result, summary] = await Promise.all([api(s, 'library'), api(s, 'summary')]);
         if (seq === generation) library(s, result, summary.comparisons);

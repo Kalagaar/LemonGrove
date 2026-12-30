@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- Inspect shared and local repository views and scoped memory with an optional [storage agent](docs/storage-agent.md).
+- Restrict downloads by server and checkpoint repository.
+- Measure sequential and random reads separately from inference and record available Linux I/O counters.
+- Stage and verify an approved repository before switching its view. Keep both copies for rollback.
+- Reject ambiguous agent grants and unsafe cache entries. Block conflicting writes until a switch is confirmed.
+- Keep SQLite schema 6 and existing permissions. Agent read tests and switches default to disabled.
+
 ## 0.6.0
 
 - Browse server catalogs and manage registered downloads with per-server grants and capacity checks.

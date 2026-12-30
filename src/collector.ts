@@ -1,3 +1,4 @@
+import { repositories } from './agent-client.ts';
 import { createHash } from 'node:crypto';
 import { request as plainRequest } from 'node:http';
 import { newestVersion, warnings, type Warning } from './alerts.ts';
@@ -229,6 +230,7 @@ export class NodeCollector {
     const data = obj(await this.#json('/v1/models?show_all=true'))['data'];
     if (!Array.isArray(data)) throw Error('Invalid model catalog');
     return data.map(obj).filter(m => str(m['id']) && typeof m['downloaded'] === 'boolean').map(m => ({
+      ...({ repositories: repositories(m) } as { repositories?: string[] }),
       name: String(m['id']), size: num(m['size']), type: catalogType(list(m['labels'])),
       recipe: str(m['recipe']), installed: m['downloaded'] === true, pinned: obj(m['recipe_options'])['pinned'] === true,
       eligible: m['downloaded'] === false && !m['user_registered'] && !String(m['id']).startsWith('user.') &&

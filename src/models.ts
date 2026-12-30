@@ -1,3 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { countersDelta } from './agent-storage.ts';
+import { inspectAgent, reviewedPlan, readResult, type Binding, type Call } from './agent-client.ts';
 import { createHash } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectRoute, relocate, type Route } from './placement.ts';
@@ -38,16 +41,20 @@ function jobView(job: Input) {
     total: number(job.total_download_size) }];
 }
 
+type Pending = { node: string; endpoint: string; model: string; who: string; job: string; target: string };
+
 export class Models {
   #fleet: Fleet;
   #probes: Probes;
   #routes: Route[];
+  #agents?: Binding[];
   #moves = new Map<string, { model: string; bytes: number; total: number }>();
   #writing = false;
   #watch = new Map<string, { model: string; who: string; job: string; target: string }>();
   #polling = false;
 
-  constructor(fleet: Fleet, probes: Probes, routes: Route[]) {
+  constructor(fleet: Fleet, probes: Probes, routes: Route[], agents?: Binding[]) {
+    this.#agents = agents;
     this.#fleet = fleet;
     this.#probes = probes;
     this.#routes = routes;
@@ -59,9 +66,29 @@ export class Models {
     }
   }
 
+  // The intent must survive loss of the commit reply, a console restart and audit rotation.
+  get #pending() { return this.#fleet.store.setting<Pending>('pendingStorageSwitch'); }
+
+  #recordPending(value: Pending | null) {
+    this.#fleet.store.saveSettings({ pendingStorageSwitch: value }, Date.now(), []);
+  }
+
+  async #reconcile(task: Pending) {
+    const n = this.#fleet.nodes.find(p => p.state.id === task.node && p.endpointId === task.endpoint);
+    const call = n && this.#agents?.find(b => b.node === task.node && n.matches(b.url))?.call;
+    if (!n || !call) return;
+    const state = await call('progress',{ id: task.job }).catch(() => null);
+    if (!state || !['switched','failed'].includes(state.status) || this.#pending?.job !== task.job) return;
+    n.invalidateCatalog();
+    this.#fleet.store.modelOperation(task.node,'switch',task.model,task.who,{
+      status: state.status, target: task.target, endpoint: task.endpoint, reconciled: true,
+    });
+    this.#recordPending(null);
+  }
+
   start() {
     const timer = setInterval(() => {
-      if (!this.#fleet.stopping && !this.#polling && this.#watch.size) {
+      if (!this.#fleet.stopping && !this.#polling && (this.#watch.size || this.#pending)) {
         this.#fleet.track(this.tick().catch(() => console.error('Download verification failed')));
       }
     }, 5000).unref();
@@ -71,11 +98,13 @@ export class Models {
   async tick() {
     this.#polling = true;
     try {
+      const pending = this.#pending;
+      if (pending && !this.#writing && !this.#fleet.stopping) await this.#reconcile(pending);
       for (const [id, task] of this.#watch) {
         const node = this.#fleet.nodes.find(n => n.state.id === id);
         if (this.#fleet.stopping) return;
         let status = 'interrupted';
-        if (node?.modelDownloads && task.target === node.endpointId) {
+        if (node && (node.modelDownloads || this.#agents) && task.target === node.endpointId) {
           if (!node.fresh || this.#fleet.busy.has(id)) continue;
           try {
             const job = (await node.downloads()).flatMap(jobView).find(j => j.id === task.job && j.model === task.model);
@@ -102,12 +131,36 @@ export class Models {
     const { action, model } = input;
     const id = n.state.id;
     const routes = this.#routes.filter(r => r.node === id && n.matches(r.url));
+    const binding = this.#agents?.find(b => b.node === id && n.matches(b.url));
+    const call = binding?.call;
+    const library = async () => {
+      const rows = await n.modelLibrary();
+      const report = call ? await inspectAgent(call,id).catch(() => null) : null;
+      const allowed = (repo: string) => {
+        if (!binding?.repositories.includes(repo)) return false;
+        if (!call) return true;
+        const key = 'models--' + repo.toLowerCase().replace('/','--');
+        return report?.kind === 'direct' && !report.truncated &&
+          !report.models.some(m => m.repo.toLowerCase() === key) &&
+          !report.entries.some(e => e.repo.toLowerCase() === key && (e.linked || e.location !== 'shared'));
+      };
+      return rows.map(({ repositories, ...item }) => {
+        const blocked = item.eligible && !!this.#agents && !(repositories?.length && repositories.every(allowed) &&
+          !report?.models.some(m => m.model === item.name));
+        return { ...item, eligible: item.eligible && !blocked, blocked };
+      });
+    };
     const route = routes.find(r => r.model === model);
     if (action === 'activity') return {
       audit: this.#fleet.store.modelOperations(id).filter(a => ['pull', 'pause', 'cancel'].includes(a.action)),
       watching: this.#watch.has(id),
     };
-    if (action === 'inspect' || action === 'summary') {
+    if (action === 'inspect' || action === 'summary' || action === 'storage') {
+      const agent = call ? await inspectAgent(call,id).catch(() => null) : null;
+      const available = { agent, offline: !!call && !agent, unresolved: !!this.#pending && !this.#writing };
+      if (action === 'storage') return available;
+      const digest = (name: string) => routes.find(r => r.model === name)?.sha256 ??
+        agent?.models.find(m => m.model === name)?.sha256 ?? (call && !agent ? undefined : null);
       const audit = this.#fleet.store.modelOperations(id);
       const storage = action === 'summary' ? [] : await Promise.all(routes.map(async r => ({
         model: r.model, volume: r.volume, peers: this.#routes.filter(p => p.shared === r.shared).map(p => p.node),
@@ -115,18 +168,19 @@ export class Models {
       })));
       const endpoint = n.endpointId;
       const measurements = audit.filter(a => a.action === 'benchmark' && a.data.endpoint === endpoint &&
-        a.data.digest === (routes.find(r => r.model === a.model)?.sha256 ?? null));
+        a.data.digest === digest(a.model));
       const comparisons = [...new Set(measurements.map(a => a.model))].map(name => {
         const samples = measurements.filter(a => a.model === name).map(a => a.data);
-        const copy = audit.find(a => a.model === name && a.action === 'move' && a.data.copied &&
-          a.data.endpoint === endpoint && a.data.target === 'local' && a.data.sha256 === routes.find(r => r.model === name)?.sha256);
+        const copy = audit.find(a => a.model === name && (a.action === 'move' || a.action === 'switch') && a.data.copied &&
+          a.data.endpoint === endpoint && a.data.target === 'local' && a.data.sha256 === digest(name));
         return { model: name, result: comparePlacement(samples, number(copy?.data.seconds)) };
       });
       if (action === 'summary') return { comparisons };
-      return { storage, audit, comparisons, move: this.#moves.get(id) ?? null, watching: this.#watch.has(id) };
+      return { ...available, storage, audit, comparisons, move: this.#moves.get(id) ?? null, watching: this.#watch.has(id) };
     }
     try {
-      if (action === 'library') return { items: await n.modelLibrary(), free: await n.storageFree().catch(() => null) };
+      if (action === 'cachePlan' && call && !routes.length && typeof model === 'string') return await reviewedPlan(call,model);
+      if (action === 'library') return { items: await library(), free: await n.storageFree().catch(() => null) };
       if (action === 'jobs') return { items: (await n.downloads()).flatMap(jobView) };
       if (typeof model !== 'string' || !model || input.confirm !== n.state.name) throw new Refused('Type the server name');
       const valid = () => {
@@ -134,8 +188,9 @@ export class Models {
             n.state.name !== input.confirm || !n.matches(input.url)) throw new Refused('Server unavailable or changed');
       };
       valid();
-      if (action === 'benchmark') return await this.#benchmark(n, model, input, who, route);
-      const writesFiles = action === 'move' || action === 'pull';
+      if (action === 'benchmark') return await this.#benchmark(n, model, input, who, route, call);
+      const writesFiles = action === 'switch' || action === 'move' || action === 'pull';
+      if (writesFiles && this.#pending) throw new Refused('Unresolved storage switch. Check agent status');
       if (this.#fleet.busy.has(id) || (writesFiles && this.#writing)) throw new Refused('Another operation is in progress');
       if (writesFiles) this.#writing = true;
       this.#fleet.busy.add(id);
@@ -147,8 +202,69 @@ export class Models {
       };
       const log = (status: string, extra = {}) => this.#fleet.store.modelOperation(id, String(action), model, who, { status, ...extra });
       try {
+        if (action === 'switch' || action === 'read') {
+          if (!call || routes.length) throw new Refused('Check agent and route configuration');
+          const recheck = async () => {
+            const report = await inspectAgent(call,id);
+            if (!(action === 'read' ? report.reads : report.moves) ||
+                !report.models.some(m => m.model === model && m.location !== 'unknown')) throw new Refused('Check agent permissions');
+            if ((await n.residents()).loaded.length || (await n.downloads()).some(j => j.running !== false)) {
+              throw new Refused('An idle server with no loaded models is required');
+            }
+            valid();
+            if (n.state.production || this.#watch.size || (action === 'read' ? n.state.commands !== true :
+                n.modelPlacement !== true || n.state.requiredModels.length || n.synthetic)) throw new Refused('Check grants and server workload');
+          };
+          await recheck();
+          if (action === 'read') {
+            try {
+              const { location, sequentialBytes, mbps, randomReads, block, p95ms } = await readResult(call,model);
+              log('measured',{ location, sequentialBytes, mbps, randomReads, block, p95ms, endpoint: n.endpointId });
+              return { status: 'measured', mbps, p95ms };
+            } catch (e) { log('failed'); throw e; }
+          }
+          const { target, revision } = input;
+          const plan = await reviewedPlan(call,model);
+          if ((target !== 'local' && target !== 'shared') || target === plan.location || revision !== plan.revision ||
+              !plan.fits) throw new Refused('Review storage and available space again');
+          await recheck();
+          const progress = { model, bytes: 0, total: plan.repositoryBytes };
+          const start = performance.now();
+          log('started',{ target });
+          const work = async () => {
+            const job = await call('prepare',{ target, revision, model });
+            if (typeof job.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(job.id)) throw Error();
+            while (!this.#fleet.stopping && performance.now()-start < 12*3600000) {
+              await delay(1000);
+              const state = await call('progress',{ id: job.id });
+              if (!Number.isSafeInteger(state.bytes) || state.bytes < 0) throw Error();
+              progress.bytes = state.bytes;
+              if (state.status === 'copying') continue;
+              if (state.status !== 'prepared') throw Error();
+              await recheck();
+              this.#recordPending({ node: id, endpoint: n.endpointId, model, who, job: job.id, target });
+              const reply = await call('commit',{ id: job.id }).catch(() => null);
+              const result = reply?.status === 'switched' ? reply : await call('progress',{ id: job.id });
+              n.invalidateCatalog();
+              if (result.status === 'failed') log('failed',{ target });
+              else if (result.status === 'switched') log('switched',{ target, endpoint: n.endpointId, copied: plan.needed > 0,
+                sha256: plan.sha256, seconds: (performance.now()-start)/1000 });
+              else throw Error('Unconfirmed switch');
+              this.#recordPending(null);
+              return;
+            }
+            throw Error();
+          };
+          this.#moves.set(id,progress);
+          this.#fleet.track(work().catch(() => {
+            if (this.#pending) n.invalidateCatalog();
+            log(this.#pending ? 'unknown' : 'failed',{ target });
+          }).finally(release));
+          background = true;
+          return { started: true };
+        }
         if (action === 'move') {
-          if (this.#watch.has(id)) throw new Refused('Wait for download verification before switching');
+          if (this.#watch.has(id) || (this.#agents && this.#watch.size)) throw new Refused('Wait for download verification before switching');
           const target = input.target;
           if (!route || (target !== 'local' && target !== 'shared')) throw new Refused('No managed route');
           const recheck = async () => {
@@ -184,16 +300,21 @@ export class Models {
           if (!n.modelDownloads || input.volume !== n.modelVolume) throw new Refused('Check model download permission and volume');
         };
         permission();
-        if (action === 'pull' && this.#watch.has(id)) throw new Refused('Waiting for the previous download to finish');
+        if (action === 'pull' && [...this.#watch.keys()].some(peer => peer === id || this.#agents ||
+            (n.modelVolume && this.#fleet.nodes.find(p => p.state.id === peer)?.modelVolume === n.modelVolume))) {
+          throw new Refused('Waiting for the previous download to finish');
+        }
         const jobs = await n.downloads();
         let result;
         if (action === 'pull') {
-          const entry = (await n.modelLibrary()).find(m => m.name === model);
+          const matches = (await library()).filter(m => m.name === model);
+          const entry = matches.length === 1 ? matches[0] : null;
+          if (entry?.blocked) throw new Refused('Download blocked by repository policy');
           if (!entry?.eligible || !entry.size || entry.size <= 0 || input.size !== entry.size) throw new Refused('Refresh the catalog and size');
-          if (jobs.some(j => j.running)) throw new Refused('Another download is running');
+          if (jobs.some(j => this.#agents ? j.running !== false : j.running)) throw new Refused('Another download is running');
           if (n.modelVolume) {
             for (const peer of this.#fleet.nodes.filter(p => p !== n && p.modelVolume === n.modelVolume)) {
-              if ((await peer.downloads()).some(j => j.running)) throw new Refused('Shared volume has an active download');
+              if ((await peer.downloads()).some(j => this.#agents ? j.running !== false : j.running)) throw new Refused('Shared volume has an active download');
             }
           }
           const free = await n.storageFree();
@@ -223,17 +344,26 @@ export class Models {
     }
   }
 
-  async #benchmark(n: NodeCollector, model: string, input: Input, who: string, route?: Route) {
+  async #benchmark(n: NodeCollector, model: string, input: Input, who: string, route?: Route, call?: Call) {
     const { location, profile } = input;
     if ((location !== 'local' && location !== 'shared') || typeof profile !== 'string' ||
         !profile.trim() || profile.length > 64) throw new Refused('Choose the storage and execution profile');
+    const report = !route && call ? await inspectAgent(call,n.state.id) : null;
+    const mapped = report?.models.find(m => m.model === model);
+    const digest = route?.sha256 ?? mapped?.sha256 ?? null;
+    const sample = async () => {
+      if (!mapped || !call) return null;
+      const value = await call('sample',{ model });
+      if (value.location !== location || mapped.location !== location || value.sha256 !== digest || !value.counters) throw new Refused('Storage mapping changed');
+      return value.counters;
+    };
     const loaded = () => n.state.models.find(m => m.name === model);
     // The launcher may allocate a new HTTP port on every load. It has no bearing on the workload.
     const normalizeLaunch = (args: string[]) => args.map((arg, i) =>
       args[i - 1] === '--port' ? '<port>' : arg.replace(/^--port=\d+$/, '--port=<port>'));
     const fingerprint = () => {
       const m = loaded();
-      return createHash('sha256').update(JSON.stringify([input.url, route?.sha256, n.state.version,
+      return createHash('sha256').update(JSON.stringify([input.url, digest, !!mapped, n.state.version,
         m?.recipe, m?.engine?.backend, m?.engine?.version, m?.contextTokens, m?.device, normalizeLaunch(m?.launch ?? [])])).digest('hex');
     };
     const before = fingerprint();
@@ -241,13 +371,20 @@ export class Models {
       throw new Refused('Check the storage route and registered checkpoint');
     }
     if (n.retired || !n.fresh || n.state.name !== input.confirm) throw new Refused('Refresh the server first');
+    const initial = await sample();
     const [result] = await this.#probes.run({ kind: 'benchmark', model, targets: [{ node: n.state.id,
       url: input.url, confirm: input.confirm }] }, who);
     if (!result || result.outcome !== 'passed') throw new Refused(result?.reason ?? 'No successful measurement');
     if (n.retired || !loaded() || fingerprint() !== before || (route && (await inspectRoute(route)).current !== location)) {
       throw new Refused('Profile changed during the test');
     }
-    const data = { location, endpoint: n.endpointId, digest: route?.sha256 ?? null, profile: profile.trim(), fingerprint: before, duration: result.duration,
+    const final = await sample();
+    const io = initial && final ? countersDelta(initial,final) : null;
+    if (io && report?.memory.scope !== 'host') {
+      io.disk = io.faults = null;
+      if (report?.memory.scope !== 'container') io.rx = null;
+    }
+    const data = { location, endpoint: n.endpointId, digest, io, scope: report?.memory.scope, profile: profile.trim(), fingerprint: before, duration: result.duration,
       ttft: result.ttft, tokens: result.tokens, batch: result.batch, managed: !!route };
     this.#fleet.store.modelOperation(n.state.id, 'benchmark', model, who, data);
     return data;

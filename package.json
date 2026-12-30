@@ -1,6 +1,6 @@
 {
   "name": "lemon-grove",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Monitor several Lemonade servers from one place",
   "license": "SEE LICENSE IN LICENSE.md",
   "type": "module",
