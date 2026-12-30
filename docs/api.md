@@ -238,3 +238,25 @@ Administrator access is required. All registry paths are private descriptive lab
 - `POST /api/v1/settings/storage` with `{}` returns `revision`, `rows`, `servers` and `pools`. It requests only inventory from configured agents whose server identity still matches. Capacity is grouped by volume ID. Inconsistent totals and stale observations cannot provide a reliable total.
 - `PUT /api/v1/settings/storage` replaces the console-local declarations with `{revision, rows}`. Start with the revision from the last read. A changed revision requires a new read. Each row has `pool`, `root`, `node`, `endpoint` (the fingerprint returned for that node), `protocol` (NFS, SMB or Local), `mode` (direct, filtered, mixed or local), and an absolute `path`. Use Local with local. Root IDs are scoped to a pool. At most 100 mappings and 60,000 serialized bytes of rows. The response includes the resulting revision and rows. No mount, file operation, persistent service configuration or permission is changed.
 - `GET /api/v1/settings/profiles` returns the latest server observations and loaded llama.cpp chat models. The console compares targets locally. Context and parallel request values are nullable. Offline or stale servers return no model options.
+
+## Inventory agent lifecycle
+
+Administrator-only `POST /api/settings/machines` also accepts the following JSON actions.
+Use `list` to obtain the registry revision, eligible instances, package metadata and
+per-machine status. Pass the current `revision`, registered `id` and linked `node`
+on subsequent requests. All certificate fingerprints are SHA-256 of DER certificates.
+
+| Action | Additional input and result |
+| --- | --- |
+| `package` | Matching `version` and `digest`. Returns an uncompressed tar attachment with no-store caching. No path or URL is accepted as a package source. |
+| `review` | Check fresh evidence and return a short-lived session ticket, change kind and certificate/version summary. No inventory payload. |
+| `approve` | Ticket, `inventoryOnly: true` and either an independent `fingerprint` or the selected archive `digest` and `verified: true`. A downgrade also needs `rollback: true` and `historical: true` for a previous approval without a stored digest. Confirmation repeats the check. |
+| `reject` | Consume the ticket and preserve approvals. |
+| `suspend`, `resume` | Suspend locally or verify before resuming. |
+| `revoke`, `revoked` | With `confirmed: true` record the external request, then the CA decision. The approved leaf is blocked at request time. |
+| `history` | Return up to 100 events for this machine, newest first. |
+
+Use an optional `reason` up to 160 printable characters for decisions. Refresh and
+review again after conflicting changes, expired evidence or a failed confirmation.
+Existing `verify`, `confirm`, `inspect`, `unpair` and static `legacy` operations
+remain available. Static agents have no lifecycle actions.

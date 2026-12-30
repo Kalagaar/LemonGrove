@@ -164,6 +164,21 @@ For llama.cpp chat models the load dialog accepts temporary context and parallel
 overrides. The preview shows the values and the extra memory risk. Leaving them empty
 preserves the server defaults.
 
+## Upgrading to 0.11.0
+
+Open **Settings → Machines → Agent** to prepare a [manual Linux x64 installation](docs/agent-package.md),
+review version and certificate changes, or suspend inventory requests. Only administrators
+can download the unsigned lab archive. Verify its digest independently. Node.js 24.2 or
+newer in the 24 series is required on the target. No remote installation runs.
+
+Read the [lifecycle procedure](docs/agent-onboarding.md#agent-lifecycle) before rotating
+certificates or changing versions. Keep a verified local copy of the previous service.
+Existing pairings may require an initial client fingerprint review. Static inventory
+bindings keep their existing behavior. No new environment variable, dependency or database
+migration is required. Protect backups containing the machine registry and agent history.
+An older console cannot enforce new suspension and revocation records. Disable enrollment
+and reconcile trust before reverting the console.
+
 ## Upgrading to 0.10.0
 
 Open **Settings → Machines** as an administrator. Register a durable ID, choose the

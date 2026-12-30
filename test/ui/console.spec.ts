@@ -9,9 +9,10 @@ import { Settings } from '../../src/settings.ts';
 import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
+import { agentPackage } from '../../src/agent-package.ts';
 import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean }>({
+const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" }>({
   enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
@@ -53,7 +54,7 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
     });
     const access = new Access(store);
     await access.setup({ code: access.setupCode, name: 'demo', password: 'testing-only' }, '', '');
-    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url) : null;
+    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url,enrollmentLab==="upgrade") : null;
     const previous = process.env.LEMON_GROVE_ENROLLMENT;
     if (lab) process.env.LEMON_GROVE_ENROLLMENT = lab.file;
     else delete process.env.LEMON_GROVE_ENROLLMENT;
@@ -72,7 +73,7 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
       await expect(page.getByRole('link', { name: 'Availability' })).toBeVisible();
       await use(page);
       expect(errors).toEqual([]);
-      if (lab) expect(lab.calls).toEqual(['inventory','inventory','inventory','inventory']);
+      if (lab) expect(lab.calls).toEqual(Array(enrollmentLab==='upgrade'?5:4).fill('inventory'));
     } finally {
       lab?.close();
       settings.notifications.stop();
@@ -637,5 +638,83 @@ test.describe('Inventory enrollment',()=>{
     await box.getByText('Forget pairing').click();
     await d.getByText('Confirm',{exact:true}).click();
     await expect(box).toContainText('Revision 3');
+  });
+});
+
+test('Linux inventory package is admin-served, checked and downloadable without enrollment', async ({page})=>{
+  await page.getByRole('link',{name:'Settings'}).click();
+  await page.getByRole('link',{name:'Machines',exact:true}).click();
+  const box=page.locator('#section'), d=page.getByRole('dialog');
+  await box.getByText('Register machine',{exact:true}).click();
+  await d.getByRole('button',{name:'Save machine'}).click();
+  await box.getByText('Agent details').click();
+  await box.getByText('Prepare install',{exact:true}).click();
+  await expect(d).toContainText('Unsigned lab package');
+  const expected=agentPackage();
+  await expect(d).toContainText(expected.sha256);
+  const waiting=page.waitForEvent('download');
+  await d.getByText('Download archive').click();
+  const file=await waiting;
+  expect(file.suggestedFilename()).toBe(expected.filename);
+  expect(readFileSync(await file.path())).toEqual(expected.bytes);
+  await d.getByText('Cancel').click();
+  await box.getByText('Activity',{exact:true}).click();
+  await expect(box).toContainText('package · served');
+});
+
+test.describe('Agent lifecycle',()=>{
+  test.use({enrollmentLab:'upgrade'});
+  test('Agent update waits for approval and suspension persists across reload',async ({page})=>{
+    await page.getByRole('link',{name:'Settings'}).click();
+    await page.getByRole('link',{name:'Machines',exact:true}).click();
+    const box=page.locator('#section'), d=page.getByRole('dialog');
+    await box.getByText('Register machine',{exact:true}).click();
+    await d.getByRole('button',{name:'Save machine'}).click();
+    await box.getByText('Agent details').click();
+    await box.getByRole('button',{name:'Pair agent'}).click();
+    await d.getByText('Continue').click();
+    await d.getByRole('checkbox').check();
+    await d.getByText('Continue').click();
+    await d.getByText('Run checks').click();
+    await d.getByRole('checkbox').check();
+    await d.getByText('Confirm pairing').click();
+    await box.getByText('Agent details').click();
+    await expect(box).toContainText('Review update');
+    await box.getByText('Review change').click();
+    await expect(d).toContainText('0.10.0');
+    await expect(d.getByText('Approve update')).toBeDisabled();
+    await d.getByRole('checkbox').check();
+    await d.getByText('Approve update').click();
+    await expect(box.locator('.ag-versions strong').first()).toHaveText(agentPackage().version);
+    await box.getByText('Suspend',{exact:true}).click();
+    await d.getByRole('checkbox').check();
+    await d.getByRole('button',{name:'Suspend checks'}).click();
+    await expect(box).toContainText('Verify & resume');
+    await page.reload();
+    await box.getByText('Agent details').click();
+    await expect(box.getByText('Check inventory')).toHaveCount(0);
+    await page.setViewportSize({width:390,height:844});
+    await expect.poll(()=>page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1')).toBe(true);
+    await box.getByText('Verify & resume').click();
+    await d.getByRole('checkbox').check();
+    await d.getByRole('button',{name:'Verify & resume'}).click();
+    await expect(box.getByText('Check inventory')).toBeVisible();
+    await box.getByText('Activity',{exact:true}).click();
+    await expect(box).toContainText('approve update · verified');
+    await expect(box).toContainText('resume · verified');
+    await box.getByText('Agent',{exact:true}).click();
+    for (const side of ['server','client']) {
+      await box.getByText('Rotate '+side,{exact:true}).click();
+      await expect(d).toContainText('independent');
+      await d.getByText('Cancel').click();
+    }
+    await box.getByText('Record revocation request').click();
+    await d.getByRole('checkbox').check();
+    await d.getByRole('button',{name:'Record revocation request'}).click();
+    await expect(box.getByText('Check inventory')).toHaveCount(0);
+    await box.getByText('Confirm CA revocation').click();
+    await d.getByRole('checkbox').check();
+    await d.getByRole('button',{name:'Confirm CA revocation'}).click();
+    await expect(box).toContainText('Certificate revoked');
   });
 });

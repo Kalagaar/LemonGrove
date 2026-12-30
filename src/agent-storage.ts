@@ -1,23 +1,12 @@
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
-import filesystem, { link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rm, stat, statfs } from 'node:fs/promises';
-import { freemem, totalmem } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import filesystem, { link, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rm } from 'node:fs/promises';
+import { exists, inside, proc, repoName, rootKind, validateRoots, volume, type Roots } from './agent-inventory.ts';
+import { isAbsolute, join, relative, sep } from 'node:path';
+export { inventory } from './agent-inventory.ts';
 
 export interface CacheModel { model: string; repo: string; file: string; sha256: string }
-export interface AgentConfig {
-  node: string; view: string; shared: string; volume: string;
-  scope: 'host' | 'container' | 'unknown'; models: CacheModel[];
-}
-const repoName = /^models--[a-zA-Z0-9_][a-zA-Z0-9._-]{0,200}$/;
-const inside = (root: string, file: string) => {
-  const part = relative(root, file);
-  return !!part && part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part);
-};
-const exists = async (path: string) => lstat(path).catch((e: NodeJS.ErrnoException) => {
-  if (e.code !== 'ENOENT') throw e;
-  return null;
-});
+export interface AgentConfig extends Roots { models: CacheModel[] }
 
 // Apply the same portable subset even when the source runs on POSIX.
 function portable(name: string) {
@@ -28,10 +17,8 @@ function portable(name: string) {
 
 export function parseAgent(raw: unknown): AgentConfig {
   const c = raw as AgentConfig;
-  if (!c || ![c.view, c.shared].every(x => typeof x === 'string' && isAbsolute(x) && resolve(x) === x) ||
-      ![c.node, c.volume].every(x => typeof x === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(x)) ||
-      c.node === c.volume || !['host', 'container', 'unknown'].includes(c.scope) ||
-      !Array.isArray(c.models) || c.models.length > 100) throw Error('Invalid storage configuration');
+  validateRoots(c);
+  if (!Array.isArray(c.models) || c.models.length > 100) throw Error('Invalid storage configuration');
   const seen = new Set<string>(), repos = new Set<string>();
   for (const m of c.models) {
     if (!m || typeof m.model !== 'string' || !m.model.trim() || m.model.length > 200 ||
@@ -45,14 +32,6 @@ export function parseAgent(raw: unknown): AgentConfig {
   return { node: c.node, volume: c.volume, view: c.view, shared: c.shared, scope: c.scope, models: c.models };
 }
 
-async function volume(path: string) {
-  try {
-    const fs = await statfs(path);
-    return { free: fs.bavail * fs.bsize, total: fs.blocks * fs.bsize, type: fs.type };
-  } catch { return null; }
-}
-
-const proc = async (path: string) => process.platform === 'linux' ? readFile(path, 'utf8').catch(() => '') : '';
 export async function counters(scope: AgentConfig['scope']) {
   if (scope === 'unknown') return { rx: null, disk: null, faults: null };
   const [net, vm, io] = await Promise.all([proc('/proc/net/dev'), scope === 'host' ? proc('/proc/vmstat') : '', scope === 'host' ? proc('/proc/diskstats') : '']);
@@ -70,45 +49,6 @@ export function countersDelta(first: Counters, last: Counters) {
     return typeof a === 'number' && typeof b === 'number' && Number.isSafeInteger(a) && Number.isSafeInteger(b) && a >= 0 && b >= a ? b-a : null;
   }
   return { rx: difference('rx'), faults: difference('faults'), disk: difference('disk') };
-}
-
-async function memory(scope: AgentConfig['scope']) {
-  const mem = await proc('/proc/meminfo');
-  const available = mem.match(/^MemAvailable:\s+(\d+)/m)?.[1];
-  return { scope, total: totalmem(), free: freemem(), available: available ? Number(available)*1024 : null };
-}
-
-async function rootKind(c: AgentConfig) {
-  const view = await realpath(c.view), shared = await realpath(c.shared);
-  if (view !== c.view || shared !== c.shared) return 'unknown';
-  if (!relative(view,shared)) return 'direct';
-  if (inside(view,shared) || inside(shared,view) || view.startsWith('\\\\')) return 'unknown';
-  const fs = await filesystem.statfs(view);
-  // Known network filesystems cannot serve as the local staging volume.
-  if ([0x6969,0xff534d42,0xfe534d42,0x517b].includes(fs.type >>> 0)) return 'unknown';
-  return 'view';
-}
-
-export async function inventory(c: AgentConfig) {
-  const shared = await realpath(c.shared).catch(() => null);
-  const local = await realpath(c.view);
-  const kind = await rootKind(c).catch(() => 'unknown' as const);
-  const entries = [];
-  let truncated = false;
-  for (const repo of (await readdir(c.view)).sort()) {
-    if (!repoName.test(repo)) continue;
-    if (entries.length >= 1000) { truncated = true; break; }
-    const path = join(c.view, repo);
-    const target = await realpath(path).catch(() => null);
-    const directory = target && (inside(local,target) || shared && inside(shared,target)) ?
-      await stat(target).then(s => s.isDirectory()).catch(() => false) : false;
-    const location = !target ? 'broken' : !directory ? 'unknown' :
-      shared && target === join(shared,repo) ? 'shared' : kind === 'view' && target === join(local,repo) ? 'local' : 'unknown';
-    entries.push({ repo, location, linked: (await exists(path))?.isSymbolicLink() ?? false });
-  }
-  return { kind, at: Date.now(), node: c.node, platform: process.platform, volume: c.volume,
-    memory: await memory(c.scope), local: kind === 'view' ? await volume(local) : null,
-    shared: shared ? await volume(shared) : null, entries, truncated };
 }
 
 async function marker(root: string, expected: string) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Prepare a reproducible Linux x64 inventory-only agent archive with a manifest and SHA-256 checks. Distribution is unsigned and intended for lab use.
+- Compare approved, observed and available versions. Review one certificate or package change at a time with fresh mutual TLS evidence.
+- Show client, server and CA expiry, suspend and resume checks, record external revocations and inspect the last 100 agent events per machine.
+- Support operator-assisted rollback with a separately pinned previous package. Preserve existing static bindings, SQLite schema 6 and the dependency set.
+
 ## 0.10.0
 
 - Register machines independently of their server addresses, link multiple instances and distinguish guests from physical hosts.

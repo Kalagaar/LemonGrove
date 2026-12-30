@@ -1,20 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectAgent, type Binding } from './agent-client.ts';
-import type { Candidate, Evidence } from './enrollment.ts';
+import type { AgentPackage } from './agent-package.ts';
+import { AgentLog, approve, change, checkProof, evidenceMatches, matchDigest, metadata, type Proof, type Pair } from './agent-lifecycle.ts';
+import type { Candidate } from './enrollment.ts';
 import { timely } from './intelligence.ts';
 import { Refused } from './settings.ts';
 
 type Input = Record<string, unknown>;
 type Link = { node: string; endpoint: string };
-type Proof = Extract<Evidence, { ok: true }>;
-type Pair = { node: string; fingerprint: string; version: string; pairedAt: number };
 type Machine = {
   id: string; name: string; kind: string; os: string; parent: string;
   links: Link[]; pair?: Pair;
 };
 type Registry = { revision: number; rows: Machine[] };
-type Review = { id: string; machine: string; revision: number; node: string; proof: Proof; until: number };
+type Review = { pairing:boolean; id: string; machine: string; revision: number; node: string; proof: Proof; until: number };
 const key = 'machineRegistry';
 
 function text(value: unknown, pattern: RegExp, field: string) {
@@ -58,13 +58,17 @@ function validate(fleet: Fleet, rows: Machine[], input: Input): Machine {
 // This registry grants no model operations. Static bindings stay entirely outside the pairing lifecycle.
 export class Machines {
   #fleet: Fleet;
+  #log: AgentLog;
+  #packages: AgentPackage[];
   #static: Binding[];
   #candidates: Candidate[];
   #reviews = new Map<string, Review>();
   #busy = new Set<string>();
 
-  constructor(fleet: Fleet, bindings: Binding[] = [], candidates: Candidate[] = []) {
+  constructor(fleet: Fleet, bindings: Binding[] = [], candidates: Candidate[] = [], packages: AgentPackage[] = []) {
     this.#fleet = fleet;
+    this.#log = new AgentLog(fleet.store);
+    this.#packages = packages;
     this.#static = bindings;
     this.#candidates = candidates;
   }
@@ -75,30 +79,52 @@ export class Machines {
     const {revision,rows} = this.#read();
     const instances = this.#fleet.nodes.map(n => {
       const node = n.state.id;
-      const binding = this.#static.find(b => b.node === node);
+      const binding = this.#static.find(b => b.node === node || n.matches(b.url));
       const candidate = this.#candidates.find(c => c.node === node && n.matches(c.url));
       return { node, endpoint:n.endpointId, name:n.state.name, kind:n.state.machine, online:n.fresh,
         production:!!n.state.production, reserved:!!binding,
-        legacy:!!binding?.call && n.matches(binding.url), candidate:binding ? null : candidate?.machine ?? null };
+        legacy:!!binding?.call && binding.node===node && n.matches(binding.url), candidate:binding ? null : candidate?.machine ?? null };
     });
     const changes = this.#fleet.store.changes(200).filter(c => c.what.startsWith('Machine registry ')).slice(0,30);
-    return {revision,rows,instances,changes};
+    const status=Object.fromEntries(rows.filter(r=>r.pair).map(r=>{
+      let target: Candidate|undefined;
+      try {target=this.#target(r,r.pair!.node).candidate;} catch { /* detached or protected */ }
+      return [r.id,this.#log.status(r.id,r.pair!,target)];
+    }));
+    return {revision,rows,instances,changes,status,packages:this.#packages.map(metadata)};
   }
 
-  #save(state: Registry, what: string, who: string) {
-    if (state.rows.length > 100 || Buffer.byteLength(JSON.stringify(state.rows)) > 60000) throw new Refused('Machine registry full');
+  #save(state: Registry, what: string, who: string, extra:Record<string,unknown>={}) {
+    if (state.rows.length > 100 || Buffer.byteLength(JSON.stringify(state.rows)) > 120000) throw new Refused('Machine registry full');
     state.revision++;
-    this.#fleet.store.saveSettings({[key]:state},Date.now(),[`Machine registry ${state.revision} · ${what}`],who);
+    this.#fleet.store.saveSettings({[key]:state,...extra},Date.now(),[`Machine registry ${state.revision} · ${what}`],who);
     this.#reviews.clear();
     return this.#snapshot();
+  }
+
+  #protect(row: Machine) {
+    for (const link of row.links) {
+      const n=this.#fleet.nodes.find(n=>current(n,link));
+      if (this.#static.some(b=>b.node===link.node || n?.matches(b.url)))
+        throw new Refused('Existing bindings are managed outside this registry');
+      if (n?.state.production) throw new Refused('Production instance protected');
+    }
+  }
+
+  #packageTarget(row:Machine,node:unknown) {
+    this.#protect(row);
+    if (row.os!=='Linux' || (row.pair && row.pair.node!==node)) throw new Refused('Select a Linux agent');
+    const link=row.links.find(l=>l.node===node);
+    const n=link && this.#fleet.nodes.find(n=>current(n,link));
+    if (!n)
+      throw new Refused('Select an eligible instance');
   }
 
   #target(row: Machine, node: unknown) {
     const link = row.links.find(l => l.node === node);
     const n = link && this.#fleet.nodes.find(n => current(n,link));
     if (!n) throw new Refused('Refresh the linked instance');
-    if (this.#static.some(b => b.node === node || n.matches(b.url))) throw new Refused('Existing bindings are managed outside this registry');
-    if (n.state.production) throw new Refused('Production instance protected');
+    this.#protect(row);
     const candidate = this.#candidates.find(c => c.node === node && n.matches(c.url) && c.machine === row.id);
     if (!candidate) throw new Refused('No matching enrollment configuration. Check machine ID and server address');
     return {candidate,n};
@@ -143,50 +169,122 @@ export class Machines {
       return this.#save(state,`${input.action} ${record.id}`,who);
     }
     const row = requireRow(state.rows,input.id);
-    if (input.action === 'remove') {
-      if (row.pair || state.rows.some(m => m.parent === row.id)) throw new Refused('Detach agent or guests first');
+    const action=input.action, pair=row.pair, log=this.#log;
+    if (action==='history') return {events:log.entries(row.id)};
+    if (action==='remove') {
+      if (pair || state.rows.some(m => m.parent === row.id)) throw new Refused('Detach agent or guests first');
       state.rows = state.rows.filter(m => m !== row);
       return this.#save(state,'remove '+row.id,who);
     }
-    if (input.action === 'unpair' && row.pair) {
+    const reason=input.reason===undefined?'':text(input.reason,/^[^\x00-\x1f\x7f]{0,160}$/u,'the reason');
+    const before=pair?.version??'';
+    const save=(label:string,result:string,version:string,values:Record<string,unknown>={})=>
+      this.#save(state,label+' '+row.id,who,{...log.event(row.id,who,label,result,before,version,reason),...values});
+    if (action==='unpair' && pair) {
       delete row.pair;
-      return this.#save(state,'forget pairing '+row.id,who);
+      return save('forget pairing','removed','',{['agentCheck:'+row.id]:null});
     }
-    const action = input.action;
-    if (action !== 'inspect' && action !== 'verify' && action !== 'confirm') throw new Refused('Invalid machine action');
-    if (action === 'inspect' ? !row.pair || row.pair.node !== input.node : row.pair) throw new Refused('Check pairing status');
-    const {candidate,n} = this.#target(row,input.node);
-    const review = this.#reviews.get(session);
-    if (action !== 'inspect') this.#reviews.delete(session);
-    if (action === 'confirm' && (!review || input.ticket !== review.id || review.node !== input.node ||
-        review.machine !== row.id || review.revision !== state.revision || review.until <= Date.now() ||
-        input.inventoryOnly !== true)) throw new Refused('Verify again and confirm inventory only');
-    return this.#exclusive(candidate.node,async () => {
-      const proof = await candidate.verify().catch(() => { throw new Refused('Agent unavailable'); });
-      if (!proof.ok) throw new Refused(proof.reason);
-      if (!authorized() || this.#read().revision !== state.revision || this.#target(row,input.node).n !== n) {
-        throw new Refused('Machine or session changed. Verify again');
+    if (action==='package') {
+      this.#packageTarget(row,input.node);
+      const pkg=this.#packages.find(p=>p.version===input.version);
+      if (!pkg || input.digest!==pkg.sha256 || (pkg!==this.#packages[0] &&
+          (!pair || ![pair.previous,pair.version].includes(pkg.version)))) throw new Refused('Check the selected package');
+      if (pair) matchDigest(pair,pkg);
+      log.write(log.event(row.id,who,'package','served',before,pkg.version));
+      return pkg;
+    }
+    if (pair && pair.node===input.node) {
+      if (action==='suspend' && !pair.suspended) {
+        pair.suspended=true;
+        return save('suspend','paused',before,log.observe(row.id));
       }
-      if (row.pair && (row.pair.fingerprint !== proof.fingerprint || row.pair.version !== proof.version)) {
-        throw new Refused('Paired identity changed. Check the certificate and protocol');
+      if (action==='revoke'||action==='revoked') {
+        const previous=log.blocked(pair.fingerprint);
+        if (input.confirmed!==true || (action==='revoke'?!!previous:previous!=='pending'))
+          throw new Refused('Check the external revocation status');
+        const status=action==='revoke'?'pending':'revoked';
+        return save('revocation',status,before,{['agentBlock:'+pair.fingerprint]:status,...log.observe(row.id)});
       }
-      if (state.rows.some(r => r !== row && r.pair?.fingerprint === proof.fingerprint)) {
-        throw new Refused('Certificate already paired to another machine');
+    }
+    const pairing=action==='verify'||action==='confirm';
+    if (!pairing && action!=='inspect' && action!=='review' && action!=='approve' && action!=='reject' && action!=='resume')
+      throw new Refused('Invalid machine action');
+    if (pairing ? pair : !pair || pair.node!==input.node) throw new Refused('Check pairing status');
+    if (pair?.suspended && action!=='resume') throw new Refused('Agent suspended. Verify to resume');
+    if (action==='resume' && !pair?.suspended) throw new Refused('Agent is not suspended');
+    if (pair && action==='inspect' && log.blocked(pair.fingerprint)) throw new Refused('Certificate revocation recorded');
+    const {candidate,n}=this.#target(row,input.node);
+    const review=this.#reviews.get(session);
+    const deciding=action==='confirm'||action==='approve'||action==='reject';
+    this.#reviews.delete(session);
+    if (deciding && (!review || review.pairing!==pairing || input.ticket!==review.id || review.node!==input.node ||
+        review.machine!==row.id || review.revision!==state.revision || review.until<=Date.now() ||
+        (action!=='reject' && input.inventoryOnly!==true))) throw new Refused('Verify again and confirm inventory only');
+    if (action==='reject' && review) {
+      return save('reject change','rejected',review.proof.version,log.observe(row.id,review.proof));
+    }
+    const current=()=>authorized() && this.#read().revision===state.revision && this.#target(row,input.node).n===n;
+    return this.#exclusive(candidate.node,async()=>{
+      let proof: Proof|undefined;
+      try {
+        const result=await candidate.verify().catch(()=>{throw new Refused('Agent unavailable');});
+        if (!current()) throw new Refused('Machine or session changed. Verify again');
+        if (!result.ok) throw new Refused(result.reason);
+        checkProof(result);
+        proof=result;
+        const blocked=log.blocked(proof.fingerprint);
+        if (blocked) throw new Refused(blocked==='pending'?'Certificate revocation pending':'Certificate revoked');
+        if (state.rows.some(r=>r!==row && r.pair?.fingerprint===result.fingerprint))
+          throw new Refused('Certificate already paired to another machine');
+        const kind=pair?change(pair,proof):undefined;
+        if (action==='inspect'||action==='resume') {
+          if (kind!=='unchanged') {
+            if (action==='resume' && pair) {
+              // Explicit resume allows review requests, never inventory under a changed identity.
+              pair.suspended=false;
+              return save('resume','review required',proof.version,log.observe(row.id,proof));
+            }
+            throw new Refused('Paired identity changed. Review the change before collecting inventory');
+          }
+          if (action==='resume' && pair) {
+            pair.suspended=false;
+            return save('resume','verified',proof.version,log.observe(row.id,proof,true));
+          }
+          log.write({...log.observe(row.id,proof,true),...log.event(row.id,who,action,'verified',before,proof.version)});
+          return proof;
+        }
+        if (action==='verify'||action==='review') {
+          const until=Math.min(Date.now()+120000,proof.expires,proof.clientExpires??Infinity,proof.at+300000);
+          const ticket=randomUUID();
+          for (const [k,v] of this.#reviews) if (v.until<=Date.now()) this.#reviews.delete(k);
+          if (pair) log.write({...log.observe(row.id,proof,kind==='unchanged'),
+            ...log.event(row.id,who,action,kind!,before,proof.version)});
+          this.#reviews.set(session,{id:ticket,machine:row.id,revision:state.revision,node:candidate.node,proof,until,pairing});
+          if (pair) {
+            const {fingerprint,clientFingerprint,version,expires,clientExpires,caExpires}=proof;
+            return {ticket,until,kind,proof:{ok:true as const,fingerprint,clientFingerprint,version,expires,clientExpires,caExpires}};
+          }
+          return {ticket,until,proof};
+        }
+        if (!review || review.until<=Date.now() || !evidenceMatches(review.proof,proof))
+          throw new Refused('Evidence changed. Verify again');
+        if (pair) {
+          if (kind==='update'||kind==='rollback') this.#packageTarget(row,candidate.node);
+          const label=approve(pair,proof,input,this.#packages);
+          const accepted=change(pair,proof)==='unchanged';
+          if (accepted) pair.checkedAt=Date.now();
+          return save('approve '+label,accepted?'verified':'review required',pair.version,log.observe(row.id,proof,accepted));
+        }
+        row.pair={node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now(),
+          expires:proof.expires,clientExpires:proof.clientExpires,clientFingerprint:proof.clientFingerprint,checkedAt:Date.now()};
+        return save('pair','inventory only',proof.version,log.observe(row.id,proof,true));
+      } catch (error) {
+        if (error instanceof Refused && authorized() && this.#read().revision===state.revision) {
+          log.write({...log.event(row.id,who,String(action),'blocked',before,proof?.version,error.message),
+            ...(pair?log.observe(row.id,proof,false,error.message):{})});
+        }
+        throw error;
       }
-      if (action === 'inspect') return proof;
-      if (action === 'verify') {
-        const until = Math.min(Date.now()+120000,proof.expires);
-        const ticket = randomUUID();
-        for (const [k,v] of this.#reviews) if (v.until <= Date.now()) this.#reviews.delete(k);
-        this.#reviews.set(session,{id:ticket,machine:row.id,revision:state.revision,node:candidate.node,proof,until});
-        return {ticket,until,proof};
-      }
-      if (!review || review.until <= Date.now() || review.proof.fingerprint !== proof.fingerprint ||
-          review.proof.version !== proof.version || review.proof.scope !== proof.scope || review.proof.volume !== proof.volume) {
-        throw new Refused('Evidence changed. Verify again');
-      }
-      row.pair = {node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now()};
-      return this.#save(state,`pair ${row.id} with ${candidate.node} for inventory only`,who);
     });
   }
 }

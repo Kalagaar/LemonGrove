@@ -5,12 +5,14 @@ import { createSecureContext, type TLSSocket } from 'node:tls';
 import { parseInventory } from './agent-client.ts';
 import { serverUrl } from './config.ts';
 
+export type LocalTLS = { clientExpires: number; clientFingerprint: string; caExpires: number };
 export type Evidence = { ok: false; reason: string } | {
   ok: true; fingerprint: string; version: string; expires: number; at: number;
   scope: string; volume: string; count: number; memoryTotal?: number;
+  clientExpires?: number; clientFingerprint?: string; caExpires?: number;
 };
 export type Candidate = {
-  node: string; url: string; machine: string; verify: () => Promise<Evidence>;
+  node: string; url: string; machine: string; tls?: LocalTLS; verify: () => Promise<Evidence>;
 };
 
 const failed = (reason: string): Evidence => ({ ok: false, reason });
@@ -73,7 +75,12 @@ function candidate(node: string, url: string, machine: string, origin: string,
   createSecureContext(credentials);
   const client = new X509Certificate(credentials.cert);
   // Fail at startup on unreadable CA material as well as an invalid key pair.
-  new X509Certificate(credentials.ca);
+  const roots = credentials.ca.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+  const certificates = roots ? roots.map(pem => new X509Certificate(pem)) : [new X509Certificate(credentials.ca)];
+  // Earliest expiry in the configured trust bundle, independent of the selected chain.
+  const tls = Object.freeze({ clientExpires: client.validToDate.getTime(),
+    clientFingerprint: client.fingerprint256.replaceAll(':','').toLowerCase(),
+    caExpires: Math.min(...certificates.map(c => c.validToDate.getTime())) });
   const destination = new URL('/v1/storage', origin);
   const body = JSON.stringify({ node, action: 'inventory' });
   async function verify(): Promise<Evidence> {
@@ -102,7 +109,8 @@ function candidate(node: string, url: string, machine: string, origin: string,
         res.on('end', () => {
           try {
             const json = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-            resolve(evidence(JSON.parse(json), node, machine, leaf));
+            const proof = evidence(JSON.parse(json), node, machine, leaf);
+            resolve(proof.ok ? { ...proof, ...tls } : proof);
           } catch { resolve(failed(invalid)); }
         });
       });
@@ -110,7 +118,7 @@ function candidate(node: string, url: string, machine: string, origin: string,
       req.end(body);
     }).catch(transportFailure);
   }
-  return Object.freeze({ node, url, machine, verify });
+  return Object.freeze({ node, url, machine, tls, verify });
 }
 
 export function enrollments(raw: unknown): Candidate[] {

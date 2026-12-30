@@ -1,0 +1,111 @@
+# Manual inventory agent package
+
+**Unsigned · lab only.** The console builds an uncompressed tar archive for Linux x64 and
+Node.js 24 with TypeScript support and `import.meta.main` (24.2 or newer in the 24 series).
+Install Node separately. There is no package manager step, privileged installer, remote
+command runner or automatic update. Windows and ARM hosts cannot run this distribution.
+Existing static storage bindings remain separate. Leave their deployments unchanged.
+
+## Verify the download offline
+
+Use HTTPS or a trusted loopback context for the browser digest check.
+Download the package as an administrator in Settings → Machines. Obtain the expected
+lowercase SHA-256 digest independently from a trusted release operator. Comparing a file
+only to a hash from the same download page cannot authenticate the publisher.
+
+The package contains exactly five regular files. The console builds `package.json` from
+the release version, includes `LICENSE.md`, and ships the inventory module as
+`src/agent.ts`. The two remaining files are `manifest.json` (format 1, target, version,
+protocol, inventory-only policy and payload sizes and hashes) and `SHA256SUMS` (payloads
+and manifest). Fixed order, permissions, timestamps and LF line endings make the same
+inputs reproducible. The archive digest covers the entire tar including its headers.
+
+In a private staging directory, set `EXPECTED_SHA256` to the independently verified digest.
+Use an empty, version-specific extraction directory. Stop on any failed step.
+
+```sh
+set -eu
+archive=lemon-grove-agent-0.11.0-linux-x64.tar
+printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
+tar -tf "$archive"
+mkdir -m 750 agent-0.11.0
+tar --no-same-owner -xf "$archive" -C agent-0.11.0
+(cd agent-0.11.0 && sha256sum --check SHA256SUMS && cat manifest.json)
+node --version
+```
+
+For additional provenance, a release operator can sign the exact archive outside the
+console using a separate signing system. For example, with a detached RSA/SHA-256
+signature and an independently trusted public key, run the following command after the
+archive hash check and before extraction.
+
+```sh
+openssl dgst -sha256 -verify release-public.pem -signature "$archive.sig" "$archive"
+```
+
+Keep all signing secrets outside the application. This optional external check does
+not change the unsigned status of the console artifact. The console does not distribute
+signatures or manage signing keys.
+
+## Install and associate
+
+1. Place the verified directory on the target under administrator ownership. Give the
+   dedicated service account read and traversal access only. Keep the prior directory.
+2. Follow [inventory-only onboarding](agent-onboarding.md) to prepare a private JSON
+   configuration, dedicated client and server trust, a restricted listener and read-only
+   storage access. The machine ID is mandatory. Keep `models` empty and `reads` and
+   `moves` false. The package rejects additional configuration fields.
+3. From the extracted directory run the local check as the service account. Review
+   identity, version, inventory completeness, storage and scope. Output can contain
+   private repository names. Start the listener manually or through your service manager.
+
+```sh
+node src/agent.ts inventory /etc/grove/alpha-inventory.json
+node src/agent.ts serve /etc/grove/alpha-inventory.json
+```
+
+4. Verify the observed identity and server leaf fingerprint independently before
+   approving the pairing. Protocol 1 accepts only inventory for the configured node.
+   The reported version comes from the installed package at process startup. A version
+   string alone does not attest the running files. Retain the verified archive digest.
+
+## Updates and certificate rotation
+
+Stage each release separately. Stop the old process, switch the service to the verified
+directory, restart and inspect before approving the new version. Keep the previous pin
+until the review completes. Investigate an unexpected identity or certificate change
+separately from an upgrade.
+
+The console reads the client certificate, key and server CA bundle at startup. The
+agent reads its server credentials and trusted client CA at startup. Check both leaf
+expiry dates. The CA date is the earliest expiry in the console's server trust bundle,
+which can include unused roots. It says nothing about the agent's client CA. Local
+client metadata can remain visible during a failed connection.
+
+Provision replacements externally. For planned CA rollover, provision overlapping trust
+first, restart the affected processes, replace leaf certificates and matching keys,
+restart again, and verify mTLS. Confirm the new server fingerprint through an independent
+channel. Remove retired trust and restart after validation. If a key is compromised,
+isolate access and follow the issuing authority's revocation procedure. Suspension and
+forgetting a pairing affect the console only. Neither stops the service nor revokes a
+certificate.
+
+## Rollback and removal
+
+A trusted operator may provision a previous local archive and its independently pinned
+SHA-256 at console startup. Both values belong in protected operator configuration.
+The loader requires a regular file up to 1 MiB, a strictly older numeric version, the
+same five-file canonical format and matching hashes. It validates bytes without
+extracting or executing them. The digest pin is the trust decision for older code.
+The first package release has no earlier official archive in this format. Retain a
+known-good installation independently.
+
+For manual rollback, stop the new agent and restore the previous verified directory
+and compatible configuration. Retain current valid credentials. Restart and reverify
+identity, certificate, version and inventory before approving the rollback. If no trusted
+previous package exists, leave access suspended until a verified installation is available.
+
+To uninstall, suspend console access, stop and disable the service, remove the enrollment
+entry and restart the console. Forget the pairing when appropriate. Retire certificates
+and credentials externally, then remove only the dedicated agent installation and service
+configuration. Leave model repositories, shared mounts and other bindings untouched.

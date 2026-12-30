@@ -1,0 +1,197 @@
+import { icon } from './icons.js';
+
+const esc = v=>String(v).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const date=t=>t?new Date(t).toLocaleString():'Not verified';
+const button=(id,label,primary=false)=>`<button type="button" class="btn${primary?' main':''}" data-life="${id}">${label}</button>`;
+const cancel='<button type="button" class="btn" data-cancel>Cancel</button>';
+const note=t=>`<p class="mc-note">${icon('read')} ${esc(t)}</p>`;
+const code=v=>`<code class="ag-print">${esc(v||'Not recorded')}</code>`;
+const ack=t=>`<label class="inline"><input type="checkbox" required> ${esc(t)}</label>`;
+const reason='<label>Reason for activity log<input name="reason" maxlength="160" placeholder="Optional · no secrets"></label>';
+const eligible=(m,n)=>!m.unassigned && n && !n.production && !n.reserved && (!m.pair||m.pair.node===n.node);
+const target=(m,instances)=>instances.some(n=>n.production||n.reserved)?null:instances.find(n=>eligible(m,n));
+const severity=t=>!t?'':t<=Date.now()?'bad':t-Date.now()<=7*86400000?'bad':t-Date.now()<=30*86400000?'warn':'';
+function expiry(t) {
+  if (!t) return 'Not verified';
+  const days=Math.ceil((t-Date.now())/86400000);
+  const label=days<=0?'Expired':days<=7?'Urgent':days<=14?'Renew soon':days<=30?'Plan renewal':'Valid';
+  return `<span class="${severity(t)}">${label}${days>0?' · '+days+'d left':''}</span><small>${esc(date(t))}</small>`;
+}
+const versions=(a,b,c)=>`<div class="ag-versions">${[['Approved',a],['Observed',b],['Available',c]].map(([k,v])=>
+  `<div><small>${k}</small><strong>${esc(v||'Unknown')}</strong></div>`).join('')}</div>`;
+export function lifecyclePanel(m,data,instances) {
+  const n=target(m,instances), p=m.pair, [pkg,old]=data.packages;
+  const linux=n&&m.os==='Linux'&&pkg;
+  if (!p) return linux?`<div class="mc-row"><h3>Inventory agent</h3>${button('package','Prepare install',true)}</div>
+    <p class="sub">Linux x64 · Node.js 24 · Manual installation · Unsigned lab package</p>`:
+    n?note('Package delivery currently targets Linux x64. Validate the platform and service account locally.'):'';
+  const {observation:o,tls,configured,blocked}=data.status[m.id];
+  const server=o?.expires??p.expires, client=tls?.clientExpires??p.clientExpires;
+  const changed=tls&&tls.clientFingerprint!==p.clientFingerprint;
+  const expired=[server,client].some(t=>t<=Date.now());
+  const state=p.suspended?'Suspended':!configured?'Disconnected':blocked==='revoked'?'Certificate revoked':blocked?'Revocation pending':expired?'Certificate expired':
+    changed?'Client review required':o?.error?'Check failed':o&&!o.accepted?'Review required':!o?'Verify agent':'Verified at last check';
+  const update=linux&&pkg.version.localeCompare(p.version,'en',{numeric:true})>0;
+  const back=linux&&old&&(old.version===p.previous||old.version===p.version);
+  const mismatch=back&&(old.version===p.previous?p.previousDigest:p.digest);
+  const conflict=mismatch&&mismatch!==old.sha256;
+  const canCheck=configured&&n&&!p.suspended;
+  return `<section class="ag-panel">
+    <div class="mc-row"><div><h3>Storage Agent</h3><span class="sub">Protocol 1 · Inventory only</span></div>
+    ${update?button('package','Review update',true):linux?button('package','View package'):''}</div>
+    ${versions(p.version,o?.version,linux?pkg.version:null)}
+    <div class="mc-row"><span class="${state==='Verified at last check'?'ok':'warn'}">${esc(state)}</span>
+    ${canCheck?button('review','Review change',!!o&&!o.accepted):''}</div>
+    <p class="sub">Last check · ${esc(date(o?.checked??p.checkedAt))}</p>
+    ${o?.error?note(o.error):''}
+    ${conflict?note('Previous archive digest differs from the original approval. Restore the verified archive.'):
+      back?button('rollback',(p.version===old.version?'Reinstall approved version ':'Roll back to ')+esc(old.version)):p.previous?note('The previous archive is not configured. Keep the approved local backup.'):''}
+    ${blocked?note('This server fingerprint is blocked. Install a replacement certificate before resuming or reviewing trust.'):''}
+    <h3>Certificates</h3>
+    ${[['Server',server],['Client',client],['CA bundle',tls?.caExpires]].map(([k,t])=>
+    `<div class="ag-cert"><b>${k}</b><div>${expiry(t)}</div>${k==='CA bundle'?'':button(k.toLowerCase(),'Rotate '+k.toLowerCase())}</div>`).join('')}
+    <details><summary>Trust details</summary><p>Paired ${esc(date(p.pairedAt))} · ${esc(p.node)}</p>
+    Approved server SHA-256${code(p.fingerprint)}Approved client SHA-256${code(p.clientFingerprint)}
+    Loaded client SHA-256${code(tls?.clientFingerprint)}
+    <p class="sub">CA expiry is the earliest in the configured bundle. The server date refers to the last observed leaf.</p></details>
+    <h3>Console access</h3><div class="acts">
+    ${p.suspended?(configured?button('resume','Verify & resume'):''):button('suspend','Suspend')}
+    ${blocked==='revoked'?'':blocked?button('revoked','Confirm CA revocation'):button('revoke','Record revocation request')}
+    ${button('removal','Removal guide')}</div>
+    </section>`;
+}
+
+export async function activity(panel,m,call,revision) {
+  if (!panel) return;
+  try {
+    const {events}=await call({action:'history',revision,id:m.id});
+    panel.innerHTML=events.map(e=>`<div class="ag-event"><b>${esc(e.action)} · ${esc(e.result)}</b>
+      <span>${esc(e.from||'—')} → ${esc(e.to||'—')}</span>
+      <small>${esc(date(e.t))} · ${esc(e.who)}</small>${e.reason?`<p>${esc(e.reason)}</p>`:''}</div>`).join('')||'<p>No agent activity yet.</p>';
+  } catch(e) { panel.textContent=e.message; }
+}
+
+const instructions={
+  suspend:['Suspend checks','Block console requests until an explicit, verified resume. The service stays running.'],
+  resume:['Verify & resume','Allow a fresh mTLS check. If a pin changed, resume review requests only. Inventory remains blocked until approval.'],
+  revoke:['Record revocation request','Request revocation separately from the issuing CA. This blocks the approved server fingerprint locally, including after forgetting.'],
+  revoked:['Confirm CA revocation','Record independent CA confirmation. The certificate stays blocked even after rollback.'],
+  removal:['Manual removal','Stop the local agent, disable its service and remove only its binaries. Preserve models and data. Handle certificates through the CA. Forget the association separately.'],
+  server:['Rotate server certificate','Generate a new key on the agent. Install the certificate and restart the agent locally. Reload the console if its trusted CA changed. Compare the new fingerprint independently before approval.'],
+  client:['Rotate client certificate','Replace the console client credentials locally. Update agent trust if required. Restart the console in a maintenance window, sign in again and check the new fingerprint independently.']
+};
+
+async function download(base,pkg) {
+  const response=await fetch('api/settings/machines',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({...base,action:'package',version:pkg.version,digest:pkg.sha256})});
+  if (!response.ok) throw Error((await response.json()).error||'Archive unavailable');
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+  if (hex!==pkg.sha256||bytes.length!==pkg.size) throw Error('Package integrity check failed');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([bytes],{type:'application/x-tar'}));
+  a.download=pkg.filename;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+
+export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clear,refresh}) {
+  const node=m.pair?.node??target(m,instances)?.node;
+  const base={revision:data.revision,id:m.id,node};
+  const d=dialog('<div class="fields mc-form"></div>');
+  const box=d.firstElementChild;
+  const show=(title,body,controls='')=>{
+    box.innerHTML=`<h2 tabindex="-1">${esc(title)} · ${esc(m.name)}</h2>${body}
+      <p class="bad" role="alert"></p><div class="acts">${cancel}${controls}</div>`;
+    box.querySelector('[data-cancel]').onclick=()=>d.close();
+    box.querySelector('h2').focus();
+  };
+  const error=e=>{box.querySelector('[role=alert]').textContent=e.message;};
+  const bind=(id,fn,confirm=false)=>{
+    const b=box.querySelector('[data-life="'+id+'"]');
+    if (!b) return;
+    const c=confirm&&box.querySelector('input[type=checkbox]');
+    if (c) {b.disabled=true;c.onchange=()=>{b.disabled=!c.checked;};}
+    b.onclick=async()=>{
+      if (c&&!c.checked) return;
+      const all=[...box.querySelectorAll('button')];
+      const enabled=all.filter(x=>!x.disabled);
+      all.forEach(x=>x.disabled=true);
+      d.oncancel=e=>e.preventDefault();
+      try { await fn(); }
+      catch (e) { error(e); }
+      finally { d.oncancel=null;enabled.forEach(x=>x.disabled=false); }
+    };
+  };
+  let saved=false;
+  const commit=async(action,extras={})=>{
+    const reason=box.querySelector('[name=reason]')?.value.trim()||'';
+    const result=await call({...base,action,reason,...extras});
+    saved=true;
+    d.close(); save(result);
+  };
+  async function review(){
+    clear();
+    d.addEventListener('close',()=>{if (!saved) void refresh();},{once:true});
+    show('Review change','<p>Checking mutual TLS and inventory…</p>');
+    const r=await call({...base,action:'review'});
+    if (!d.open) return;
+    const p=r.proof,kind=r.kind;
+    if (kind==='unchanged') {
+      show('No changes',note('The approved identity and version match. Run Check inventory for resource details.'));
+      return;
+    }
+    const cert=kind==='server'||kind==='client',rollback=kind==='rollback';
+    const pkg=data.packages[rollback?1:0];
+    const historical=rollback&&!m.pair.previousDigest;
+    const allowed=cert||m.os==='Linux'&&pkg&&pkg.version===p.version&&(!rollback||
+      (m.pair.previous===p.version&&(historical||m.pair.previousDigest===pkg.sha256)));
+    const fp=kind==='server'?p.fingerprint:p.clientFingerprint;
+    const approval=cert?
+      `<p>Approved ${kind} SHA-256</p>${code(kind==='server'?m.pair.fingerprint:m.pair.clientFingerprint)}
+      <p>Observed ${kind} SHA-256</p>${code(fp)}
+      <label>Independent SHA-256<input name="fingerprint" maxlength="95" autocomplete="off"></label>
+      ${note('Only this certificate will be approved. Review any remaining changes separately.')}`:
+      allowed?`<p>Expected archive SHA-256</p>${code(pkg.sha256)}${note('Unsigned lab package. Verify the installed archive independently. Agent version alone does not establish provenance.')}`:
+      note('No eligible verified package for this version. Restore the approved build locally and check again.');
+    show('Review '+kind,versions(m.pair.version,p.version,data.packages[0]?.version)+approval+reason+
+      (allowed?ack((cert?'I compared the certificate independently':historical?'I independently verified this historical archive for first approval':'I verified the installed package and its digest')+' and approve inventory only.'):'')+
+      `<p class="sub">Confirm by ${esc(date(r.until))}. The console will check again.</p>`,
+      button('reject','Reject')+(allowed?button('approve','Approve '+kind,true):''));
+    const ticket=r.ticket;
+    bind('reject',()=>commit('reject',{ticket}));
+    bind('approve',()=>commit('approve',{ticket,inventoryOnly:true,verified:!cert,rollback,historical,digest:pkg?.sha256,
+      fingerprint:box.querySelector('[name=fingerprint]')?.value}),true);
+  }
+  if (op==='review') {try {await review();} catch(e){error(e);}return;}
+  if (op==='package'||op==='rollback') {
+    const pkg=data.packages[op==='rollback'?1:0];
+    const title=op==='rollback'?'Manual rollback':m.pair?'Review package':'Prepare install';
+    const secure=window.isSecureContext&&crypto.subtle;
+    const next=m.pair&&!m.pair.suspended&&data.status[m.id].configured;
+    show(title,`<p>${esc(pkg.filename)} · ${pkg.size} bytes</p>
+      ${note('Unsigned lab package · Linux x64 · Node.js 24 · Inventory only')}
+      <p>SHA-256</p>${code(pkg.sha256)}
+      <ol><li>Compare the digest with a trusted source. Check SHA256SUMS after extraction in a fresh directory.</li>
+      <li>Preserve the current archive, machine ID, certificates and models. Install manually as a dedicated service with read-only mounts.</li>
+      <li>Restart the local agent. ${m.pair?'Review changes and verify inventory.':'Configure mutual TLS and use Pair agent.'}</li></ol>
+      <p class="sub">Machine ${esc(m.id)} · Node ${esc(node)} · See docs/agent-package.md</p><p role="status"></p>`,
+      (secure?button('download','Download archive',true):note('Open the console over HTTPS to verify and download the archive.'))+(next?button('review','Review installed version'):''));
+    bind('download',async()=>{
+      if (!crypto.subtle) throw Error('A secure browser context is required for digest verification');
+      await download(base,pkg);
+      box.querySelector('[role=status]').textContent='SHA-256 matched. Download requested.';
+    });
+    bind('review',review);
+    return;
+  }
+  const [title,desc]=instructions[op];
+  const guide=['removal','server','client'].includes(op);
+  const next=guide&&op!=='removal'&&!m.pair.suspended&&data.status[m.id].configured;
+  show(title,note(desc)+(guide?'':reason+ack(op==='revoked'?'I verified the CA decision independently.':
+    op==='revoke'?'I submitted the request to the CA and understand the local block.':'Confirm '+title.toLowerCase()+'.')),
+    guide?next?button('review','Review certificate',true):'':button('confirm',title,true));
+  bind('review',review);
+  bind('confirm',()=>commit(op,{confirmed:true}),true);
+}

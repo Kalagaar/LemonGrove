@@ -8,7 +8,7 @@ import { StorageAgent } from '../../src/agent.ts';
 import { parseAgent } from '../../src/agent-storage.ts';
 
 // Disposable certificates and a real loopback TLS listener, with no Lemonade workload.
-export async function machineLab(url: string) {
+export async function machineLab(url: string, upgrade=false) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(),'grove-ui-')));
   function identity(name: string) {
     const key = join(root,name+'.key'), cert = join(root,name+'.crt');
@@ -29,7 +29,8 @@ export async function machineLab(url: string) {
     for await (const chunk of req) body+=chunk;
     const input=JSON.parse(body);
     calls.push(input.action);
-    res.end(JSON.stringify(await agent.handle(input)));
+    const reply=await agent.handle(input);
+    res.end(JSON.stringify(upgrade&&calls.length<=2?{...reply,version:'0.10.0'}:reply));
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const endpoint='https://127.0.0.1:'+(server.address() as AddressInfo).port;

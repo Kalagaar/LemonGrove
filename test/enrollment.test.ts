@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,10 +20,10 @@ function folder(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-function credentials(dir: string, id: string) {
+function credentials(dir: string, id: string, days = '2') {
   const cert = join(dir, id + '.crt'), key = join(dir, id + '.key');
   execFileSync('openssl', ['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes',
-    '-days','2','-keyout',key,'-out',cert,'-subj','/CN=' + id,'-addext','subjectAltName=IP:127.0.0.1',
+    '-days',days,'-keyout',key,'-out',cert,'-subj','/CN=' + id,'-addext','subjectAltName=IP:127.0.0.1',
     '-addext','basicConstraints=critical,CA:FALSE'], { stdio: 'ignore' });
   return { cert, key };
 }
@@ -42,6 +42,7 @@ test('explicit identity is inventory-only, legacy inventory is unchanged', async
   for (const key of ['machine','protocol','version','inventoryOnly']) assert(!Object.hasOwn(old,key));
   const result = await server.handle(input);
   assert.equal(result.machine, machine);
+  assert.equal(result.version, JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version);
   assert.equal(result.protocol, 1);
   assert.equal(result.inventoryOnly, true);
   for (const action of ['read','plan','prepare','progress','commit','sample']) {
@@ -58,7 +59,7 @@ test('enrollment accepts only fixed operator-provisioned destinations and hides 
   const raw = { node, url, machine, endpoint, ...tls, ca: tls.cert };
   assert.deepEqual(enrollments([]), []);
   const [candidate] = enrollments([raw]);
-  assert.deepEqual(Object.keys(candidate!).sort(), ['machine','node','url','verify']);
+  assert.deepEqual(Object.keys(candidate!).sort(), ['machine','node','tls','url','verify']);
   for (const bad of [null, {}, [null], [raw,raw], ...[
     { endpoint: 'http://localhost' }, { endpoint: endpoint + '/path' }, { endpoint: endpoint + '?x' },
     { endpoint: 'https://user@localhost' }, { machine: '' }, { machine: null }, { node: 'invalid id' },
@@ -66,6 +67,18 @@ test('enrollment accepts only fixed operator-provisioned destinations and hides 
   ].map(patch => [{ ...raw, ...patch }])]) {
     assert.throws(() => enrollments(bad), e => e instanceof Error && !/private-file|https?:|grove-pair/.test(e.message));
   }
+});
+
+test('local trust metadata uses the earliest configured CA expiry even when the agent is unavailable', async t => {
+  const dir = folder(t), client = credentials(dir,'client'), a = credentials(dir,'first'), b = credentials(dir,'second','1');
+  const bundle = join(dir,'bundle.pem');
+  writeFileSync(bundle,Buffer.concat([readFileSync(a.cert),readFileSync(b.cert)]));
+  const candidate = enrollments([{ node, url, machine, endpoint, ...client, ca: bundle }])[0]!;
+  assert.equal(candidate.tls?.caExpires,new X509Certificate(readFileSync(b.cert)).validToDate.getTime());
+  assert(Object.isFrozen(candidate.tls));
+  t.mock.method(https,'request', () => { throw Error('private-file'); });
+  assert.deepEqual(await candidate.verify(), { ok: false, reason: 'Agent unavailable' });
+  assert.deepEqual(Object.keys(candidate.tls!).sort(), ['caExpires','clientExpires','clientFingerprint']);
 });
 
 test('verification binds the TLS leaf to the inventory and ignores caller overrides', async t => {
@@ -88,10 +101,14 @@ test('verification binds the TLS leaf to the inventory and ignores caller overri
     } });
     return req;
   });
+  const client = new X509Certificate(readFileSync(tls.cert));
+  const metadata = { clientExpires: client.validToDate.getTime(), caExpires: leaf.validToDate.getTime(),
+    clientFingerprint: createHash('sha256').update(client.raw).digest('hex') };
+  assert.deepEqual(candidate.tls, metadata);
   const verify = candidate.verify;
   const result = await Reflect.apply(verify, null, [{ action: 'prepare', endpoint: raw.endpoint }]);
   assert.deepEqual(requests, [[endpoint + '/v1/storage','POST',true,false,{ node, action: 'inventory' }]]);
-  assert.deepEqual(result, { ok: true, fingerprint: createHash('sha256').update(leaf.raw).digest('hex'),
+  assert.deepEqual(result, { ...metadata, ok: true, fingerprint: createHash('sha256').update(leaf.raw).digest('hex'),
     version: original.version, expires: leaf.validToDate.getTime(), at: original.at, scope: 'container', volume: 'pool', count: 1 });
   const refused = async (reason: RegExp) => {
     const r = await verify();
@@ -138,6 +155,7 @@ test('verification binds the TLS leaf to the inventory and ignores caller overri
   await refused(/timed out/);
   failure = 'ECONNREFUSED';
   await refused(/unavailable/);
+  assert.deepEqual(candidate.tls, metadata);
 });
 
 test('in-memory mTLS inventory uses a real client certificate and rejects an untrusted leaf', async t => {

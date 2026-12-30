@@ -7,6 +7,7 @@ import { Commands } from './commands.ts';
 import { Management } from './management.ts';
 import { bindings } from './agent-client.ts';
 import { enrollments } from './enrollment.ts';
+import { agentPackage, previousAgentPackage } from './agent-package.ts';
 import { Machines } from './machines.ts';
 import { Models } from './models.ts';
 import { profiles, saveRegistry, storageOverview } from './planning.ts';
@@ -34,6 +35,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
+  '/agent-life.js': ['agent-life.js', 'text/javascript; charset=utf-8'],
   '/machines.js': ['machines.js', 'text/javascript; charset=utf-8'],
   '/management.js': ['management.js', 'text/javascript; charset=utf-8'],
   '/backends.js': ['backends.js', 'text/javascript; charset=utf-8'],
@@ -102,7 +104,14 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     try { return enrollments(JSON.parse(readFileSync(enrollment, 'utf8'))); }
     catch { throw Error('Check LEMON_GROVE_ENROLLMENT and the enrollment TLS files'); }
   }
-  const machines = new Machines(fleet, bound, readCandidates());
+  const packages = [agentPackage()];
+  const previous = process.env.LEMON_GROVE_AGENT_PREVIOUS;
+  const digest = process.env.LEMON_GROVE_AGENT_PREVIOUS_SHA256;
+  if (previous || digest) {
+    if (!previous || !digest) throw Error('Configure both the previous archive and its trusted SHA-256');
+    packages.push(previousAgentPackage(previous,digest));
+  }
+  const machines = new Machines(fleet, bound, readCandidates(), packages);
   const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [], bound);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
@@ -243,7 +252,12 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (!sameOrigin(req)) return json(res, { error: 'This request comes from another site' }, 403);
       fleet.track(change(req, res).then(
-        (done) => json(res, done),
+        (done) => {
+          const pkg=packages.find(item=>item===done);
+          if (!pkg) return json(res,done);
+          res.writeHead(200,{'content-type':'application/x-tar','cache-control':'no-store',
+            'content-length':pkg.size,'content-disposition':'attachment; filename="'+pkg.filename+'"'}).end(pkg.bytes);
+        },
         (e: unknown) => {
           const status = e instanceof Denied ? e.status : e instanceof TooMany ? 429 : e instanceof Refused ? 400 : 0;
           if (status) return json(res, { error: (e as Error).message }, status); 

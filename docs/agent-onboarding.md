@@ -130,3 +130,45 @@ Treat this as a report on one operator-identified machine, never as proof of phy
 A successful check grants no operational
 rights to Models. Removing a candidate from the file and restarting the console stops
 future checks through that candidate. Revoke compromised credentials separately.
+
+## Agent lifecycle
+
+Open **Settings → Machines → Agent** as an administrator. The console builds an
+[unsigned lab archive](agent-package.md) for Linux x64. New installations require
+an eligible linked instance and manual configuration. Static and production links
+exclude the machine from package delivery and enrollment. Verify the service identity,
+platform, volume permissions and read-only mounts before installing.
+
+- **Check inventory** accepts only the approved identity and version. The last
+  observation is a timestamped snapshot. It does not imply continuous availability.
+- **Review change** compares fresh evidence with stored approvals. If several values
+  changed, review the server certificate first, then the client, then the package.
+  Each step needs its own review. Obtain certificate fingerprints independently.
+  Version changes require an explicit operator check of the archive SHA-256.
+  Protocol 1 cannot attest the running executable. Rejecting a change keeps the
+  previous pins and leaves the remote service untouched.
+- **Certificates** shows remaining validity for the last observed server leaf,
+  the loaded client leaf and the earliest expiry in the configured CA bundle.
+  Plan renewal at 30 days, renew soon at 14 and treat 7 days or less as urgent.
+  These warnings appear on the page. Rotate credentials externally and restart
+  affected services before verification. A legacy pairing without a client pin
+  requires review of the loaded client fingerprint.
+- **Suspend** stops console checks for this association. A verified resume accepts
+  matching pins or permits a separate review if the identity changed. Failed
+  verification keeps suspension active. A local block on the server certificate
+  takes effect when the operator records an external revocation request. Record CA
+  confirmation separately. The block survives forgetting, removal and rollback.
+  The console never contacts the CA. Retire client credentials on the agent separately.
+- **Activity** retains the latest 100 agent events per machine ID in SQLite, independent
+  of the general settings log. Treat the ID as permanent. Reusing an ID also reuses
+  its history. Do not enter credentials or sensitive paths in the optional reason.
+
+For an assisted rollback set both `LEMON_GROVE_AGENT_PREVIOUS` (a local archive path)
+and `LEMON_GROVE_AGENT_PREVIOUS_SHA256` (an independently trusted lowercase digest)
+before console startup. A missing half, incorrect hash or incompatible archive prevents
+startup. Keep the path mounted read-only. Only a previously approved version matching
+that archive can be approved as a downgrade. The original archive digest must match
+when recorded. If no previous digest was stored, explicitly confirm the historical
+archive against an independent trusted source on first approval. Never restore old trust files from a package.
+No earlier official archive exists for the initial 0.11.0 rollout. Keep the original
+installation for manual recovery and defer a version change if recovery is uncertain.

@@ -297,3 +297,23 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .mc-steps [aria-current]{background:var(--acc);color:#1a190c;padding:5px 9px;border-radius:20px;font-weight:600}
 @media(max-width:980px){.mc-layout{grid-template-columns:1fr}.mc-list{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}}
 @media(max-width:560px){.mc-content,.mc-banner{padding:15px}.mc-tabs{gap:4px;padding:0 8px;justify-content:space-between}.mc-tabs button{font-size:13px;padding:10px 0}.mc-summary,.mc-facts{grid-template-columns:1fr;gap:8px}.mc-summary>div{display:flex;gap:6px;justify-content:space-between}.mc-steps{gap:5px;font-size:12px}.mc-form .acts .btn{min-height:44px}}
+
+/* Inventory-only agent lifecycle */
+.ag-panel{overflow-wrap:anywhere}
+.ag-panel h3{margin:16px 0 7px}.ag-panel .mc-row h3{margin:0 0 3px}
+.ag-panel .mc-row,.ag-panel .acts,.ag-cert{flex-wrap:wrap;gap:8px}
+.ag-versions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:12px;background:var(--bg);border:1px solid var(--line);margin:16px 0;padding:14px 0}
+.ag-versions>div{padding-inline:15px}.ag-versions>div+div{border-left:1px solid var(--line)}
+.ag-versions strong{display:block;font-size:19px;letter-spacing:-.4px;margin-top:3px}
+.ag-versions small,.ag-cert small,.ag-event small{display:block;color:var(--ink3);font-size:13px}
+.ag-versions>div:last-child strong{color:var(--accink)}
+.ag-cert{display:flex;align-items:center;border-top:1px solid var(--line);padding-block:11px;font-size:14px}
+.ag-cert b{min-width:80px}.ag-cert div{flex:1}
+.ag-panel details{margin:12px 0}.ag-panel summary{cursor:pointer;color:var(--ink2)}
+.ag-panel .acts{justify-content:flex-start;margin-bottom:10px}
+.ag-print{display:block;word-break:break-all;white-space:normal;user-select:all;font:13px/1.5 monospace;background:var(--bg);padding:10px;border-radius:8px;margin:6px 0 12px}
+.ag-event{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}.ag-event span{margin-left:10px}.ag-event p{margin:5px 0}
+@media(max-width:620px){
+.ag-versions>div{padding-inline:6px}.ag-versions strong{font-size:16px}.ag-versions small{font-size:11px}
+.ag-cert div{min-width:120px}.ag-cert b{min-width:60px}.ag-panel .acts .btn{flex:1 1 auto}
+.mc-form .acts{flex-wrap:wrap}.mc-form .btn{white-space:normal}}

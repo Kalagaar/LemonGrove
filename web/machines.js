@@ -1,3 +1,4 @@
+import { lifecyclePanel, lifecycleAction, activity } from './agent-life.js';
 import { send } from './login.js';
 import { icon } from './icons.js';
 
@@ -21,7 +22,7 @@ const hint = text => `<p class="mc-note">${icon('read')} ${esc(text)}</p>`;
 function evidence(p) {
   return facts([['Inventory',quantity(p.count,'repository','repositories')],['Volume',p.volume],['Memory scope',p.scope],
     ['Reported',time(p.at)],...(p.fingerprint ? [['Agent version',p.version],['Certificate expires',time(p.expires)],
-      ['Certificate SHA-256',p.fingerprint]] : [])]);
+      ['Certificate SHA-256',p.fingerprint],['Client expires',p.clientExpires?time(p.clientExpires):'Unknown'],['Client SHA-256',p.clientFingerprint||'Unknown']] : [])]);
 }
 
 function editor(dialog, data, m, saved) {
@@ -131,7 +132,7 @@ export async function machinesView(root,dialog) {
   };
   const lookup = (link) => data.instances.find(n=>n.node===link.node && n.endpoint===link.endpoint);
   const agents = m => m.links.map(lookup).filter(Boolean);
-  const state = m => m.pair?'Paired':agents(m).some(n=>n.legacy)?'Existing binding':m.unassigned?'Unassigned':'Not paired';
+  const state = m => m.pair?.suspended?'Suspended':m.pair?'Paired':agents(m).some(n=>n.legacy)?'Existing binding':m.unassigned?'Unassigned':'Not paired';
   function saved(result,id) {
     data=result; selected=id; query=''; filter='all'; tab='Overview'; reports.clear(); render();
     status().textContent='Machine registry saved. Server settings unchanged.';
@@ -164,15 +165,17 @@ export async function machinesView(root,dialog) {
     if (!active) {panel.innerHTML='<p>No matching entries. Clear filters or add a machine.</p>';return;}
     panel.innerHTML=`<div class="mc-banner">${equipment()}<div>${icon(active.kind||'system')}<h2>${esc(active.name)}</h2></div><p>${active.unassigned?'Unassigned Lemonade instance':esc(active.os+' · '+kinds[active.kind]+' · '+active.id)} · ${state(active)}</p></div>
     <div class="mc-tabs">${['Overview','Agent','Resources','Activity'].map(t=>`<button aria-pressed="${tab===t}" data-tab="${t}">${t}</button>`).join('')}</div><div class="mc-content">${content(active)}</div>`;
+    if (tab==='Activity'&&!active.unassigned) void activity(panel.querySelector('[data-events]'),active,call,data.revision);
   }
   function content(m) {
-    if (tab==='Activity') return '<h3>Recent registry activity</h3>'+ (data.changes.map(c=>`<p>${esc(c.what)}<br><span class="sub">${esc(time(c.t))} · ${esc(c.who||'Administrator')}</span></p>`).join('')||'<p>No recorded changes.</p>');
+    if (tab==='Activity') return m.unassigned?'<p>Register the machine to keep agent history.</p>':
+      '<h3>Agent activity</h3><div data-events>Reading history…</div><h3>Recent registry activity</h3>'+ (data.changes.filter(c=>c.what.split(' · ')[1]?.split(' ').includes(m.id)).map(c=>`<p>${esc(c.what)}<br><span class="sub">${esc(time(c.t))} · ${esc(c.who||'Administrator')}</span></p>`).join('')||'<p>No recorded changes.</p>');
     if (tab==='Resources') {
       const seen = new Set();
       const verified = data.rows.flatMap(r=>{
         const p=reports.get(r.pair?.node);
         if (!p?.fingerprint || r.kind!=='bare-metal' || p.scope!=='host' || !p.memoryTotal || seen.has(p.fingerprint) ||
-            Date.now()-p.at>300000 || p.at-Date.now()>30000 || p.expires<=Date.now()) return [];
+            Date.now()-p.at>300000 || p.at-Date.now()>30000 || p.expires<=Date.now() || p.clientExpires<=Date.now()) return [];
         seen.add(p.fingerprint);
         return [p.memoryTotal];
       });
@@ -180,8 +183,8 @@ export async function machinesView(root,dialog) {
         ${hint('Session snapshot. One report per registered bare metal identity. Guest limits are excluded. Host identity is declared by the administrator. Check inventory under Agent.')}
         <h3>Selected machine</h3>${agents(m).map(n=>lineReport(n)).join('')||'<p>No linked instance.</p>'}<p><a href="#settings-storage">Storage registry</a></p>`;
     }
-    if (tab==='Agent') return `<h3>Agent identity</h3>
-      ${m.pair?facts([['Paired',time(m.pair.pairedAt)],['Certificate SHA-256',m.pair.fingerprint]])+action('unpair','Forget pairing'):''}
+    if (tab==='Agent') return `${lifecyclePanel(m,data,agents(m))}
+      ${m.pair?action('unpair','Forget pairing'):''}
       ${agents(m).map(n=>agent(m,n)).join('')||'<p>Link an existing instance before pairing.</p>'}
       ${hint('This page can only request inventory metadata. Existing permissions elsewhere are unchanged.')}`;
     return `<div class="mc-summary"><div>Agent<b>${state(m)}</b></div><div>Inventory<b>${agents(m).some(n=>reports.has(n.node))?'Checked':'Not checked'}</b></div><div>New grants<b>None</b></div></div>
@@ -202,7 +205,9 @@ export async function machinesView(root,dialog) {
     let control;
     if (legacy) control = '<p>Existing binding · Managed by file</p>';
     else if (n.reserved) return '<p>Reserved by the static configuration. Check the server address.</p>';
-    else if (n.production) return '<p>Production instance protected.</p>';
+    else if (agents(m).some(a=>a.reserved)) return '<p>Static binding protected on this machine.</p>';
+    else if (agents(m).some(a=>a.production)) return '<p>Production instance protected.</p>';
+    else if (linked&&(m.pair.suspended||data.status[m.id].blocked)) return hint('Inventory blocked. Review console access and certificate status.');
     else if (m.unassigned) return '<p>Register this machine first.</p>';
     else if (n.candidate!==m.id) return `<p>${esc(n.name)} · No matching enrollment.</p>
       <details><summary>Prepare this agent</summary>
@@ -221,6 +226,16 @@ export async function machinesView(root,dialog) {
     if (!button) return;
     const {mc,select,tab:next,check,node}=button.dataset;
     const m=choices().find(r=>r.id===selected);
+    if (button.dataset.life) {
+      const current=data;
+      const clear=()=>{reports.delete(m.pair?.node);list();};
+      const save=result=>{
+        if (data!==current) {void refresh();return;}
+        data=result;reports.clear();tab='Agent';render();
+        status().textContent='Agent decision saved. Server settings unchanged.';
+      };
+      return lifecycleAction(button.dataset.life,{m,instances:agents(m),data,call,dialog,save,clear,refresh});
+    }
     if (select||next||mc==='agent') {
       selected=select||selected;
       tab=select?'Overview':next||'Agent';
@@ -260,9 +275,13 @@ export async function machinesView(root,dialog) {
         const report=await call({action:check,revision:data.revision,id:m.id,node,endpoint:target.endpoint});
         if (data!==snapshot) return;
         reports.set(node,report);
+        if (check==='inspect') data.status[m.id].observation={accepted:true,version:report.version,expires:report.expires,checked:Date.now()};
         status().textContent='Inventory checked.';
-      } catch (error) { status().textContent=error.message; }
-      finally {if (data===snapshot) list();}
+      } catch (error) {
+        if (data!==snapshot) return;
+        if (check==='inspect') data.status[m.id].observation={error:error.message,checked:Date.now()};
+        status().textContent=error.message;
+      } finally {if (data===snapshot) list();}
     }
   };
   await refresh();

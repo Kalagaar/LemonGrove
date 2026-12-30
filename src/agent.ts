@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { realpath } from 'node:fs/promises';
-import { createServer } from 'node:https';
+import { identityInventory, serve, validId } from './agent-inventory.ts';
 import { UncertainSwitch, cachePlan, changeCache, counters, inventory, measureReads, observe, parseAgent,
   type AgentConfig, type CacheModel } from './agent-storage.ts';
 
@@ -20,7 +20,7 @@ export class StorageAgent {
 
   constructor(config: AgentConfig, check: StorageAgent['check'], grants: StorageAgent['grants'] = {}, machine?: unknown) {
     if (machine !== undefined) {
-      if (typeof machine !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(machine) ||
+      if (!validId(machine) ||
           config.models.length || [grants.reads, grants.moves].some(v => v !== undefined && v !== false)) {
         throw Error('Machine enrollment requires a valid identity and no operational grants');
       }
@@ -39,14 +39,13 @@ export class StorageAgent {
       throw Error('Inventory only');
     }
     if (action === 'inventory') {
+      if (this.#machine) return identityInventory(c, this.#machine);
       const models = [];
       for (const m of c.models) {
         const observed = await observe(c,m).catch(() => null);
         models.push({ model: m.model, repo: m.repo, location: observed?.location ?? 'unknown', sha256: m.sha256 });
       }
       const report = await inventory(c);
-      if (this.#machine) return { ...report, machine: this.#machine, protocol: 1, version: '0.10.0',
-        inventoryOnly: true, models: [], moves: false, reads: false };
       return { ...report, models, moves: this.grants.moves === true && report.kind === 'view',
         reads: this.grants.reads === true && report.kind !== 'unknown' };
     }
@@ -131,20 +130,6 @@ if (import.meta.main) {
   } else if (process.argv[2] === 'serve') {
     const agent = new StorageAgent(config,localCheck(config,raw.lemonadePort ?? 13305,process.env.LEMONADE_API_KEY),
       grants, raw.machine);
-    const server = createServer({ ca: readFileSync(raw.ca), cert: readFileSync(raw.cert), key: readFileSync(raw.key),
-      requestCert: true, rejectUnauthorized: true, requestTimeout: 10000 }, async (req,res) => {
-      res.setHeader('content-type','application/json');
-      try {
-        if (req.method !== 'POST' || req.url !== '/v1/storage') throw Error();
-        let body = '';
-        req.setEncoding('utf8');
-        for await (const chunk of req) {
-          body += chunk;
-          if (body.length > 4096) throw Error();
-        }
-        res.end(JSON.stringify(await agent.handle(JSON.parse(body))));
-      } catch { res.writeHead(409).end('{}'); }
-    });
-    server.listen(raw.port ?? 9443,raw.bind ?? '127.0.0.1');
+    serve(raw, input => agent.handle(input));
   } else throw Error('Expected inventory or serve and a configuration file');
 }
