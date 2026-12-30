@@ -1,3 +1,4 @@
+import { managementView } from './management.js';
 import { channelList, editChannel } from './channels.js';
 import { operations } from './operations.js';
 import { performanceView } from './performance.js';
@@ -7,7 +8,7 @@ import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -251,6 +252,7 @@ function draw() {
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
   if (section === 'maintenance') { drawMaintenance(box); return; }
   if (section === 'operations') { operations(box, data.notifications.channels, ask); return; }
+  if (section === 'management') { void managementView(box, ask, dialog); return; }
   if (section === 'performance') { void performanceView(box, data.servers, ask, dialog); return; }
   if (section === 'account') { box.innerHTML = accountSection(); drawAccount(); return; }
   box.innerHTML = section === 'alerts' ? alertsSection() : section === 'console' ? consoleSection() : serversSection(fleetNow);
@@ -326,6 +328,8 @@ function edit(s) {
     <label>Name<input name="name" required maxlength="60" value="${esc(s?.name ?? '')}"></label>
     <label>Address<input name="url" required maxlength="300" placeholder="192.0.2.10" value="${esc(s?.url ?? '')}"><span class="sub">The IP address is enough when Lemonade uses its own port, 13305.</span></label>
     <fieldset><legend>Machine</legend><div class="pick">${MACHINES.map(([k, label, ic]) => `<label><input type="radio" name="machine" value="${k}"${(s?.machine ?? '') === k ? ' checked' : ''}><span>${icon(ic)}${label}</span></label>`).join('')}</div></fieldset>
+    <div class="schedule-fields"><label>Group<input name="group" maxlength="40" value="${esc(s?.group ?? '')}"></label>
+      <label>Tags<input name="tags" placeholder="Comma-separated" value="${esc((s?.tags ?? []).join(', '))}"></label></div>
     <label>Used in production by<input name="production" maxlength="80" placeholder="Leave empty if nothing depends on it" value="${esc(s?.production ?? '')}"></label>
     <div class="fields tight">
       <label>Required models<textarea name="requiredModels" rows="3" spellcheck="false" placeholder="One exact model name per line">${esc((s?.requiredModels ?? []).join('\n'))}</textarea></label>
@@ -358,7 +362,7 @@ function edit(s) {
       select.value = '';
     };
   }
-  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
+  const read = () => ({ name: form.elements.name.value, url: form.elements.url.value, machine: form.elements.machine.value, group: form.elements.group.value, tags: form.elements.tags.value.split(',').map((x) => x.trim()).filter(Boolean), production: form.elements.production.value, requiredModels: required(), commands: form.elements.commands.checked, apiKey: form.elements.apiKey.value, removeKey: form.elements.removeKey?.checked ?? false });
   $('[data-test]', d).onclick = async (e) => {
     if (!form.elements.url.reportValidity()) return;
     e.target.disabled = true;
@@ -387,7 +391,7 @@ export async function settingsView(root, name, fleet, user) {
   section = mine.some(([k]) => k === name) ? name : mine[0][0];
   const asked = section;
   fleetNow = fleet;
-  root.innerHTML = `<div class="head"><div><h1>Settings</h1><p class="sub">Changes apply at once. They concern this console only, and change nothing on the Lemonade servers.</p></div><p id="said" role="status"></p></div>
+  root.innerHTML = `<div class="head"><div><h1>Settings</h1><p class="sub">Manage this console and its connections to Lemonade servers.</p></div><p id="said" role="status"></p></div>
     <div class="settings"><nav class="side" aria-label="Settings">${mine.map(([k, label, ic]) => `<a href="#settings-${k}"${k === section ? ' aria-current="page"' : ''}>${icon(ic)}${label}</a>`).join('')}</nav><div id="section"><p class="sub">Reading the settings…</p></div></div>`;
   try {
     const answer = await send('GET', section === 'users' ? 'api/users' : section === 'account' ? 'api/account' : 'api/settings');

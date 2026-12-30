@@ -6,7 +6,7 @@ import { DeliveryLog } from './deliveries.ts';
 import { ProbeLog, compare } from './performance.ts';
 import { IncidentCenter } from './incidents.ts';
 import { availability, Observations } from './availability.ts';
-import type { CommandRecord, Meters, RequestRecord, Speed } from './types.ts';
+import type { CommandRecord, Inventory, Meters, RequestRecord, Speed } from './types.ts';
 
 export type SpanKind = 'loaded' | 'busy';
 export interface Span { node: string; model: string; kind: SpanKind; start: number; end: number }
@@ -63,7 +63,7 @@ export class Store {
 
   /** Reusing an id would attach a removed server's records to its replacement. */
   hasHistory(node: string): boolean {
-    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe'].some((table) =>
+    return ['sample', 'minute', 'request', 'span', 'command', 'event', 'availability', 'incident', 'probe', 'inventory'].some((table) =>
       this.#db.prepare(`SELECT 1 FROM ${table} WHERE node = ? LIMIT 1`).get(node) !== undefined);
   }
 
@@ -146,6 +146,17 @@ export class Store {
 
   requests(node: string, limit: number): RequestRecord[] {
     return this.#db.prepare(`SELECT t, node, model, count, promptTokens, outputTokens, tps, ttft FROM request WHERE node = ? ORDER BY t DESC, id DESC LIMIT ?`).all(node, limit) as unknown as RequestRecord[];
+  }
+
+  recordInventory(node: string, t: number, data: Inventory): void {
+    const encoded = JSON.stringify(data);
+    const last = this.#db.prepare('SELECT data FROM inventory WHERE node=? ORDER BY id DESC LIMIT 1').get(node);
+    if (last?.['data'] !== encoded) this.#db.prepare('INSERT INTO inventory(node,t,data) VALUES(?,?,?)').run(node, t, encoded);
+  }
+
+  inventory(node: string, limit = 10) {
+    return this.#db.prepare('SELECT t,data FROM inventory WHERE node=? ORDER BY id DESC LIMIT ?').all(node, limit)
+      .map((r) => ({ t: Number(r['t']), data: JSON.parse(String(r['data'])) as Inventory }));
   }
 
   setting<T>(key: string): T | null {
@@ -268,6 +279,9 @@ export class Store {
       this.#db.prepare('DELETE FROM event WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM delivery WHERE t < ?').run(end);
       this.#db.prepare('DELETE FROM probe WHERE t < ?').run(end);
+      this.#db.prepare(`DELETE FROM inventory WHERE t < ? AND id NOT IN
+        (SELECT max(id) FROM inventory WHERE node IN
+          (SELECT json_extract(value,'$.id') FROM json_each((SELECT value FROM setting WHERE key='servers'))) GROUP BY node)`).run(end);
       this.#db.prepare('DELETE FROM availability WHERE end < ?').run(end);
       this.#db.prepare('DELETE FROM incident_log WHERE incident IN (SELECT id FROM incident WHERE closed < ?)').run(end);
       this.#db.prepare('DELETE FROM incident WHERE closed < ?').run(end);

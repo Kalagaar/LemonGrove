@@ -3,7 +3,7 @@
   "database": "data/fleet.db",
   "pollSeconds": 2,
   "servers": [
-    { "id": "alfa", "name": "Alfa", "url": "http://192.0.2.10:13305", "machine": "bare-metal" },
+    { "id": "alfa", "name": "Alfa", "url": "http://192.0.2.10:13305", "machine": "bare-metal", "group": "Lab", "tags": ["gpu"] },
     { "id": "bravo", "name": "Bravo", "url": "http://192.0.2.11:13305", "machine": "lxc", "production": "Search service", "apiKeyEnv": "BRAVO_API_KEY" }
   ]
 }

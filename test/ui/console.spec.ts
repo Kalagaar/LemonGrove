@@ -140,3 +140,81 @@ test('percentiles, confirmed benchmark and synthetic check with saved anomaly se
   await expect(summary.getByRole('cell', { name: '1 / 1' })).toHaveCount(2);
   await expect(summary.getByRole('columnheader', { name: 'P95 / P99 elapsed' })).toBeVisible();
 });
+
+test('mobile bulk maintenance blocks a model command until maintenance ends', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('link', { name: 'Management', exact: true }).click();
+  const preview = async (operation: string) => {
+    await page.getByLabel('Select visible').check();
+    await page.getByRole('combobox', { name: 'Operation' }).selectOption(operation);
+    if (operation === 'model') {
+      await page.getByRole('combobox', { name: 'Command' }).selectOption('unpin');
+      await page.getByRole('textbox', { name: 'Model' }).fill('assistant');
+    }
+    await page.getByRole('button', { name: 'Preview changes' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+  };
+  const apply = async () => {
+    await page.getByRole('button', { name: 'Confirm changes' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('table', { name: 'Fleet inventory' })).toBeVisible();
+  };
+  await preview('start');
+  await apply();
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390);
+  await preview('model');
+  await expect(page.getByRole('dialog')).toContainText('maintenance');
+  await expect(page.getByRole('button', { name: 'Confirm changes' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await preview('end');
+  await apply();
+  await preview('model');
+  await apply();
+  await expect(page.getByText(/Alpha · Submitted/)).toBeVisible();
+});
+
+test('fleet management previews, filters, compares and reapplies a template', async ({ page }) => {
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('link', { name: 'Management', exact: true }).click();
+  await expect(page.getByText(/Test CPU/)).toBeVisible();
+  await page.getByLabel('Template name').fill('Standard');
+  await page.getByRole('button', { name: 'Save template' }).click();
+  await expect(page.getByText('Template saved')).toBeVisible();
+  const select = () => page.getByLabel('Select visible').check();
+  const preview = () => page.getByRole('button', { name: 'Preview changes' }).click();
+  const confirm = async () => {
+    await page.getByRole('button', { name: 'Confirm changes' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Alpha · Saved')).toBeVisible();
+  };
+  await select();
+  await page.getByLabel('Group', { exact: true }).last().fill('Lab');
+  await page.getByLabel('Tags', { exact: true }).fill('gpu, local');
+  await preview();
+  await expect(page.getByRole('dialog')).toContainText('Lab');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('table')).not.toContainText('Lab');
+  await preview();
+  await confirm();
+  await page.getByRole('combobox', { name: 'Group' }).selectOption({ label: 'Lab' });
+  await select();
+  await page.getByRole('combobox', { name: 'Operation' }).selectOption('required');
+  await page.getByLabel('Required models', { exact: true }).fill('assistant');
+  await preview();
+  await confirm();
+  const reference = () => page.getByLabel('Compare with').selectOption({ label: 'Template · Standard' });
+  await reference();
+  await page.getByText('1 difference').click();
+  await expect(page.getByText('Reference · chat')).toBeVisible();
+  await select();
+  await page.getByRole('combobox', { name: 'Operation' }).selectOption('template');
+  await preview();
+  await confirm();
+  await reference();
+  await expect(page.getByText('Matches')).toBeVisible();
+  await page.getByRole('link', { name: 'Fleet', exact: true }).click();
+  await page.getByLabel('Filter by group').selectOption('Lab');
+  await page.getByLabel('Filter by tag').selectOption('gpu');
+  await expect(page.locator('[data-node="alpha"]')).toBeVisible();
+});

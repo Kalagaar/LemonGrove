@@ -27,6 +27,11 @@ schema version, otherwise 503. GET returns only `{"status":"ok"}` or `{"status":
 | GET plan?node=ID&action=load&model=NAME | Administrator | Proposed command, side effects, warnings and required confirmation |
 | POST commands | Administrator | Send node, action, model, unloads, warnings and any required confirm from the preview. Check commands for the final result. |
 | GET settings | Administrator | Server configuration without API keys, notification status and recent changes |
+| GET settings/management | Administrator | Servers with labels, monitoring profile, local policies, last ten inventory snapshots and update status, plus templates and cached release information |
+| POST settings/templates | Administrator | Send action save, name and source node, or action delete and name. Up to 50 unique names. |
+| POST settings/preview | Administrator | Send ids and operation. Returns token, expires and rows with effects, refusal or required confirmation. |
+| POST settings/apply | Administrator | Send the single-use token and optional confirm array in target order. Returns a result per server. |
+| POST settings/updates | Administrator | Send {} to check the latest stable Lemonade release. Returns version and checked when known, attempted and optional error. |
 | PUT settings/notifications | Administrator | Send enabled and optional muteMinutes (0, 30, 60 or 240) for all channels. |
 | PUT settings/channels | Administrator | Send channel id, enabled, nodes (array of server IDs, empty for all), minimum (info, warning or critical) and afterMinutes (integer 0–10080). Returns settings. |
 | POST settings/notifications/test | Administrator | Send a channel id or an empty object for the default webhook. Sends a test even when disabled. |
@@ -82,3 +87,23 @@ to its saved address, `models` equal to its ordered requiredModels array and a `
 Use mode reload or pin, delay of 10–86400 seconds, attempts of 1–5 per hour and an optional boolean
 shared. Setting shared to true accepts the risk of losing other resident models if a load fails.
 Review [recovery and backup behavior](../README.md#automatic-model-recovery) before enabling writes.
+
+## Bulk operations
+
+Use `POST settings/preview` with an array of 1–50 unique server IDs in `ids` and an `operation`.
+
+| Operation | Additional fields |
+|---|---|
+| labels | group string and tags array, both required. Empty values clear the respective field. |
+| template | template name in template |
+| required | requiredModels array of exact names |
+| maintenance | action start, schedule or end, with the same window fields as settings/maintenance |
+| model | action load, unload, pin or unpin and model name, maximum 10 servers |
+
+For example, preview `{"ids":["alfa","bravo"],"operation":"maintenance","action":"start","minutes":30}`.
+Review every row. Apply with `{"token":"<token from preview>"}` in the same session within two minutes.
+Only the latest preview in that session remains valid. Changes to server configuration or templates
+invalidate previews. For production commands supply the server name at its original index in
+`confirm`, using null for other rows. Configuration changes commit together. Model commands are
+checked individually before submission. Skipped servers are listed in the response. Poll the command
+history for final outcomes.

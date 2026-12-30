@@ -24,6 +24,7 @@ Free for any noncommercial use; for commercial use, ask for a licence: see [Lice
 - **Backup and restore** with manual or scheduled SQLite snapshots, verification and automatic rotation.
 - **Operations** with console health, storage, collector failures, delivery history and guarded retries.
 - **Performance** with comparable chat benchmarks, scheduled synthetic checks, anomaly alerts and P95/P99 metrics.
+- **Fleet management** with groups, tags, reusable templates, configuration comparisons, bulk actions and inventory history.
 
 A figure that a server does not report is shown as "not reported", never as zero.
 
@@ -54,8 +55,44 @@ With Docker, start from `compose.example.yaml`.
 | `pollSeconds` | How often each server is read, from 1 to 60 | `2` |
 | `servers[].id`, `name`, `url` | The server; `id` holds only `a-z`, `0-9` and `-` | required, except `name` |
 | `servers[].production` | What depends on this server; turns on the first three warnings | none |
+| `servers[].group`, `servers[].tags` | Optional group and up to 12 case-sensitive tags, each up to 40 characters | none |
 | `servers[].apiKeyEnv` | The environment variable that holds the server's API key | none |
 | `servers[].requiredModels` | Exact names of models expected in memory, e.g. `["Qwen3-4B", "Qwen3-Embedding-0.6B"]` | `[]` |
+
+## Managing a fleet
+
+Use **Settings → Servers** to assign a group and comma-separated tags. These labels are visible
+to everyone who can see the fleet, including users of open view. Keep sensitive data out of labels.
+Group and tag filters narrow the cards, totals, warnings and timeline on the Fleet page.
+
+Administrators can use **Settings → Management** to compare servers against a reference server
+or a named template. Save a template from a server to copy its alerts, custom rules, anomaly
+threshold and required models. Applying one replaces these fields. A changed set of required models
+disables automatic recovery. Server comparisons also cover command permissions, recovery policies
+and scheduled checks. These settings, maintenance, labels, production status, addresses and keys
+stay local to each server. Editing a source server does not change saved templates.
+
+Select visible servers or check individual rows. Preview label changes, required models, templates,
+maintenance or model commands before confirming. Settings apply together in a single transaction.
+A preview is valid in the same login session for up to two minutes. A newer preview, server edit
+or template change invalidates it. Scheduled windows use the browser's time zone.
+Model commands run independently on up to ten servers. Review each warning and type the production
+server names when prompted. A server in maintenance is skipped. **Submitted** means the command
+was accepted. Check each server's command history for its outcome.
+
+The inventory records changes to the information Lemonade reports, including CPU, RAM, GPU,
+NPU, model disk capacity, OS, Lemonade and engine versions. Management shows the last ten
+snapshots per server. Retention follows the history setting and preserves the latest known
+snapshot for configured servers, including offline ones. Use **Refresh** for new readings.
+
+**Check for updates** compares installed Lemonade versions with the
+[latest stable release](https://github.com/lemonade-sdk/lemonade/releases/latest).
+It makes one HTTPS request to GitHub's public API from the console host, without server data
+or API keys. Requests within one minute reuse the last result. To enable daily checks set
+`LEMON_GROVE_UPDATE_CHECKS=1` and restart the console. By default only manual checks contact GitHub.
+Failures show a warning and keep the last verified version. Unrecognized version strings show
+**Unknown**. Engine update flags come directly from Lemonade. The existing **outdated** alert
+compares peers in your fleet. No software is installed by the check.
 
 ## Required models
 
@@ -113,11 +150,11 @@ capacity require manual review. Other resident models block automatic loads unle
 the risk of loading alongside idle models. **Lemonade may unload every resident model after a failed load**,
 including pinned ones. Checks and commands are separate requests. External changes can race them.
 
-## Upgrading to 0.3.0
+## Upgrading to 0.4.0
 
 Keep a verified copy of your current database before upgrading. Lemon Grove uses SQLite
 `user_version` to apply pending migrations in a single transaction on startup. It upgrades
-unversioned and 0.2 databases automatically to schema version 3 and refuses newer, unsupported schema versions. A migration
+unversioned, 0.2 and 0.3 databases automatically to schema version 4 and refuses newer, unsupported schema versions. A migration
 failure rolls back the transaction and stops startup. To roll back the release, use the previous
 application with the pre-upgrade copy. See the [release notes](CHANGELOG.md).
 

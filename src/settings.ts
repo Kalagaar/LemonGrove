@@ -2,7 +2,7 @@ import type { Fleet } from './collector.ts';
 import { Notifications } from './notifications.ts';
 import { changeWindows, occurrence } from './maintenance.ts';
 import { parsePolicy, type Policy } from './policy.ts';
-import { ALERTS, defaultAlerts, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
+import { ALERTS, defaultAlerts, labels, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
 /** A change the page asked for that cannot be made; its message is for the person who asked. */
@@ -12,6 +12,15 @@ const MAX_SERVERS = 50;
 
 export interface ServerView extends Omit<ServerConfig, 'apiKey' | 'apiKeyEnv'> { key: 'none' | 'saved' | 'environment' }
 export interface SettingsView { asOf: number; servers: ServerView[]; pollSeconds: number; historyDays: number; notifications: ReturnType<Notifications['view']>; changes: { t: number; what: string; who: string | null }[] }
+
+export function profile(s: ServerConfig) {
+  return {
+    alerts: [...s.alerts].sort(), requiredModels: [...(s.requiredModels ?? [])].sort(),
+    rules: [...(s.policy?.rules ?? [])].sort((a, b) => a.metric.localeCompare(b.metric)), deviation: s.deviation ?? 0,
+  };
+}
+type Profile = ReturnType<typeof profile>;
+type Template = Profile & { name: string };
 
 /** What can be changed from the page. It lives in the console's database: the file only fills it the first time. */
 export class Settings {
@@ -52,6 +61,91 @@ export class Settings {
       pollSeconds: this.#pollSeconds, historyDays: this.#historyDays, changes: this.#store.changes(20),
       notifications: this.notifications.view(),
     };
+  }
+
+  revision = 0;
+
+  templates(): Template[] { return this.#store.setting<Template[]>('templates') ?? []; }
+
+  template(input: Obj, who: string): void {
+    const name = typeof input['name'] === 'string' ? input['name'].trim() : '';
+    if (!name || name.length > 60 || /[\r\n]/.test(name)) throw new Refused('Choose a template name of up to 60 characters');
+    const list = this.templates();
+    const found = list.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    const next = list.filter((x) => x !== found);
+    const action = input['action'];
+    if (action === 'save') {
+      if (found) throw new Refused('This template already exists');
+      if (list.length >= 50) throw new Refused('No more than 50 templates');
+      next.push({ name, ...profile(this.#find(String(input['node'] ?? ''))) });
+    } else if (action !== 'delete' || !found) throw new Refused('Unknown template or action');
+    this.#store.saveSettings({ templates: next }, Date.now(), [(action === 'save' ? 'Saved' : 'Deleted') + ' template ' + name], who);
+    this.revision++;
+  }
+
+  /** Prepare every target before committing any changes. Re-evaluate window times on confirmation. */
+  batch(ids: string[], input: Obj, who?: string) {
+    const now = Date.now();
+    const template = this.templates().find((x) => x.name === input['template']);
+    const updates = new Map<string, ServerConfig>();
+    const rows = ids.map((id) => {
+      const server = this.#find(id);
+      const next = { ...server };
+      const effects: string[] = [];
+      const describe = (field: string, before: unknown, after: unknown) => {
+        if (JSON.stringify(before) !== JSON.stringify(after)) effects.push(field + ' ' + JSON.stringify(before) + ' → ' + JSON.stringify(after));
+      };
+      try {
+        switch (input['operation']) {
+          case 'labels':
+            if (input['group'] === undefined || input['tags'] === undefined) throw new Error('Specify a group and tags');
+            delete next.group;
+            delete next.tags;
+            Object.assign(next, labels(input['group'], input['tags']));
+            describe('Group', server.group ?? '', next.group ?? '');
+            describe('Tags', server.tags ?? [], next.tags ?? []);
+            break;
+          case 'template':
+          case 'required': {
+            if (input['operation'] === 'template') {
+              if (!template) throw new Error('Choose an existing template');
+              next.alerts = template.alerts;
+              next.deviation = template.deviation;
+              next.policy = { ...server.policy, rules: template.rules };
+              next.requiredModels = template.requiredModels;
+            } else next.requiredModels = parseRequiredModels(input['requiredModels']);
+            const before = profile(server), after = profile(next);
+            for (const key of Object.keys(before) as (keyof Profile)[]) describe(key, before[key], after[key]);
+            if (JSON.stringify(before.requiredModels) === JSON.stringify(after.requiredModels)) {
+              next.requiredModels = server.requiredModels;
+            } else if (next.policy?.recovery) {
+              next.policy = { rules: next.policy.rules };
+              effects.push('Automatic recovery will be disabled');
+            }
+            break;
+          }
+          case 'maintenance': {
+            if (!['start', 'end', 'schedule'].includes(String(input['action']))) throw new Error('Choose a maintenance action');
+            const change = changeWindows(server.maintenance ?? [], input, now);
+            next.maintenance = change.windows;
+            effects.push(change.change);
+            break;
+          }
+          default: throw new Error('Unknown batch operation');
+        }
+      } catch (e) { throw new Refused(server.name + ' · ' + (e instanceof Error ? e.message : 'Invalid operation')); }
+      if (effects.length) updates.set(id, next);
+      return { id, name: server.name, effects };
+    });
+    if (who && updates.size) {
+      const servers = this.#servers.map((s) => updates.get(s.id) ?? s);
+      const changes = rows.filter((r) => updates.has(r.id)).map((r) => 'Batch · ' + r.name + ' · ' + r.effects.join(' · '));
+      this.#store.saveSettings({ servers }, now, changes, who);
+      this.#servers = servers;
+      this.revision++;
+      this.#apply();
+    }
+    return rows;
   }
 
   maintenance(id: string, input: Obj, who: string): void {
@@ -126,7 +220,9 @@ export class Settings {
     const old = this.#find(id);
     const now = { ...this.#read(input, old), id };
     const show = (v: unknown): string => (v === true ? 'on' : Array.isArray(v) ? v.join(', ') || 'none' : String(v ?? 'none'));
-    const what = (['name', 'url', 'machine', 'production', 'alerts', 'commands'] as const).filter((k) => show(old[k]) !== show(now[k])).map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
+    const what = (['name', 'url', 'group', 'tags', 'machine', 'production', 'alerts', 'commands'] as const)
+      .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(now[k]))
+      .map((k) => `${k === 'url' ? 'address' : k} from ${show(old[k])} to ${show(now[k])}`);
     if (old.apiKey !== now.apiKey || old.apiKeyEnv !== now.apiKeyEnv) what.push(now.apiKey ? 'API key replaced' : 'API key removed');
     if (old.policy?.recovery && !now.policy?.recovery) what.push('automatic recovery disabled');
     if (old.synthetic && !now.synthetic) what.push('synthetic checks disabled');
@@ -214,6 +310,8 @@ export class Settings {
     const given = input['alerts'] ?? old?.alerts ?? defaultAlerts(production);
     if (!Array.isArray(given) || given.some((a) => !ALERTS.includes(a))) throw new Refused('Unknown alert');
     const out: Omit<ServerConfig, 'id'> = { name, url, alerts: ALERTS.filter((a) => (given as Alert[]).includes(a)) };
+    try { Object.assign(out, labels(input['group'] === undefined ? old?.group : input['group'], input['tags'] === undefined ? old?.tags : input['tags'])); }
+    catch (e) { throw new Refused(e instanceof Error ? e.message : 'Invalid labels'); }
     if (old?.maintenance) out.maintenance = old.maintenance;
     const required = input['requiredModels'] === undefined ? old?.requiredModels : input['requiredModels'];
     if (required !== undefined) {
@@ -247,6 +345,7 @@ export class Settings {
 
   #save(what: string[], who?: string): void {
     this.#store.saveSettings({ servers: this.#servers, pollSeconds: this.#pollSeconds, historyDays: this.#historyDays }, Date.now(), what, who);
+    this.revision++;
     this.#apply();
   }
 

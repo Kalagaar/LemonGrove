@@ -159,3 +159,14 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 .big{gap:10px}.big .card{padding:12px}.big .v{font-size:18px}.big .plot svg{height:64px}[data-peak]{display:none}
 .speed{grid-template-columns:1fr auto}.speed .gauge{grid-column:1/-1;grid-row:auto}
 .sh h2{flex:1 1 100%}.key i:first-child{margin-left:0}.head{gap:16px 28px}.kpi b{font-size:22px}}
+.fleet-filters:not(:empty){margin-bottom:16px;flex-wrap:wrap}
+.grid .nm{min-width:0;overflow-wrap:anywhere}
+.management,.management .fields,.batch{min-width:0;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+.management select,.fleet-filters select{max-width:100%}
+.management .schedule-fields label{display:grid;gap:5px}
+.management td{white-space:normal;vertical-align:top;min-width:120px}
+.management td:nth-child(3){min-width:220px}
+.management [role=status]{white-space:pre-line}
+.management [role=status]:empty{display:none}
+.management .acts{flex-wrap:wrap}
+.batch .entry{white-space:normal}

@@ -7,6 +7,7 @@ services:
     environment:
       - LEMON_GROVE_WEBHOOK
       - LEMON_GROVE_CHANNELS
+      - LEMON_GROVE_UPDATE_CHECKS
     # The first start writes in the log the code to create the first user. Before opening the port to the network, turn on HTTPS
     # (README, HTTPS) and add the folder of the certificate to the volumes: ./tls:/tls:ro
     ports: ["127.0.0.1:13400:13400"]

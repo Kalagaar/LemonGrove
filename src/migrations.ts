@@ -57,6 +57,10 @@ const steps: ((db: DatabaseSync) => void)[] = [
       CREATE INDEX request_recent ON request(node, model, t DESC, id DESC)
         WHERE tps > 0 AND outputTokens >= 16;`);
   },
+  (db) => {
+    db.exec(`CREATE TABLE inventory(id INTEGER PRIMARY KEY, node TEXT NOT NULL, t INTEGER NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX inventory_node ON inventory(node, id DESC);`);
+  },
 ];
 
 export const schemaVersion = steps.length;

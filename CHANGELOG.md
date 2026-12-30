@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Group and tag servers, then filter the fleet dashboard and inventory.
+- Save monitoring templates and inspect differences against a server or template.
+- Preview and confirm bulk label, required model, maintenance and model command operations.
+- Track hardware and software changes in SQLite schema 4 and retain the latest snapshot offline.
+- Review engine update flags and check stable Lemonade releases manually or daily with explicit opt-in.
+
 ## 0.3.0
 
 - Compare fixed chat workloads on up to three idle servers and inspect separate test history.

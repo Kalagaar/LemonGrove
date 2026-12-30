@@ -4,6 +4,7 @@ import { isIP } from 'node:net';
 import { SESSION_DAYS, TooMany, type Access, type Visitor } from './access.ts';
 import type { Fleet } from './collector.ts';
 import { Commands } from './commands.ts';
+import { Management } from './management.ts';
 import { Probes } from './probes.ts';
 import { Snapshots } from './snapshots.ts';
 import { diagnostics, ready } from './health.ts';
@@ -24,6 +25,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/management.js': ['management.js', 'text/javascript; charset=utf-8'],
   '/monitoring.js': ['monitoring.js', 'text/javascript; charset=utf-8'],
   '/operations.js': ['operations.js', 'text/javascript; charset=utf-8'],
   '/performance.js': ['performance.js', 'text/javascript; charset=utf-8'],
@@ -78,6 +80,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settings, access: Access, tls?: Tls): Server {
   const files = new Map(Object.entries(FILES).map(([path, [file, type]]) => [path, { body: readFileSync(new URL(file, web)), type }]));
   const commands = new Commands(fleet);
+  const management = new Management(fleet, settings, commands);
   const probes = new Probes(fleet);
   const snapshots = new Snapshots(fleet.store);
   const streams = new Map<ServerResponse, string | undefined>();
@@ -145,6 +148,10 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     if (method === 'POST' && path === '/api/commands') { await commands.run(await body(req), v.name); return ok; }
     const id = /^\/api\/settings\/servers\/([a-z0-9-]+)$/.exec(path)?.[1];
     switch (id ? `${method} server` : `${method} ${path}`) {
+      case 'POST /api/settings/templates': settings.template(await body(req), v.name); return ok;
+      case 'POST /api/settings/preview': return management.preview(await body(req), v.session);
+      case 'POST /api/settings/apply': return management.apply(await body(req), v.session, v.name);
+      case 'POST /api/settings/updates': await body(req); return management.check();
       case 'PUT /api/settings/performance': settings.performance(await body(req), v.name); break;
       case 'POST /api/settings/probes': return { items: await probes.run(await body(req), v.name) };
       case 'PUT /api/settings/backups': {
@@ -229,9 +236,11 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       if (url.pathname.startsWith('/api/') && !mayLook(v)) return json(res, { error: v ? 'Choose your own password first' : 'Log in first' }, v ? 403 : 401);
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
+        case '/api/settings/management':
         case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': case '/api/settings/probes': {
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
           if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
+          if (url.pathname === '/api/settings/management') return json(res, management.view());
           if (url.pathname === '/api/settings/probes') return json(res, probes.view(url.searchParams.get('node') ?? ''));
           if (url.pathname === '/api/settings/backups') return json(res, { files: snapshots.list(), ...snapshots.status() });
           const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER);
@@ -305,6 +314,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   server.once('listening', () => {
     server.once('close', snapshots.start(fleet));
     server.once('close', probes.start());
+    server.once('close', management.start());
   });
   server.on('close', off);
   server.on('close', () => settings.notifications.stop());

@@ -17,6 +17,8 @@ export interface ServerConfig {
   /** What depends on this server. */
   production?: string;
   machine?: Machine;
+  group?: string;
+  tags?: string[];
   alerts: Alert[];
   /** Exact model names expected in memory, even when other models are loaded. */
   requiredModels?: string[];
@@ -58,6 +60,17 @@ export function parseMachine(v: unknown): Machine {
   const machine = MACHINES.find((m) => m === v);
   if (!machine) throw new Error(`machine must be one of: ${MACHINES.join(', ')}`);
   return machine;
+}
+
+export function labels(group: unknown = '', tags: unknown = []): Pick<ServerConfig, 'group' | 'tags'> {
+  const valid = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && !/[,\x00-\x1f]/.test(v);
+  if (!valid(group) || !Array.isArray(tags) || tags.length > 12 || tags.some((v) => !valid(v) || !v.trim())) {
+    throw new Error('Use one group and up to 12 tags, each up to 40 characters without commas or line breaks');
+  }
+  const out: Pick<ServerConfig, 'group' | 'tags'> = {};
+  if (group.trim()) out.group = group.trim();
+  if (tags.length) out.tags = [...new Set(tags.map((v: string) => v.trim()))].sort();
+  return out;
 }
 
 export function parseRequiredModels(value: unknown): string[] {
@@ -108,7 +121,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   const servers = given.map((s: unknown, i): ServerConfig => {
     const where = `servers[${i}]`;
     if (!isObj(s)) throw new Error(`${where} must be an object`);
-    known(where, s, ['id', 'name', 'url', 'production', 'machine', 'apiKeyEnv', 'requiredModels']);
+    known(where, s, ['id', 'name', 'url', 'production', 'machine', 'group', 'tags', 'apiKeyEnv', 'requiredModels']);
     const id = text(`${where}.id`, s['id']);
     if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`${where}.id may hold only a-z, 0-9 and "-"`);
     if (seen.has(id)) throw new Error(`${where}.id "${id}" is used twice`);
@@ -116,6 +129,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
     const checked = <T>(read: () => T): T => { try { return read(); } catch (e) { throw new Error(`${where}: ${e instanceof Error ? e.message : e}`); } };
     const url = checked(() => serverUrl(text('url', s['url'])));
     const out: ServerConfig = { id, name: s['name'] === undefined ? id : text(`${where}.name`, s['name']), url, alerts: defaultAlerts(s['production'] as string | undefined) };
+    Object.assign(out, checked(() => labels(s['group'], s['tags'])));
     if (s['production'] !== undefined) out.production = text(`${where}.production`, s['production']);
     if (s['machine'] !== undefined) {
       out.machine = checked(() => parseMachine(s['machine']));

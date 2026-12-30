@@ -47,6 +47,12 @@ export interface Specs {
   diskTotal: number | null;
   engines: Engine[];
 }
+export interface Inventory extends Omit<Specs, 'diskFree'> {
+  version: string | null;
+  hasNpu: boolean;
+  ram: number | null;
+  gpuMemory: number | null;
+}
 export interface LoadedModel {
   name: string;
   type: string;
@@ -73,6 +79,8 @@ export interface LoadedModel {
   progress: Progress | null;
 }
 export interface NodeState {
+  group?: string;
+  tags?: string[];
   id: string;
   name: string;
   production: string | null;

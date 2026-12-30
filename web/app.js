@@ -143,31 +143,49 @@ const mayCommand = (n) => n.commands && session.user?.role === 'admin';
 const underWay = (n) => (n.command ? `<div class="order"><div class="r"><span>${VERB[n.command.action][0]} ${esc(n.command.model)}</span><span class="sub num">${mmss(Math.max(0, Math.round((fleet.t - n.command.since) / 1000)))} · by ${esc(n.command.who)}</span></div><div class="pb any"><i></i></div></div>` : '');
 const setPill = (el, n) => { const [cls, text] = status(n); el.className = `pill ${cls}`; el.textContent = text; };
 
+const filter = { group: '', tag: '' };
+const matches = (n) => (!filter.group || n.group === filter.group) && (!filter.tag || n.tags?.includes(filter.tag));
 function fleetView() {
+  const selector = (key, values) => {
+    const choices = [...new Set(values.filter(Boolean))].sort();
+    if (!choices.includes(filter[key])) filter[key] = '';
+    if (!choices.length) return '';
+    return `<select data-filter="${key}" aria-label="Filter by ${key}"><option value="">All ${key}s</option>${choices.map((v) =>
+      `<option value="${esc(v)}" ${v === filter[key] ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  };
   $('#main').innerHTML = `<div class="head"><div><h1></h1><p class="sub">Each meter shows the last two minutes.</p></div>
     <div class="kpi num"><b data-k="tps"></b><span class="sub">tokens/s written</span></div><div class="kpi num"><b data-k="loaded"></b><span class="sub">models loaded</span></div><div class="kpi num"><b data-k="online"></b><span class="sub">servers online</span></div></div>
+    <div class="acts fleet-filters">${selector('group', fleet.nodes.map((n) => n.group))}${selector('tag', fleet.nodes.flatMap((n) => n.tags ?? []))}</div>
     <div id="alerts"></div>
-    <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div class="nm"><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
+    <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div class="nm"><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2><div class="sub">${esc([n.group, ...(n.tags ?? [])].filter(Boolean).join(" · "))}</div>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
       <div class="about" data-about></div>${n.online ? `${kinds(n).map(([k, label, max, unit]) => `<div class="m" data-meter="${k}">${icon(k)}<span>${label}</span>${unit === 'GB' && max ? bar(0) : chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
     ${fleet.nodes.length ? '' : '<p>Add your first Lemonade server in <a href="#settings">Settings</a>.</p>'}
     <section><div class="sh"><h2>Which model was where, last hour</h2><span class="sub key"><i style="background:var(--idle)"></i>loaded<i style="background:var(--series)"></i>answering</span></div><div class="card" id="timeline"></div></section>`;
+  for (const el of document.querySelectorAll('[data-filter]')) el.onchange = () => {
+    filter[el.dataset.filter] = el.value;
+    paintFleet();
+    paintTimeline();
+  };
 }
 function paintFleet() {
-  const online = fleet.nodes.filter((n) => n.online);
+  const visible = fleet.nodes.filter(matches);
+  const online = visible.filter((n) => n.online);
   const models = online.flatMap((n) => n.models);
   const busy = models.filter((m) => m.busy).length;
   const on = online.filter((n) => n.models.some((m) => m.busy)).length;
-  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? (online.length === fleet.nodes.length ? 'All servers are waiting' : 'No activity on the online servers') : fleet.nodes.length ? 'No server answers' : 'No server yet';
+  $('h1').textContent = busy ? `${plural(busy, 'model')} answering on ${plural(on, 'server')}` : online.length ? (online.length === visible.length ? 'All servers are waiting' : 'No activity on the online servers') : visible.length ? 'No server answers' : fleet.nodes.length ? 'No matching servers' : 'No server yet';
   const rates = online.map((n) => n.meters.tps).filter((v) => v != null);
   $('[data-k=tps]').textContent = rates.length ? int(rates.reduce((a, b) => a + b, 0)) : '–';
   $('[data-k=loaded]').textContent = models.length;
-  $('[data-k=online]').textContent = `${online.length} of ${fleet.nodes.length}`;
-  const alerts = fleet.nodes.flatMap((n) => warnings(n).map((w) => `<div class="alert"><b>▲ ${esc(n.name)}</b><span class="num">${esc(w)}</span><a href="#node-${n.id}">Open server</a></div>`)).join('');
+  $('[data-k=online]').textContent = `${online.length} of ${visible.length}`;
+  const alerts = visible.flatMap((n) => warnings(n).map((w) => `<div class="alert"><b>▲ ${esc(n.name)}</b><span class="num">${esc(w)}</span><a href="#node-${n.id}">Open server</a></div>`)).join('');
   // Rewritten only when it changes, so that a link in it keeps the keyboard focus.
   const box = $('#alerts');
   if (box.dataset.html !== alerts) { const focused = box.contains(document.activeElement); box.innerHTML = alerts; box.dataset.html = alerts; if (focused) $('a', box)?.focus(); }
   for (const n of fleet.nodes) {
     const card = $(`[data-node="${n.id}"]`);
+    card.hidden = !matches(n);
+    if (card.hidden) continue;
     setPill($('.pill', card), n);
     $('[data-about]', card).innerHTML = maintenanceNotice(n) + (n.specs || n.version ? about(n) : '');
     if (!n.online) { $('[data-off]', card).textContent = `${n.error ?? 'No answer'}. ${n.lastSeen ? `Last seen ${new Date(n.lastSeen).toLocaleString('en-GB')}.` : 'Not seen since the console started.'}`; continue; }
@@ -198,7 +216,7 @@ function paintTimeline() {
   const at = (t) => ((Math.max(t, history.since) - history.since) / width) * 100;
   const rows = new Map();
   for (const s of history.spans) {
-    const name = fleet.nodes.find((n) => n.id === s.node)?.name;
+    const name = fleet.nodes.find((n) => n.id === s.node && matches(n))?.name;
     if (!name) continue;
     const key = `${s.node}\n${s.model}`;
     if (!rows.has(key)) rows.set(key, { name, node: s.node, model: s.model, loaded: '', busy: '' });
@@ -318,7 +336,7 @@ function render() {
   }
   refreshHistory = undefined;
   const { models, node, settings } = current();
-  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const shape = settings ? `settings ${settings}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
     for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }

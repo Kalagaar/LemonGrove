@@ -87,7 +87,7 @@ export class Commands {
   }
 
   /** Checks again, on what the server says now, then sends. It returns at once: loading can take minutes. */
-  async run(input: Obj, who: string): Promise<void> {
+  async run(input: Obj, who: string, allowed?: () => boolean): Promise<void> {
     const node = this.#node(String(input['node'] ?? ''));
     const s = node.state;
     if (this.#fleet.busy.has(s.id)) throw new Refused(`${s.name} is still carrying out another command`);
@@ -103,6 +103,7 @@ export class Commands {
       }
       if (plan.confirm && input['confirm'] !== plan.confirm) throw new Refused(`Type ${plan.confirm} to confirm: ${s.production} depends on this server`);
       if (this.#fleet.stopping) throw new Refused('Console is stopping');
+      if (allowed && !allowed()) throw new Refused('Settings or maintenance changed. Preview again');
       const pinned = plan.action === 'load' && typeof input['pinned'] === 'boolean' ? input['pinned'] : undefined;
       const t = Date.now();
       const record = this.#fleet.store.startCommand({ t, node: s.id, model: plan.model, action: plan.action, who });

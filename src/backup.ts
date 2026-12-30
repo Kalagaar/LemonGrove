@@ -2,7 +2,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseRequiredModels, serverUrl, type ServerConfig } from './config.ts';
+import { labels, parseRequiredModels, serverUrl, type ServerConfig } from './config.ts';
 import { parsePolicy } from './policy.ts';
 import { migrate, version } from './migrations.ts';
 
@@ -16,6 +16,7 @@ function verify(db: DatabaseSync): ServerConfig[] {
   if (schema >= 1) required.push('availability', 'incident', 'incident_log');
   if (schema >= 2) required.push('delivery');
   if (schema >= 3) required.push('probe');
+  if (schema >= 4) required.push('inventory');
   for (const name of required) {
     if (!tables.has(name)) throw new Error('Not a Lemon Grove database');
   }
@@ -29,6 +30,7 @@ function verify(db: DatabaseSync): ServerConfig[] {
       typeof s.url !== 'string' || !Array.isArray(s.alerts)) throw new Error('Invalid server list');
     ids.add(s.id);
     serverUrl(s.url);
+    labels(s.group, s.tags);
     if (s.policy) parsePolicy(s.policy);
     if (s.requiredModels) parseRequiredModels(s.requiredModels);
   }

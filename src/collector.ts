@@ -120,7 +120,7 @@ export class NodeCollector {
     this.#pollMs = pollSeconds * 1000;
     this.#now = now;
     this.state = {
-      id: server.id, name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], online: false, lastSeen: null, error: 'Not read yet',
+      id: server.id, name: server.name, group: server.group, tags: server.tags, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], online: false, lastSeen: null, error: 'Not read yet',
       version: null, specs: null, gpuMemTotal: null, ramTotal: null, hasNpu: false, npuUsable: true, meters: { ...NO_METERS }, models: [], commands: server.commands === true, command: null,
     };
   }
@@ -136,7 +136,7 @@ export class NodeCollector {
     }
     this.#server = server;
     this.#pollMs = pollSeconds * 1000;
-    Object.assign(this.state, { name: server.name, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], commands: server.commands === true });
+    Object.assign(this.state, { name: server.name, group: server.group, tags: server.tags, production: server.production ?? null, machine: server.machine ?? null, alerts: server.alerts, requiredModels: server.requiredModels ?? [], commands: server.commands === true });
     return true;
   }
 
@@ -240,7 +240,7 @@ export class NodeCollector {
     // A model that was not there may run on an engine installed or updated since the last slow reading.
     const arrived = loaded.some((m) => !this.state.models.some((x) => x.name === m['model_name']));
     const slow = arrived || t - this.#slowAt >= SLOW_MS || !this.state.online || health['version'] !== this.state.version;
-    if (slow) await this.#readSlow(t);
+    const inventoryReady = slow && await this.#readSlow(t);
     if (slow || num(health['models_generation']) !== this.#generation) await this.#readCatalog(num(health['models_generation']));
 
     // CPU load is measured by the server since the previous call to either of these two routes. Asking in this order,
@@ -266,6 +266,17 @@ export class NodeCollector {
     s.meters = { cpu: num(stats['cpu_percent']), gpu: num(stats['gpu_percent']), npu: num(stats['npu_percent']), gpuMem: num(stats['vram_gb']), ram: num(stats['memory_gb']), tps: num(live['estimated_tokens_per_second']), read: total(s.models.map((m) => m.readRate)), requests: total(s.models.map((m) => m.running + (m.waiting ?? 0))) };
     s.gpuCapacity = gpus;
     s.gpuMemTotal = gpus.length && gpus.every((g) => g.total != null) ? total(gpus.map((g) => g.total)) : null;
+    if (inventoryReady && s.specs) {
+      const { diskFree, gpus: detected, engines, ...hardware } = s.specs;
+      // An unavailable stats endpoint is not evidence that a GPU disappeared.
+      const previous = !Array.isArray(stats['gpus']) ? this.#store.inventory(s.id, 1)[0]?.data : undefined;
+      const devices = detected.length ? detected : previous?.gpus ?? gpus.map(({ name }) => ({ name, family: null }));
+      this.#store.recordInventory(s.id, t, {
+        version: s.version, ...hardware, ram: s.ramTotal, gpuMemory: s.gpuMemTotal ?? previous?.gpuMemory ?? null, hasNpu: s.hasNpu,
+        gpus: [...devices].sort((a, b) => a.name.localeCompare(b.name)),
+        engines: [...engines].sort((a, b) => a.recipe.localeCompare(b.recipe) || a.backend.localeCompare(b.backend)),
+      });
+    }
     if (gpus.length && gpus.every((g) => g.used != null)) s.meters.gpuMem = total(gpus.map((g) => g.used));
     s.online = true;
     for (const [name, issue] of this.recoveryIssues) if (this.canResolve(issue)) this.recoveryIssues.delete(name);
@@ -310,13 +321,13 @@ export class NodeCollector {
     return OFFLINE_RETRY_MS;
   }
 
-  async #readSlow(t: number): Promise<void> {
+  async #readSlow(t: number): Promise<boolean> {
     this.#slowAt = t;
     // Only this setting is kept; the rest of the configuration is not our business and is not stored.
     this.#autoUnload = obj(await this.#optional(this.#json('/internal/config')))['auto_evict'] === true;
     const answer = await this.#optional(this.#json('/v1/system-info'));
-    if (answer === null) return;
     const info = obj(answer);
+    if (!Object.keys(info).length) return false;
     const s = this.state;
     s.specs = readSpecs(info);
     const ram = parseFloat(String(info['Physical Memory'] ?? ''));
@@ -324,6 +335,7 @@ export class NodeCollector {
     s.hasNpu = obj(obj(info['devices'])['amd_npu'])['available'] === true;
     const npuBackends = Object.values(obj(info['recipes'])).map((r) => obj(obj(obj(r)['backends'])['npu'])['state']).filter((x) => x !== undefined);
     s.npuUsable = npuBackends.length === 0 || npuBackends.some((x) => x !== 'unsupported');
+    return true;
   }
 
   async #readCatalog(generation: number | null): Promise<void> {
