@@ -220,6 +220,8 @@ The database remains at schema 6 and the dependency set is unchanged.
 No database migration or new runtime dependency is needed. Agents remain optional.
 Existing agent trust and download permissions are unchanged. Keep your private binding file mounted read-only across upgrades.
 
+- **Machines** shows instance telemetry grouped by machine, including unassigned servers. **Settings → Machines** manages registrations and agent associations.
+- **Storage** shows available local cache observations, declared disks, NFS and SMB shares, mounted LUN declarations and configured appliances. Open an appliance to inspect its NAS dashboard. Mapped nodes reflect registry links to a unique reporting pool. See [storage evidence](docs/onboarding.md#daily-operation) for the limits of these observations.
 - **Settings → Storage** records model folders in the console. Reuse a volume ID for a physical capacity pool, a root ID for the same cache, and give each server its own absolute path and access mode. Use distinct IDs for independent disks. Review the draft, then save. Removing an entry forgets the declaration only. Backups include these paths, so keep them private.
 - A server's existing model volume ID remains an independent declaration. The registry does not change it, select a download target, create directories or grant access. Even a matching agent volume cannot verify a typed path. Filtered and mixed views can expose different repositories. Conflicting capacities are withheld.
 - **Settings → Profiles** compares example or custom targets with currently reported llama.cpp chat launch options. Unknown values stay unknown. Refresh for a new snapshot. No model is reloaded and no target is persisted.

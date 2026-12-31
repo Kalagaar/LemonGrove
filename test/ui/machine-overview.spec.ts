@@ -1,0 +1,85 @@
+import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+const now=1_800_000_000_000;
+const node={id:'one',name:'Alpha',online:true,lastSeen:now-2000,machine:'vm',ramTotal:12,gpuMemTotal:8,
+  specs:{cpu:'Example CPU',gpus:[{name:'Example GPU'}]},hasNpu:true,npuUsable:true,
+  meters:{cpu:25,ram:4,gpu:0,gpuMem:3,npu:12}};
+const fleet={t:now,nodes:[node]};
+const link={node:'one',endpoint:'first'};
+const registry={instances:[link],rows:[
+  {id:'host',name:'Host',kind:'bare-metal',os:'Linux',links:[]},
+  {id:'guest',name:'Guest',kind:'vm',os:'Linux',parent:'host',links:[link]}
+]};
+
+// Intercept every request, including the registry. Never start a server or contact a machine.
+async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.resolve()) {
+  const calls:unknown[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(), path=new URL(req.url()).pathname;
+    if(path==='/') return route.fulfill({ contentType:'text/html',body:`<!doctype html>
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="machine-overview.css">
+      <main></main><script type="module">import {machineOverview} from './machine-overview.js';
+      window.update=machineOverview(document.querySelector('main'),${JSON.stringify(initial)})</script>` });
+    if(path==='/api/settings/machines') {
+      calls.push([req.method(),req.postDataJSON()]);
+      await wait;
+      return route.fulfill({status:reply?200:503,json:reply??{error:'Unavailable'}});
+    }
+    if(!['/style.css','/machine-overview.css','/machine-overview.js','/icons.js','/login.js'].includes(path)) return route.abort();
+    await route.fulfill({contentType:path.endsWith('css')?'text/css':'text/javascript',body:readFileSync('web'+path)});
+  });
+  await page.goto('https://console.example.org/');
+  await expect(page.locator('h1')).toHaveText('Machines');
+  return calls;
+}
+
+test('group by current links, preserve open hardware and focus, suppress stale values',async ({page})=>{
+  const ready=Promise.withResolvers<void>();
+  const calls=await open(page,fleet,registry,ready.promise);
+  const summary=page.locator('summary');
+  await summary.click();
+  await page.evaluate('window.update('+JSON.stringify({...fleet,nodes:[{...node,meters:{...node.meters,cpu:48}}]})+')');
+  ready.resolve();
+  const host=page.locator('article').filter({has:page.getByRole('heading',{name:'Host',exact:true})});
+  await expect(host).toContainText('No Lemonade instance linked');
+  await expect(host.locator('.mo-meter')).toHaveCount(0);
+  const guest=page.locator('article').filter({has:page.getByRole('heading',{name:'Guest'})});
+  await expect(guest).toContainText('Parent · Host');
+  await expect(guest.locator('.mo-value')).toHaveText(['48%','4 GB / 12 GB','0%','3 GB / 8 GB','12%']);
+  await expect(guest.getByText('Example CPU',{exact:false})).toBeVisible();
+  await expect(summary).toBeFocused();
+  await page.evaluate('window.update('+JSON.stringify({...fleet,t:now+180000})+')');
+  await expect(guest.locator('.mo-status')).toHaveText('Stale');
+  await expect(guest.locator('.mo-value')).toHaveText(['—','—','—','—','—']);
+  await expect(summary).toBeFocused();
+  expect(calls).toEqual([['POST',{action:'list'}]]);
+});
+
+test('zero registrations and changed endpoints never hide unassigned instances',async ({page})=>{
+  await page.setViewportSize({width:320,height:780});
+  await open(page,fleet,{rows:[],instances:[link]});
+  await expect(page.getByRole('heading',{name:'Unassigned instances'})).toBeVisible();
+  await expect(page.locator('a')).toHaveAttribute('href','#settings-machines');
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(320);
+  await page.evaluate('window.update({t:1,nodes:[]})');
+  await expect(page.getByRole('status')).toContainText('No machines or servers yet');
+  await open(page,fleet,{...registry,instances:[{...link,endpoint:'replacement'}]});
+  await expect(page.getByText(/link missing or changed/)).toBeVisible();
+  await expect(page.locator('article').filter({hasText:'Unassigned instances'})).toContainText('Alpha');
+});
+
+test('failed registry keeps independent readings and late results cannot replace a different page',async ({page})=>{
+  await open(page,fleet,null);
+  await expect(page.getByRole('status')).toContainText('registry unavailable');
+  await expect(page.locator('.mo-instance')).toContainText('Alpha');
+  const ready=Promise.withResolvers<void>();
+  await open(page,fleet,registry,ready.promise);
+  await page.evaluate("document.querySelector('main').textContent='Another view'");
+  const response=page.waitForResponse('**/api/settings/machines');
+  ready.resolve();
+  await response;
+  await page.evaluate('window.update({t:1,nodes:[]})');
+  await expect(page.locator('main')).toHaveText('Another view');
+});

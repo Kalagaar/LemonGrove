@@ -15,13 +15,19 @@ The console saves one server draft and one NAS bookmark per administrator for 24
 
 ## Bring storage online
 
-1. Open **NAS → NAS setup**. Choose an existing Companion, a standalone [TrueNAS Custom App](../apps/truenas/README.md), a bundled console and Companion, or a mounted SMB/NFS share.
+1. Open **Storage → Set up NAS**. Choose an existing Companion, a standalone [TrueNAS Custom App](../apps/truenas/README.md), a bundled console and Companion, or a mounted SMB/NFS share.
 2. The NAS administrator chooses actual cache directories and read-only mounts. Share discovery does not authorize access. Keep keys, ACLs and mount operations outside the browser. The console administrator registers each provider through the private provider file and restarts the console after changing that file.
 3. Reload providers, select the appliance and choose **Check read-only inventory**. This explicitly requests all configured inventories and relevant mapped agent reports. The console records the check. Browser access to the management portal is independent of console-to-Companion mTLS. Host telemetry is optional.
 4. Review the selected roots and any incomplete results. Finish without a server if desired. A bookmark restores the guide step only. It never restores a successful check.
 5. For each service, record the path visible to that service in **Settings → Storage**. A generic share without a Companion uses this registry after a server is present. A registry declaration alone cannot establish physical access. Inspect filters and local overrides before interpreting a missing directory. See the [NAS dashboard](nas-dashboard.md) for changing a primary cache and reviewing mappings.
 
 ## Daily operation
+
+**Machines** groups per-instance readings by registered machine. An instance without a current link remains visible under Unassigned instances. Use **Settings → Machines** for registration, linking and agent lifecycle. A guest reading cannot establish the host total.
+
+**Storage** takes a snapshot on entry and refresh. It reads the registry, requests metadata from configured storage agents and uses existing appliance telemetry. Open **NAS dashboard** on an appliance for metrics and explicit inventory checks. A node appears under a pool only when its registry endpoint is current and the reporting pool is unambiguous. Check the share status for evidence. A declared link cannot prove that a share is mounted.
+
+In **Settings → Storage**, use Local for an independent disk, NFS or SMB for a file share, and iSCSI or Fibre Channel for a mounted LUN. Give each block volume its own ID and supply the mounted directory. A block declaration does not discover, connect, format or mount a device. Block mappings stay out of NAS comparisons and primary share changes. A reported cache and a declared path can refer to the same disk. Never sum their capacity.
 
 The model library and backend manager use the same explicit model labels. Backend functions use fresh, unambiguous downloaded model entries for a matching recipe and any required backend. They describe workload evidence, not an exhaustive vendor capability matrix. Models known only to a remote catalog can appear in the model library without contributing to the downloaded inventory. All functions retains entries without a known label. The **Common runtimes only** filter intersects matching runtime names across the selected scope. Authorization and operation-specific checks still apply separately to every server.
 

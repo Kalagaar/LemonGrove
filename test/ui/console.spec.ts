@@ -365,7 +365,7 @@ test.describe('Backend lab', () => {
       await expect(page.locator('#me')).toBeVisible();
       await expect(page.locator('#tobackends')).toBeHidden();
       await expect(page.locator('#tonas')).toBeHidden();
-      for (const hash of ['#backends', '#backends-alpha', '#settings-backends', '#nas']) {
+      for (const hash of ['#backends', '#backends-alpha', '#settings-backends', '#nas', '#machines', '#storage']) {
         await page.goto(new URL('/' + hash, page.url()).href);
         await expect(page).toHaveURL(new URL('/' + (hash === '#settings-backends' ? '#backends' : hash), page.url()).href);
         await expect(page.locator('.top nav [aria-current]')).toHaveText(['Fleet']);
@@ -591,7 +591,7 @@ test.describe('resource intelligence', () => {
 });
 test('Storage registry previews, saves and removes metadata without changing a server', async ({page}) => {
   await page.getByRole('link',{name:'Settings'}).click();
-  await page.getByRole('link',{name:'Storage',exact:true}).click();
+  await page.locator('main').getByRole('link',{name:'Storage',exact:true}).click();
   const panel = page.locator('#section');
   await panel.getByRole('button',{name:'Add mapping'}).click();
   await panel.getByLabel('Volume ID').fill('pool');
@@ -632,7 +632,7 @@ test('Configuration profiles compare launch values locally without issuing order
 
 test('Machines register and group instances without an agent, retain metadata and remove safely', async ({page})=>{
   await page.getByRole('link',{name:'Settings'}).click();
-  await page.getByRole('link',{name:'Machines',exact:true}).click();
+  await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
   const box=page.locator('#section');
   await box.getByText('Register machine',{exact:true}).click();
   const dialog=page.getByRole('dialog');
@@ -660,7 +660,7 @@ test.describe('Inventory enrollment',()=>{
   test.use({enrollmentLab:true});
   test('Machines pair an inventory-only agent over mTLS and recheck before saving', async ({page})=>{
     await page.getByRole('link',{name:'Settings'}).click();
-    await page.getByRole('link',{name:'Machines',exact:true}).click();
+    await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
     const box=page.locator('#section'), d=page.getByRole('dialog');
     await box.getByText('Register machine',{exact:true}).click();
     await d.getByRole('button',{name:'Save machine'}).click();
@@ -697,7 +697,7 @@ test.describe('Inventory enrollment',()=>{
 
 test('Linux inventory package is admin-served, checked and downloadable without enrollment', async ({page})=>{
   await page.getByRole('link',{name:'Settings'}).click();
-  await page.getByRole('link',{name:'Machines',exact:true}).click();
+  await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
   const box=page.locator('#section'), d=page.getByRole('dialog');
   await box.getByText('Register machine',{exact:true}).click();
   await d.getByRole('button',{name:'Save machine'}).click();
@@ -720,7 +720,7 @@ test.describe('Agent lifecycle',()=>{
   test.use({enrollmentLab:'upgrade'});
   test('Agent update waits for approval and suspension persists across reload',async ({page})=>{
     await page.getByRole('link',{name:'Settings'}).click();
-    await page.getByRole('link',{name:'Machines',exact:true}).click();
+    await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
     const box=page.locator('#section'), d=page.getByRole('dialog');
     await box.getByText('Register machine',{exact:true}).click();
     await d.getByRole('button',{name:'Save machine'}).click();
@@ -777,7 +777,7 @@ test('NAS inventory is opt-in and separates mount evidence from historical check
   const panel = page.locator('[data-nas]');
   const open = async () => {
     await page.getByRole('link',{name:'Settings'}).click();
-    await page.getByRole('link',{name:'Storage',exact:true}).click();
+    await page.locator('main').getByRole('link',{name:'Storage',exact:true}).click();
   };
   await open();
   await expect(panel).toContainText('No companions configured');
@@ -851,6 +851,7 @@ test('NAS dashboard keeps host metrics separate from scans and reviews registry 
   const panel=page.locator('#nas-dashboard');
   const click=(name:string)=>panel.getByRole('button',{name,exact:true}).click();
   await page.locator('#tonas').click();
+  await page.getByRole('link',{name:'NAS dashboard'}).click();
   await expect(page.locator('main h1')).toHaveText('Orchard NAS');
   await expect(panel).toContainText('6 TiB free');
   await click('Metrics');
@@ -902,7 +903,8 @@ test('NAS dashboard keeps host metrics separate from scans and reviews registry 
 
 test('NAS dashboard has a safe initial state with no providers',async ({page})=>{
   await page.locator('#tonas').click();
-  await expect(page.getByRole('main')).toContainText('No companions configured');
+  await expect(page.locator('main h1')).toHaveText('Storage');
+  await expect(page.locator('main a[href^="#nas/"]')).toHaveCount(0);
   await page.getByRole('link',{name:'Storage settings'}).click();
   await expect(page.locator('[data-nas]')).toContainText('No companions configured');
 });

@@ -4,7 +4,7 @@ import { type Binding, inspectAgent } from './agent-client.ts';
 import { timely } from './intelligence.ts';
 import { nasFresh, type NasProvider, type NasRoot } from './nas-client.ts';
 import type { NasStatus } from './companion-status.ts';
-import { readRegistry, saveRegistry } from './planning.ts';
+import { isShare, readRegistry, saveRegistry } from './planning.ts';
 import { Refused } from './settings.ts';
 
 const minute = 60_000, day = minute*1440;
@@ -115,7 +115,7 @@ export class NasDashboard {
       samples:history.samples.filter(m=>m.at>=now-day && m.at<=now+30000),
       events:history.events, policy, alerts:p.status ? issues(status,policy,now) : [],
       revision:registry.revision,
-      mappings:registry.rows.filter(r=>r.mode!=='local').map(({pool,root,node,mode,protocol})=>({pool,root,node,mode,protocol})),
+      mappings:registry.rows.filter(isShare).map(({pool,root,node,mode,protocol})=>({pool,root,node,mode,protocol})),
       undo:undo?.session===session && undo.id===id && undo.revision===registry.revision && undo.expires>now
         ? {from:undo.from,to:undo.to} : null
     }};
@@ -163,14 +163,14 @@ export class NasDashboard {
       const pool=next.poolId;
       for (const root of [from,to]) allowed(reports.flatMap(r=>r?.roots??[]).filter(r=>r.poolId===pool && r.rootId===root).length===1);
       const registry=readRegistry(this.fleet);
-      const rows=registry.rows.filter(r=>r.pool===pool && r.root===from && r.mode!=='local');
+      const rows=registry.rows.filter(r=>r.pool===pool && r.root===from && isShare(r));
       allowed(!this.closed && authorized() && registry.revision===revision && rows.length>0);
       const nodes=rows.map(r=>this.fleet.nodes.find(n=>n.state.id===r.node && n.endpointId===r.endpoint));
       const agents=await Promise.all(rows.map(async (r,i)=>{
         const n=nodes[i];
         const call=n && this.bindings.find(b=>b.node===r.node && n.matches(b.url))?.call;
         if (!n?.fresh || !call || !next.protocols.some(v=>v===r.protocol) || !old.protocols.some(v=>v===r.protocol)
-          || registry.rows.filter(m=>m.node===r.node && m.mode!=='local').length!==1) return null;
+          || registry.rows.filter(m=>m.node===r.node && isShare(m)).length!==1) return null;
         return inspectAgent(call,r.node).catch(()=>null);
       }));
       const at=Date.now();

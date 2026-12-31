@@ -184,7 +184,7 @@ function chassis(){
 }
 
 
-export async function nasDashboard(box) {
+export async function nasDashboard(box, selected) {
   const post=payload=>send('POST','api/settings/nas/dashboard',payload);
   const check=action=>send('POST','api/settings/nas',{action});
   const get=selector=>box.querySelector(selector);
@@ -363,5 +363,5 @@ export async function nasDashboard(box) {
     [...box.querySelectorAll('[data-do]')].find(el=>el.dataset.do===command)?.focus({preventScroll:true});
   };
   box.innerHTML='<h1>NAS</h1><p role="status">Reading dashboard…</p>';
-  await load();
+  await load('reload',selected);
 }

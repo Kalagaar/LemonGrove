@@ -194,3 +194,49 @@ test.describe('NAS first',()=>{
     await expect(page.locator('#nas-setup')).toContainText('Primary cache absent');
   });
 });
+
+test('navigation separates monitoring from settings on desktop and mobile', async ({page})=>{
+  for (const width of [1440,390,320]) {
+    await page.setViewportSize({width,height:840});
+    const nav=page.locator('.top nav');
+    await expect(nav.locator('a:visible')).toHaveText(['Fleet','Machines','Backends','Models','Storage','History','Availability','Incidents','Settings']);
+    await page.locator('#tomachines').click();
+    await expect(page).toHaveURL(/#machines$/);
+    await expect(page.locator('main h1')).toHaveText('Machines');
+    await expect(page.locator('main')).toContainText('Alpha');
+    await expect(nav.locator('[aria-current]')).toHaveText('Machines');
+    await page.locator('#tosettings').click();
+    await expect(page.locator('main h1')).toHaveText('Settings');
+    await expect(nav.locator('[aria-current]')).toHaveText('Settings');
+    await page.locator('#tonas').click();
+    await expect(page.locator('main h1')).toHaveText('Storage');
+    await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+    await expect(page.locator('#storage-overview')).not.toContainText('Block storage');
+    expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(width);
+  }
+});
+
+test('storage distinguishes observed, declared and disconnected volumes without scanning the NAS',async({page})=>{
+  let stale=false,scans=0;
+  await page.route('**/api/settings/nas',r=>{scans++;return r.abort()});
+  await page.route('**/api/settings/nas/dashboard',r=>r.fulfill({json:{configured:['orchard'],device:{
+    id:'orchard',revision:4,status:{name:'Orchard',pools:[{poolId:'tank',health:'online'}]}}}}));
+  await page.route('**/api/settings/storage',r=>r.fulfill({json:{
+    revision:4,servers:[{node:'alpha',name:'Alpha',endpoint:'new',status:'ready',pool:'tank',kind:'view',local:{free:0,total:2**30}}],
+    rows:[{node:'alpha',pool:'tank',root:'hub',mode:'filtered',protocol:'NFS',endpoint:stale?'old':'new',path:'/mnt/data'},
+      {node:'alpha',pool:'disk',root:'copy',mode:'block',protocol:'iSCSI',endpoint:'new',path:'/mnt/lun'}],
+    pools:[{id:'tank',total:8*2**30,free:2**30}]}}));
+  await page.locator('#tonas').click();
+  const panel=page.locator('#storage-overview');
+  await expect(panel.locator('.vol-links')).toContainText('Alpha');
+  await expect(panel).toContainText('Volume matches');
+  await expect(panel).toContainText('iSCSI');
+  await expect(panel).toContainText('0 GiB free');
+  await expect(panel).toContainText('1 GiB free');
+  stale=true;
+  await panel.getByRole('button',{name:'Refresh'}).click();
+  await expect(panel).toContainText('Disconnected mappings');
+  await expect(panel.locator('.vol-links')).toHaveCount(0);
+  await expect(panel).not.toContainText('/mnt/data');
+  expect(scans).toBe(0);
+});

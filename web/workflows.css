@@ -1,5 +1,5 @@
 /* Setup and diagnostics share the console palette, including automatic dark mode. */
-.top nav :is(.ic,.machine-shortcut){display:none}
+.top nav .ic{display:none}
 .top .quick-add{display:inline-flex;align-items:center;justify-content:center;min-height:40px}
 .top nav a{min-height:44px;display:flex;align-items:center;justify-content:center}
 .top nav a:hover:not([aria-current]){background:var(--line)}
@@ -9,7 +9,7 @@
   body:not([data-gate]) .top{background:var(--s1);min-height:66px;gap:12px;justify-content:flex-end}
   body:not([data-gate]) .top .brand{position:fixed;inset:0 auto auto 0;width:210px;background:var(--s1);height:66px;border-right:1px solid var(--line);padding-left:22px;font-size:19px}
   .top nav{position:fixed;inset:66px auto 0 0;width:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:12px 14px;background:var(--s1);border-radius:0;border-right:1px solid var(--line)}
-  .top nav :is(.ic,.machine-shortcut){display:flex}
+  .top nav .ic{display:flex}
   .top nav a{gap:12px;border-radius:10px;justify-content:start;padding-inline:14px}
   .top nav a[href="#history"]{margin-top:16px}
   .top nav a[href="#settings"]{margin-top:auto}
@@ -22,7 +22,7 @@
 }
 @media(max-width:740px){
   .top{padding:7px 10px;gap:6px;position:static}
-  .top nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .top nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
   .top nav a{font-size:14px;padding:6px 2px}
   .top .quick-add{padding-inline:8px}
   .top .sq{min-width:40px;min-height:40px}
@@ -63,3 +63,21 @@
   #backend-manager [aria-label="Backend catalog"] td:last-child{grid-column:1/-1}
   #backend-manager .management .btn{white-space:normal}
 }
+
+#storage-overview section{margin-top:24px}
+#storage-overview h2{font-size:19px;margin:0 0 12px}
+.vol-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+.vol-grid .card{min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.vol-title,.vol-links,.vol-node,.vol-cap div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vol-title h3{margin:0;font-size:18px}
+.vol-title>.ic{color:var(--ink3)}
+.vol-cap,.vol-map{width:100%;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin-block:6px}
+.vol-cap div{justify-content:space-between;font-size:14px}
+.vol-cap progress{width:100%;height:9px;accent-color:var(--prog)}
+.vol-map{padding-top:12px;border-top:1px solid var(--line);font-size:14px}
+.vol-map code{color:var(--ink3);white-space:pre-wrap;overflow-wrap:anywhere}
+.vol-node{padding:7px 12px;border-radius:9px;background:var(--s2);color:var(--ink);font-weight:600;text-decoration:none;justify-self:start}
+.vol-node:hover{text-decoration:underline}
+.vol-node .ic{width:16px;height:16px}
+#storage-overview .btn,.vol-node{min-height:40px}
+@media(max-width:740px){#storage-overview .plan-actions{flex-wrap:wrap}.vol-node{min-height:44px}}

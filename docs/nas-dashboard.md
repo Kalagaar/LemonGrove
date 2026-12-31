@@ -1,6 +1,6 @@
 # NAS dashboard and local selection
 
-Use the administrator **NAS** page to review an appliance. **Settings → Storage** retains the cross-server registry and inventory checks. An existing inventory-only companion requires no new ports, credentials or background queries. The optional [TrueNAS portal](../apps/truenas/README.md) runs separately and accepts a dedicated administrator client certificate. The console never forwards its credentials or the browser's certificate.
+Use the administrator **Storage → NAS dashboard** page to review an appliance. **Settings → Storage** retains the cross-server registry and inventory checks. An existing inventory-only companion requires no new ports, credentials or background queries. The optional [TrueNAS portal](../apps/truenas/README.md) runs separately and accepts a dedicated administrator client certificate. The console never forwards its credentials or the browser's certificate.
 
 ## Enable reporting on a test appliance
 

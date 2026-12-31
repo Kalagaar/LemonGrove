@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { inspectAgent, type Binding } from './agent-client.ts';
 import { nasFresh, nasProviders, nasRepoId, type NasProvider, type NasReport, type NasRoot } from './nas-client.ts';
 import { timely } from './intelligence.ts';
-import { readRegistry } from './planning.ts';
+import { isShare, readRegistry } from './planning.ts';
 import { Refused } from './settings.ts';
 import type { Fleet } from './collector.ts';
 
@@ -80,7 +80,7 @@ export class NasInventory {
     this.busy = true;
     try {
       const { revision, rows } = readRegistry(fleet);
-      const mapped = rows.filter(r => r.mode !== 'local');
+      const mapped = rows.filter(isShare);
       const nodes = [...fleet.nodes];
       const sources = await Promise.all(providers.map(async p => ({
         applianceId:p.applianceId, report:await p.fetch().catch(() => null)

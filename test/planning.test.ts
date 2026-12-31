@@ -88,3 +88,18 @@ test('profiles report only observed chat options, never invent a slot count', as
   assert.equal(active.find(m => m.name === 'other')?.parallel,null);
   assert.equal(store.changes(1).length,0);
 });
+
+test('block declarations stay separate from file shares and cannot create storage grants', async t => {
+  const {store,fleet,row} = fixture();
+  t.after(() => store.close());
+  const lun = {...row, mode:'block', protocol:'iSCSI', pool:'lun01', path:'/vol/one'};
+  const save = (...rows: unknown[])=>saveRegistry(fleet,{revision:0,rows},'demo');
+  for(const entry of [{...lun,mode:'direct'}, {...lun,protocol:'SMB'}, {...lun,protocol:'Local'},
+    {...lun,path:'\\\\host\\dir'}, {...lun,mode:'mixed',protocol:'FC'}]) assert.throws(()=>save(entry));
+  assert.throws(()=>save(row,{...lun,pool:row.pool,root:'disk'}),/distinct/);
+  const fc={...lun,pool:'lun02',protocol:'FC',path:'/vol/two'};
+  save(row,lun,fc);
+  const {rows}=await storageOverview(fleet);
+  assert.deepEqual(rows,[row,lun,fc]);
+  assert.ok(fleet.nodes.every(n=>!n.modelPlacement && !n.modelDownloads));
+});

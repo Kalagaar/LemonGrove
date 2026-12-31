@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.14.0 (unreleased)
+## 0.14.0
+
+- Separate Machines from Settings. Follow per-instance CPU, memory and accelerator readings, including unassigned servers.
+- Put Backends before Models and group local caches, mapped shares, LUNs and reporting appliances in Storage. Keep the NAS dashboard available for details.
 
 - Use a desktop sidebar, a compact mobile menu and an administrator shortcut to add infrastructure.
 - Guide NAS-first setup for standalone and bundled TrueNAS apps or existing SMB/NFS shares. Check configured inventory on demand without requiring telemetry, a portal or any inference server.

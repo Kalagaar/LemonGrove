@@ -4,8 +4,8 @@ import { timely } from './intelligence.ts';
 import { Refused } from './settings.ts';
 
 const key = 'storageRegistry';
-const modes = ['direct', 'filtered', 'mixed', 'local'];
-const protocols = ['NFS', 'SMB', 'Local'];
+const modes = ['direct', 'filtered', 'mixed', 'local', 'block'];
+const protocols = ['NFS', 'SMB', 'Local', 'iSCSI', 'FC'];
 const idPattern = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/;
 type Row = { pool: string; root: string; node: string; endpoint: string; mode: string; protocol: string; path: string };
 type Registry = { revision: number; rows: Row[] };
@@ -23,6 +23,11 @@ function validPath(path: string, protocol: string) {
     !/[\\/:]/.test(p) && (unix || !/[. ]$/.test(p)));
 }
 
+// Only file shares can be compared with a Companion or remapped to its primary root.
+export function isShare(row: Row) {
+  return row.protocol === 'NFS' || row.protocol === 'SMB';
+}
+
 function mapping(value: unknown): Row {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Refused('Invalid mapping');
   const r = value as Row;
@@ -30,7 +35,8 @@ function mapping(value: unknown): Row {
   if (Object.keys(value).length !== fields.length || fields.some(k => typeof r[k] !== 'string') ||
       !idPattern.test(r.pool) || !idPattern.test(r.root) || !/^[a-z0-9-]+$/.test(r.node) ||
       !/^[a-f0-9]{64}$/.test(r.endpoint) || !modes.includes(r.mode) || !protocols.includes(r.protocol) ||
-      (r.mode === 'local') !== (r.protocol === 'Local')) throw new Refused('Check the IDs, access mode and protocol');
+      (r.mode === 'local') !== (r.protocol === 'Local') ||
+      (r.mode === 'block') !== (r.protocol === 'iSCSI' || r.protocol === 'FC')) throw new Refused('Check the IDs, access mode and protocol');
   if (!validPath(r.path,r.protocol)) throw new Refused('Use an absolute directory without credentials, dot segments or trailing separators');
   return r;
 }
@@ -59,8 +65,8 @@ export function saveRegistry(fleet: Fleet, input: Input, who: string) {
     if (roots.has(root) || paths.has(path)) throw new Refused('This server already maps the root or directory');
     roots.add(root);
     paths.add(path);
-    const owner = row.mode === 'local' ? row.node : 'shared:';
-    if (owners.has(row.pool) && owners.get(row.pool) !== owner) throw new Refused('Use a distinct ID for each local disk');
+    const owner = row.mode === 'local' ? row.node : row.mode === 'block' ? 'block:' : 'shared:';
+    if (owners.has(row.pool) && owners.get(row.pool) !== owner) throw new Refused('Use a distinct ID for each local disk, block volume or shared pool');
     owners.set(row.pool,owner);
   }
   if (JSON.stringify(rows) === JSON.stringify(prior.rows)) return prior;
@@ -78,6 +84,7 @@ async function observe(n: NodeCollector, bindings: Binding[]) {
     report.kind === 'unknown' || report.truncated ? 'incomplete' : 'ready';
   return { node, name: n.state.name, endpoint: n.endpointId, declared: n.modelVolume, status,
     pool: report?.volume ?? null, kind: report?.kind ?? null, at: report?.at ?? null,
+    local: status === 'ready' && report?.kind === 'view' ? report.local : null,
     shared: status === 'ready' ? report?.shared : null };
 }
 
@@ -95,7 +102,7 @@ export async function storageOverview(fleet: Fleet, bindings: Binding[] = []) {
   const pools = Array.from(ids, id => {
     const reports = servers.filter(s => s.pool === id && s.shared);
     const totals = new Set(reports.map(s => s.shared!.total));
-    const conflict = totals.size > 1 || (reports.length > 0 && registry.rows.some(r => r.pool === id && r.mode === 'local'));
+    const conflict = totals.size > 1 || (reports.length > 0 && registry.rows.some(r => r.pool === id && !isShare(r)));
     return { id, conflict, total: conflict ? null : reports[0]?.shared?.total ?? null,
       free: conflict || !reports.length ? null : Math.min(...reports.map(s => s.shared!.free)) };
   });

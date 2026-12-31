@@ -30,7 +30,7 @@ export async function planningView(box, section) {
   finally { refresh.disabled = false; }
 }
 
-const modes = [['direct','Direct share'],['filtered','Filtered view'],['mixed','Mixed view'],['local','Local disk']];
+const modes = [['direct','Direct share'],['filtered','Filtered view'],['mixed','Mixed view'],['local','Local disk'],['block','Block volume (LUN)']];
 function registry(panel, data, status, refresh) {
   const { servers, pools } = data;
   const stored = JSON.stringify(data.rows);
@@ -58,12 +58,12 @@ function registry(panel, data, status, refresh) {
     const ids = new Set([...rows.map(r => r.pool), ...pools.map(p => p.id)]);
     get('[data-list]').innerHTML = Array.from(ids, id => {
       const p = pools.find(p => p.id === id);
-      const conflict = p?.conflict || (p?.total != null && rows.some(r => r.pool === id && r.mode === 'local'));
+      const conflict = p?.conflict || (p?.total != null && rows.some(r => r.pool === id && ['local','block'].includes(r.mode)));
       const capacity = conflict ? 'Conflicting reports' : p?.free != null ? `${gib(p.free)} free of ${gib(p.total)}` : 'Capacity unknown';
       const links = rows.map((r,i) => {
         if (r.pool !== id) return '';
         const s = find(r);
-        const info = !s ? 'Disconnected' : r.mode === 'local' || s.status !== 'ready' ? 'Declared only' :
+        const info = !s ? 'Disconnected' : ['local','block'].includes(r.mode) || s.status !== 'ready' ? 'Declared only' :
           s.pool !== id ? 'Different agent volume' : (s.kind === 'direct') !== (r.mode === 'direct') ? 'Check access mode' : 'Volume matches';
         return `<li><div><strong>${esc(s?.name ?? r.node)}</strong><small>${esc(r.root)}</small></div>
           <div>${esc(r.protocol)} · ${esc(r.mode)}<small>${esc(r.path)}</small></div>
@@ -89,10 +89,10 @@ function registry(panel, data, status, refresh) {
       <datalist id="pool-list">${options(ids.map(id => [id,id]))}</datalist>
       <label>Cache root ID<input name="root" required maxlength="64" placeholder="hub"></label>
       <label>Mapped server<select name="node" required><option value="">Select server</option>${options(servers.map(s => [s.node,s.name]))}</select></label>
-      <label>Protocol<select name="protocol"><option>NFS</option><option>SMB</option><option>Local</option></select></label>
+      <label>Protocol<select name="protocol"><option>NFS</option><option>SMB</option><option>Local</option><option value="iSCSI">iSCSI</option><option value="FC">Fibre Channel</option></select></label>
       <label>Access mode<select name="mode">${options(modes)}</select></label>
       <label>Folder on server<input name="path" maxlength="240" required placeholder="/srv/models"></label>
-      <p class="sub">Filtered and mixed views can omit repositories or prefer local files. The registry does not change precedence.</p>
+      <p class="sub">For a LUN, enter the mounted folder and a unique volume ID. No connection is made. Filtered views can omit repositories.</p>
       <div class="plan-actions"><button class="btn main">Preview mapping</button><button type="button" class="btn" data-cancel>Cancel</button></div></form>`;
     const form = editor.querySelector('form');
     if (r) for (const [k,v] of Object.entries(r)) if (form.elements.namedItem(k)) form.elements.namedItem(k).value = v;
@@ -100,11 +100,14 @@ function registry(panel, data, status, refresh) {
     const protocol = form.elements.namedItem('protocol'), mode = form.elements.namedItem('mode');
     protocol.onchange = () => {
       if (protocol.value === 'Local') mode.value = 'local';
-      else if (mode.value === 'local') mode.value = 'direct';
+      else if (['iSCSI','FC'].includes(protocol.value)) mode.value = 'block';
+      else if (['local','block'].includes(mode.value)) mode.value = 'direct';
     };
     mode.onchange = () => {
       if (mode.value === 'local') protocol.value = 'Local';
-      else if (protocol.value === 'Local') protocol.value = 'NFS';
+      else if (mode.value === 'block') {
+        if (protocol.value !== 'FC') protocol.value = 'iSCSI';
+      } else if (!['NFS','SMB'].includes(protocol.value)) protocol.value = 'NFS';
     };
     add.disabled = save.disabled = reset.disabled = refresh.disabled = true;
     for (const b of panel.querySelectorAll('[data-edit],[data-remove]')) b.disabled = true;

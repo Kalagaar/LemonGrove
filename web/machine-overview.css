@@ -1,0 +1,68 @@
+/* Machine inventory uses the same palette and density as Fleet. */
+.machine-overview { overflow-wrap:anywhere; container-type:inline-size }
+.machine-overview .mo-summary {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px;
+  background:var(--line); border:1px solid var(--line); border-radius:14px; overflow:hidden;
+}
+.machine-overview .mo-summary>div { display:grid; gap:4px; background:var(--s1); padding:16px 20px }
+.machine-overview .mo-summary b { font-size:26px; font-weight:650; line-height:1.15 }
+.machine-overview .mo-summary>div:nth-child(3) b { color:var(--ok) }
+.machine-overview .mo-groups { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; margin-top:20px }
+.machine-overview .mo-group { padding:0; overflow:hidden }
+.machine-overview .mo-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px }
+.machine-overview .mo-line>* { min-width:0 }
+.machine-overview .mo-header { padding:16px 20px; background:var(--s2) }
+.machine-overview .mo-title { flex:1 1 160px }
+.machine-overview .mo-title h2 { margin:0 0 3px; font-size:18px }
+.machine-overview .mo-icon {
+  display:grid; place-items:center; width:42px; height:42px; border:1px solid var(--line);
+  background:var(--s1); border-radius:12px; color:var(--accink);
+}
+.machine-overview .mo-icon .ic { width:24px; height:24px }
+.machine-overview .mo-total { font-size:14px; color:var(--ink2) }
+.machine-overview .mo-note { margin:0; padding:16px 20px }
+.machine-overview .mo-instance { padding:18px 20px; border-top:1px solid var(--line) }
+.machine-overview .mo-instance h3 { font-weight:650; font-size:17px }
+.machine-overview .mo-line>.num { margin-left:auto }
+.machine-overview .mo-status {
+  padding:3px 9px; font-size:13px; font-weight:600; color:var(--warn);
+  background:var(--warnbg); border-radius:20px;
+}
+.machine-overview .mo-status[data-state=Online] { color:var(--ok); background:color-mix(in srgb,var(--ok) 10%,transparent) }
+.machine-overview .mo-status[data-state=Offline] { color:var(--bad); background:color-mix(in srgb,var(--bad) 10%,transparent) }
+.machine-overview .mo-scope { margin-top:5px }
+.machine-overview .mo-readings {
+  display:grid; grid-template-columns:1fr 1.6fr 1fr 1.6fr 1fr; gap:20px;
+  margin:16px 0 12px;
+}
+.machine-overview .mo-meter { display:flex; flex-flow:column; gap:6px; min-width:0 }
+.machine-overview .mo-caption { display:flex; gap:7px; align-items:center; color:var(--ink2); font-size:14px }
+.machine-overview .mo-caption .ic { width:17px; height:17px; flex:none }
+.machine-overview .mo-value { font-size:16px; font-weight:600; margin-bottom:auto }
+.machine-overview .mo-missing .mo-value { color:var(--ink3); font-weight:400 }
+.machine-overview progress {
+  display:block; appearance:none; border:none; width:100%; height:6px;
+  overflow:hidden; background:var(--line); border-radius:4px; accent-color:var(--prog);
+}
+.machine-overview progress::-webkit-progress-bar { background:var(--line) }
+.machine-overview progress::-webkit-progress-value { background:var(--prog); border-radius:4px }
+.machine-overview progress::-moz-progress-bar { background:var(--prog); border-radius:4px }
+.machine-overview [hidden] { display:none }
+.machine-overview .mo-details summary { width:fit-content; color:var(--ink2); cursor:pointer; padding:6px 0; font-size:14px }
+.machine-overview .mo-details summary:focus-visible { outline:2px solid var(--prog); outline-offset:2px }
+.machine-overview .mo-details[open] .sub { margin-top:4px }
+.machine-overview .mo-foot { margin:16px 0 0 }
+@container (max-width:760px) {
+  .machine-overview .mo-readings { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 20px }
+  .machine-overview .mo-summary { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .machine-overview .mo-summary>div,.machine-overview .mo-note,.machine-overview .mo-instance,.machine-overview .mo-header { padding:14px }
+  .machine-overview .mo-details summary { padding:11px 0 }
+}
+@container (max-width:400px) {
+  .machine-overview .mo-header .mo-total { flex-basis:100%; margin-left:48px }
+  .machine-overview .mo-icon { width:36px; height:36px }
+  .machine-overview .mo-caption { font-size:13px; gap:4px }
+  .machine-overview .mo-value { font-size:14px }
+  .machine-overview .mo-readings { column-gap:12px }
+  .machine-overview .mo-summary b { font-size:22px }
+}

@@ -7,6 +7,8 @@ import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
+import { machineOverview } from './machine-overview.js';
+import { storageView } from './storage-overview.js';
 import { nasDashboard } from './nas-dashboard.js';
 import { backendView } from './backends.js';
 import { ask, dialog, paintSettings, settingsView } from './settings.js';
@@ -348,15 +350,47 @@ function current() {
   return {
     models: h === 'models',
     setup: session.user?.role === 'admin' && (h === 'setup' || h === 'nas-setup') ? h : '',
-    nas: h === 'nas' && session.user?.role === 'admin',
+    infrastructure: session.user?.role === 'admin' && /^(machines|storage|nas(?:\/[\w.-]+)?)$/.test(h) ? h : '',
     backends: /^backends(-|$)/.test(h) && session.user?.role === 'admin',
     settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined,
     node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined,
   };
 }
-/** Rebuilds the page only when its structure changes; the figures are then updated in place. */
+function activePage(page) {
+  for (const a of document.querySelectorAll('.top nav a')) {
+    if (a.hash === page) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+}
+let updateMachines;
 function render() {
   if (!fleet) return;
+  const { infrastructure } = current();
+  if (infrastructure) {
+    refreshHistory = undefined;
+    if (drawn !== location.hash) {
+      drawn = location.hash;
+      const machines = infrastructure === 'machines';
+      const box = document.createElement('div');
+      $('#main').replaceChildren(box);
+      updateMachines = undefined;
+      if (machines) {
+        box.id = 'machine-overview';
+        updateMachines = machineOverview(box, fleet);
+      } else if (infrastructure === 'storage') {
+        box.id = 'storage-overview';
+        void storageView(box, () => fleet);
+      } else {
+        box.id = 'nas-dashboard';
+        box.className = 'nas';
+        box.insertAdjacentHTML('beforebegin','<a class="back" href="#storage">← Storage</a>');
+        void nasDashboard(box, infrastructure.split('/')[1]);
+      }
+      activePage(machines ? '#machines' : '#storage');
+    } else updateMachines?.(fleet);
+    return;
+  }
+  updateMachines = undefined;
   if (/^#history(-|$)/.test(location.hash) || ['#availability', '#incidents'].includes(location.hash)) {
     const shape = JSON.stringify([location.hash, fleet.historyDays, fleet.nodes.map((n) => [n.id, n.name])]);
     if (shape !== drawn) {
@@ -365,15 +399,13 @@ function render() {
       refreshHistory = page === '#availability' ? availabilityView($('#main'), fleet)
         : page === '#incidents' ? incidentsView($('#main'), fleet, session.user?.role === 'admin', dialog)
         : historyView($('#main'), fleet, location.hash.slice(9));
-      for (const a of document.querySelectorAll('.top nav a')) {
-        if (a.hash === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-      }
+      activePage(page);
     }
     return;
   }
   refreshHistory = undefined;
-  const { models, node, settings, backends, nas, setup } = current();
-  const shape = setup || backends || nas ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const { models, node, settings, backends, setup } = current();
+  const shape = setup || backends ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (setup) {
       const container = document.createElement('div');
@@ -383,19 +415,16 @@ function render() {
         container.className = 'nas';
         void nasSetup(container);
       } else void setupView(container);
-    } else if (nas) {
-      $('#main').innerHTML = '<div id="nas-dashboard" class="nas"></div>';
-      void nasDashboard($('#nas-dashboard'));
     } else if (backends) {
       // Give each visit a fresh mount so a late response or poll sees a detached view.
       $('#main').innerHTML = '<div class="head"><h1>Backends</h1></div><div id="backend-manager"></div>';
       void backendView($('#backend-manager'), ask, dialog, location.hash.slice('#backends-'.length));
     } else if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
-    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (setup === 'setup' ? '#fleet' : nas || setup === 'nas-setup' ? '#nas' : backends ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    activePage(setup === 'nas-setup' ? '#storage' : backends ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet');
     drawn = shape;
-    if (!setup && !nas && !backends && !settings && !models && !node) paintTimeline();
+    if (!setup && !backends && !settings && !models && !node) paintTimeline();
   }
-  if (setup || backends || nas) return;
+  if (setup || backends) return;
   if (settings) paintSettings(fleet); else if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
 }
 
@@ -407,8 +436,8 @@ async function refresh() {
   const id = ++refreshId;
   if (!fleet || paused) return;
   if (refreshHistory) return refreshHistory();
-  const { models, node, settings, backends, nas, setup } = current();
-  if (setup || settings || backends || nas) return;
+  const { models, node, settings, backends, setup } = current();
+  if (setup || settings || backends || current().infrastructure) return;
   fetching = location.hash;
   try {
     const details = models ? get('api/models') : node
@@ -484,6 +513,7 @@ async function start() {
   me.href = session.user ? '#settings-account' : '#login';
   me.title = session.user ? `${session.user.name}: your account` : 'Log in';
   me.setAttribute('aria-label', me.title);
+  $('#tomachines').hidden = session.user?.role !== 'admin';
   $('#tonas').hidden = session.user?.role !== 'admin';
   $('#tobackends').hidden = session.user?.role !== 'admin';
   $('#tosettings').hidden = !session.user;
@@ -495,16 +525,10 @@ async function start() {
     add.textContent = '+ Add';
     add.setAttribute('aria-label','Add infrastructure');
     views.after(add);
-    const machines = document.createElement('a');
-    machines.className = 'machine-shortcut';
-    machines.href = '#settings-machines';
-    machines.textContent = 'Machines';
-    machines.setAttribute('aria-label','Machine registry');
-    views.firstElementChild.after(machines);
   }
   const glyphs = new Map([
-    ['#fleet','system'],['#settings-machines','bare-metal'],['#models','gpuMem'],['#backends','cpu'],
-    ['#nas','disk'],['#availability','speed'],['#history','maintenance'],['#incidents','alert'],['#settings','engine'],
+    ['#fleet','system'],['#machines','bare-metal'],['#models','gpuMem'],['#backends','cpu'],
+    ['#storage','disk'],['#availability','speed'],['#history','maintenance'],['#incidents','alert'],['#settings','engine'],
   ]);
   for (const link of views.querySelectorAll('a')) link.insertAdjacentHTML('afterbegin',icon(glyphs.get(link.hash)));
   try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
