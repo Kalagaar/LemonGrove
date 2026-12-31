@@ -3,6 +3,49 @@ import type { Backend } from './specs.ts';
 type Variant = { recipe: string | null; requiredBackend?: string | null; loadable?: boolean };
 type Decision = { state: 'ready' | 'install' | 'unknown' | 'unsupported'; reason: string; choices: string[] };
 
+// Keep display fallbacks out of the function filters. A generic audio label alone
+// cannot distinguish speech recognition from synthesis.
+const workloads = new Set(['chat','embedding','reranking','image','vision','transcription','tts','classification']);
+export function workloadLabels(labels: unknown[]): string[] {
+  const found = new Set<string>();
+  for (const raw of labels) {
+    if (typeof raw !== 'string') continue;
+    const label = raw === 'embeddings' ? 'embedding' : raw;
+    if (workloads.has(label)) found.add(label);
+  }
+  return [...found];
+}
+
+type Evidence = Variant & {name:string; workloads?:string[]};
+export function runtimeWorkloads(items: Backend[], models: Evidence[] | null) {
+  const names = new Map<string, Evidence | null>();
+  for (const model of models ?? []) names.set(model.name, names.has(model.name) ? null : model);
+  const byRecipe = new Map<string, Map<string, Set<string>>>();
+  for (const model of names.values()) {
+    if (!model?.recipe || model.recipe === 'unknown' || model.loadable === false ||
+        model.requiredBackend === null || !model.workloads?.length) continue;
+    const recipe = byRecipe.get(model.recipe) ?? new Map<string, Set<string>>();
+    const key = model.requiredBackend ?? '*';
+    const functions = recipe.get(key) ?? new Set<string>();
+    for (const kind of model.workloads) functions.add(kind);
+    recipe.set(key,functions);
+    byRecipe.set(model.recipe,recipe);
+  }
+  const keys = new Map<string,number>();
+  for (const b of items) {
+    const key = b.recipe + ':' + b.backend;
+    keys.set(key,(keys.get(key) ?? 0)+1);
+  }
+  return items.map(b => {
+    const recipe = byRecipe.get(b.recipe);
+    const matches = keys.get(b.recipe + ':' + b.backend) === 1 &&
+      ['installed','installable','update_available','update_required'].includes(b.state);
+    const functions = matches && recipe ?
+      new Set([...(recipe.get('*') ?? []), ...(recipe.get(b.backend) ?? [])]) : [];
+    return {...b, workloads:[...functions]};
+  });
+}
+
 /** Preserve an invalid explicit requirement as ambiguous, never as an automatic choice. */
 export function requirement(recipe: string, options: unknown): Pick<Variant, 'requiredBackend'> {
   if (options == null) return {};

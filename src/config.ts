@@ -101,7 +101,21 @@ export function serverUrl(raw: string): string {
   return url.href.replace(/\/+$/, '');
 }
 
+export function checkAddresses(servers: ServerConfig[]) {
+  const addresses = new Set<string>();
+  for (const [i,server] of servers.entries()) {
+    if (addresses.has(server.url)) throw new Error(`servers[${i}].url duplicates another server address`);
+    addresses.add(server.url);
+  }
+}
+
 export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env): Config {
+  const config = parseFile(raw, env);
+  checkAddresses(config.servers);
+  return config;
+}
+
+function parseFile(raw: unknown, env: NodeJS.ProcessEnv): Config {
   if (!isObj(raw)) throw new Error('The configuration must be a JSON object');
   known('configuration', raw, ['listen', 'tls', 'allowedHosts', 'database', 'pollSeconds', 'servers']);
   const listen = raw['listen'] ?? {};
@@ -158,4 +172,5 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = process.env):
   };
 }
 
-export const loadConfig = (path: string): Config => parseConfig(JSON.parse(readFileSync(path, 'utf8')));
+// The database takes precedence over the bootstrap server list. Settings checks addresses on first import.
+export const loadConfig = (path: string): Config => parseFile(JSON.parse(readFileSync(path, 'utf8')),process.env);

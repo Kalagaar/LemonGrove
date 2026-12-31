@@ -207,7 +207,10 @@ export async function nasDashboard(box) {
     if (!box.isConnected) {stop();return;}
     const {configured,device:d}=info;
     if (!d) {
-      box.innerHTML='<h1>NAS</h1><p>No companions configured. Configure LEMON_GROVE_NAS to enable read-only inventory.</p><a class="btn" href="#settings-storage">Storage settings</a>';
+      box.innerHTML=`<h1>NAS</h1><div class="card fields"><h2>Connect your first storage</h2>
+        <p>No companions configured. Get a read-only inventory before adding a server, or use a mounted share.</p>
+        <div class="acts"><a class="btn main" href="#nas-setup">Set up NAS</a>
+        <a class="btn" href="#settings-storage">Storage settings</a></div></div>`;
       return;
     }
     const source=snapshot?.sources.find(x=>x.applianceId===d.id);
@@ -216,7 +219,7 @@ export async function nasDashboard(box) {
       tab==='History & alerts'?log(d,history):!snapshot?'<p>Use Check inventory to request a read-only scan.</p>':
       tab==='Shares'?inventory(d,snapshot):matrix(d,snapshot);
     box.innerHTML=`<div class="sh">${configured.length>1?`<label>Appliance <select data-device>${options(configured.map(k=>[k,k]),d.id)}</select></label>`:'<strong>NAS dashboard</strong>'}
-      <div class="plan-actions">${action('reload','Refresh dashboard')}${action('scan','Check inventory')}</div></div>
+      <div class="plan-actions"><a class="btn" href="#nas-setup">NAS setup</a>${action('reload','Refresh dashboard')}${action('scan','Check inventory')}</div></div>
       ${identity(d)}
       <div class="plan-actions nas-tabs">${tabs.map(t=>action('tab:'+t,t,`aria-pressed="${t===tab}"`)).join('')}</div>
       <p class="sub">${esc(latest)} · Registry ${d.revision}</p>

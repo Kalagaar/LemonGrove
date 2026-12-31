@@ -1,5 +1,6 @@
 import { send } from './login.js';
 import { review } from './management.js';
+import { matchesFunction, workloadFilter } from './workloads.js';
 
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const path = 'api/settings/backends';
@@ -37,14 +38,19 @@ export async function backendView(box, ask, dialog, initial = '') {
     <div class="fields management backends"><div role="status"></div>
     <div class="card fields"><div class="schedule-fields">
     <label>Server<select data-node-filter><option value="">All servers</option>${serverOptions}</select></label>
+    ${workloadFilter('Backend')}
+    <label>Runtime<select data-key><option value="">All backends</option></select></label>
+    </div>
+    <details><summary>More filters <span data-extra></span></summary><div class="schedule-fields">
     <label>Group<select data-group><option value="">All groups</option>${options(nodes.map((n) => n.group))}</select></label>
     <label>Tag<select data-tag><option value="">All tags</option>${options(nodes.flatMap((n) => n.tags ?? []))}</select></label>
-    <label>Runtime<select data-key><option value="">All backends</option></select></label>
     <label>State<select data-state><option value="">All states</option>${Object.entries(labels).filter(([v]) => !['unsupported','action_required'].includes(v)).map(([v, name]) => `<option value="${v}">${name}</option>`).join('')}</select></label></div>
-    <p class="sub">Enable backend management under <a href="#settings-servers">Servers → Edit</a>. For bulk actions choose a runtime and action, then select up to ten servers. Preview checks each server again.</p>
+    <label class="line"><input type="checkbox" data-common>Common runtimes only</label></details>
+    <span class="sub" data-function-note></span>
     <details><summary>Runtime diagnostics</summary><div data-excluded class="sub"></div></details>
     <span class="sub" data-coverage></span>
     <div class="scroll"><table aria-label="Backend catalog"><thead><tr><th>Server</th><th>Runtime</th><th>State</th><th>Actions</th></tr></thead><tbody data-catalog></tbody></table></div>
+    <p class="sub">Manage permissions in <a href="#settings-servers">Servers → Edit</a>. For bulk actions choose a runtime and action, then select up to ten eligible servers. Preview checks each server again.</p>
     <div class="acts"><label class="line"><input type="checkbox" data-all>Select eligible</label>
       <select aria-label="Bulk action" data-action><option value="install">Install</option><option value="update">Update</option><option value="uninstall">Uninstall</option></select>
       <button class="btn main" data-bulk>Preview selected</button></div></div>
@@ -84,25 +90,34 @@ export async function backendView(box, ask, dialog, initial = '') {
   }
   function catalog() {
     const group = get('[data-group]').value, tag = get('[data-tag]').value, state = get('[data-state]').value;
+    const kind = get('[data-function]').value, common = get('[data-common]').checked;
+    const extras = [group, tag, state, common].filter(Boolean).length;
+    get('[data-extra]').textContent = extras ? `(${extras})` : '';
+    get('[data-function-note]').textContent = kind
+      ? 'Based on explicit labels of downloaded models in fresh inventories. Missing labels do not establish incompatibility.'
+      : 'Choose a function to match downloaded models. All functions also shows runtimes without model evidence.';
     const rows = [], excluded = [];
     const scope = data.nodes.filter(n => (!filter.value || filter.value === n.id) &&
       (!group || group === n.group) && (!tag || n.tags?.includes(tag)));
     const offered = (n, b) => n.verified && b.state !== 'unsupported' && b.state !== 'action_required' &&
-      (!state || b.state === state) && actions(b).length;
+      (!state || b.state === state) && actions(b).length && matchesFunction(b,kind);
     const last = runtime.value;
-    const keys = scope.flatMap(n => n.items.filter(b => offered(n,b)).map(key));
+    const sets = scope.map(n => new Set(n.items.filter(b => offered(n,b)).map(key)));
+    const keys = [...new Set(sets.flatMap(s=>[...s]))].filter(k=>!common || sets.every(s=>s.has(k)));
+    const visible = new Set(keys);
     runtime.innerHTML = '<option value="">All backends</option>' + options(keys);
     if (keys.includes(last)) runtime.value = last;
     for (const n of scope) {
       const note = !n.online ? 'Offline' : !n.enabled ? 'Read only' : n.blocked ? 'Downloads disabled' : '';
       if (!n.items.length) rows.push(`<tr><td>${esc(n.name)}</td><td colspan="3">${note || 'No catalog reported'}</td></tr>`);
       for (const b of n.items) {
+        if (kind && !matchesFunction(b,kind) && n.verified && actions(b).length) continue;
         if (!offered(n,b)) {
           if (!state || state === b.state) excluded.push(n.name + ' · ' + key(b) + ' · ' +
             (n.verified ? [labels[b.state], b.message, b.action].filter(Boolean).join(' · ') : 'Unverified. Refresh inventory.'));
           continue;
         }
-        if (runtime.value && key(b) !== runtime.value) continue;
+        if (!visible.has(key(b)) || (runtime.value && key(b) !== runtime.value)) continue;
         const eligible = n.online && n.enabled ? actions(b).filter((a) => !n.blocked || a === 'uninstall') : [];
         const info = [b.version, b.format, b.tier, b.publisher].filter(Boolean).join(' · ');
         rows.push(`<tr><td><label class="line"><input type="checkbox" data-row value="${n.id}" ${runtime.value && eligible.includes(action.value) ? '' : 'disabled'}>${esc(n.name)}</label>
@@ -132,7 +147,8 @@ export async function backendView(box, ask, dialog, initial = '') {
   get('[data-catalog]').onchange = count;
   get('[data-bulk]').onclick = () => submit(selected(), runtime.value, action.value);
   all.onchange = () => { for (const el of box.querySelectorAll('[data-row]:enabled')) el.checked = all.checked; count(); };
-  for (const s of [runtime, action, get('[data-state]'), get('[data-tag]'), get('[data-group]')]) s.onchange = catalog;
+  for (const s of [runtime, action, get('[data-state]'), get('[data-tag]'), get('[data-group]'),
+    get('[data-function]'), get('[data-common]')]) s.onchange = catalog;
   function choices() {
     const n = data.nodes.find((s) => s.id === testNode.value);
     const variant = n?.models.find(m => m.name === model.value);

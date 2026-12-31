@@ -54,7 +54,10 @@ test('maintenance holds incidents until a fresh reading and leaves other servers
   await read();
   assert.equal(fleet.snapshot().nodes[0]!.models[0]!.name, 'chat');
   assert.deepEqual(fleet.snapshot().nodes[0]!.warnings, []);
-  settings.add({ name: 'B', url: settings.view().servers[0]!.url, requiredModels: ['Other'] });
+  const second = new FakeLemonade();
+  t.after(() => second.stop());
+  second.models = [model('chat', { pinned: true })];
+  settings.add({ name: 'B', url: await second.start(), requiredModels: ['Other'] });
   await fleet.nodes[1]!.poll();
   fleet.changed();
   await until(() => store.setting<unknown[]>('notified')?.length === 2);

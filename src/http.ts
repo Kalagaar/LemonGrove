@@ -1,3 +1,4 @@
+import { Setup } from './setup.ts';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
@@ -25,6 +26,11 @@ import { createEncrypted, type Tls } from './tls.ts';
 const web = new URL('../web/', import.meta.url);
 const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/setup.js': ['setup.js', 'text/javascript; charset=utf-8'],
+  '/nas-setup.js': ['nas-setup.js', 'text/javascript; charset=utf-8'],
+  '/node-insights.js': ['node-insights.js', 'text/javascript; charset=utf-8'],
+  '/workloads.js': ['workloads.js', 'text/javascript; charset=utf-8'],
+  '/workflows.css': ['workflows.css', 'text/css; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/history.js': ['history.js', 'text/javascript; charset=utf-8'],
   '/incidents.js': ['incidents.js', 'text/javascript; charset=utf-8'],
@@ -118,6 +124,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const providers = configuredNas();
   const dashboard = new NasDashboard(fleet, providers, bound);
   const nas = new NasInventory(fleet, providers, bound);
+  const setup = new Setup(settings,fleet.store);
   const machines = new Machines(fleet, bound, readCandidates(), packages);
   const models = new Models(fleet, probes, manifest ? parseRoutes(JSON.parse(readFileSync(manifest, 'utf8'))) : [], bound);
   const snapshots = new Snapshots(fleet.store);
@@ -198,6 +205,10 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
         return now?.session === v.session && now.role === 'admin' && !now.mustChange;
       });
       case 'POST /api/settings/nas': return nas.request(await body(req), v.name, () => {
+        const now = access.visitor(token(req));
+        return now?.session === v.session && now.role === 'admin' && !now.mustChange;
+      });
+      case 'POST /api/settings/setup': return setup.request(await body(req),v,() => {
         const now = access.visitor(token(req));
         return now?.session === v.session && now.role === 'admin' && !now.mustChange;
       });
@@ -296,11 +307,16 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
         case '/api/settings/profiles':
+        case '/api/settings/setup-notice':
         case '/api/settings/management':
         case '/api/settings/backends':
         case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': case '/api/settings/probes': {
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
           if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
+          if (url.pathname === '/api/settings/setup-notice') {
+            const {restored,duplicates}=settings.identityReview();
+            return json(res,{restored,duplicates:duplicates.length});
+          }
           if (url.pathname === '/api/settings/profiles') return json(res, { servers: profiles(fleet) });
           if (url.pathname === '/api/settings/management') return json(res, management.view());
           if (url.pathname === '/api/settings/backends') return json(res, management.backends.view(url.searchParams.get('node') ?? ''));

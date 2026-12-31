@@ -1,0 +1,196 @@
+import { test as base, expect } from '@playwright/test';
+import type { AddressInfo } from 'node:net';
+import { FakeLemonade } from '../fake-lemonade.ts';
+import { parseConfig } from '../../src/config.ts';
+import { Fleet } from '../../src/collector.ts';
+import { Settings } from '../../src/settings.ts';
+import { Access } from '../../src/access.ts';
+import { Store } from '../../src/store.ts';
+import { createApp } from '../../src/http.ts';
+
+const test = base.extend<{ empty:boolean }>({
+  empty:[false,{option:true}],
+  page:async({page,empty},use,info)=>{
+    const fake=new FakeLemonade();
+    fake.testBackends();
+    fake.onDisk.push({id:'search',recipe:'llamacpp',labels:['embeddings'],size:1,recipe_options:{llamacpp_backend:'cpu'}});
+    const url=await fake.start();
+    const config=parseConfig({servers:empty?[]:[{id:'alpha',name:'Alpha',url}]});
+    const store=new Store(info.outputPath('fleet.db'));
+    const fleet=new Fleet(config,store);
+    const settings=new Settings(store,fleet,config,{});
+    const access=new Access(store);
+    await access.setup({code:access.setupCode,name:'demo',password:'testing-only'},'','');
+    const app=createApp(fleet,[],settings,access);
+    const errors:string[]=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    try {
+      await new Promise<void>(done=>app.listen(0,'127.0.0.1',done));
+      fleet.start();
+      await page.goto('http://127.0.0.1:'+(app.address() as AddressInfo).port);
+      await page.getByLabel('Name',{exact:true}).fill('demo');
+      await page.getByLabel('Password',{exact:true}).fill('testing-only');
+      await page.getByRole('button',{name:'Log in'}).click();
+      await expect(page.locator('#tonas')).toBeVisible();
+      await use(page);
+      expect(errors).toEqual([]);
+      expect(fake.orders).toEqual([]);
+    } finally {
+      settings.notifications.stop();
+      app.close();
+      app.closeAllConnections();
+      await fleet.drain();
+      await fake.stop();
+      store.close();
+    }
+  },
+});
+
+test('workload selectors share labels and clear a stale runtime',async({page})=>{
+  await page.locator('#tobackends').click();
+  const runtime=page.locator('[data-key]');
+  await runtime.selectOption('llamacpp:rocm');
+  await page.getByLabel('Backend function').selectOption('embedding');
+  await expect(runtime).toHaveValue('');
+  await expect(runtime.locator('option')).toHaveCount(2);
+  await expect(runtime).toContainText('llamacpp:cpu');
+  await page.getByLabel('Backend function').selectOption('chat');
+  await expect(runtime).toContainText('llamacpp:rocm');
+  await expect(runtime).not.toContainText('llamacpp:cuda');
+  await page.locator('nav a[href="#models"]').first().click();
+  await page.getByLabel('Model function').selectOption('embedding');
+  await expect(page.locator('[data-rows]')).toContainText('search');
+  await expect(page.locator('[data-rows]')).not.toContainText('chat');
+});
+
+test('node diagnostics label the scope and separate absent log sources',async({page})=>{
+  await page.locator('a[href="#node-alpha"]').first().click();
+  const report=page.locator('[data-insights]');
+  await expect(report).toContainText('Lemonade process');
+  await expect(report).toContainText('System logs');
+  await expect(report).toContainText('Not collected');
+  await report.getByRole('button',{name:'Activity timeline'}).click();
+  const timeline=page.getByRole('dialog',{name:'Activity timeline'});
+  await expect(timeline).toContainText('No matching machine link');
+  await page.keyboard.press('Escape');
+  await expect(timeline).toHaveCount(0);
+});
+
+test('a group can require common runtimes and diagnostics do not enable bulk actions',async({page})=>{
+  await page.route('**/api/settings/backends',async route=>{
+    const data=await (await route.fetch()).json();
+    const first=data.nodes[0];
+    data.nodes.push({...first,id:'beta',name:'Beta',items:first.items.filter((b:{backend:string})=>b.backend==='cpu')});
+    await route.fulfill({json:data});
+  });
+  await page.locator('#tobackends').click();
+  await page.getByLabel('Backend function').selectOption('chat');
+  await page.getByText('More filters').click();
+  await page.getByLabel('Common runtimes only').check();
+  const runtime=page.locator('[data-key]');
+  await expect(runtime.locator('option')).toHaveCount(2);
+  await runtime.selectOption('llamacpp:cpu');
+  await expect(page.locator('[data-bulk]')).toBeDisabled();
+  await expect(page.locator('[data-row]:enabled')).toHaveCount(0);
+});
+
+test('viewer cannot open setup, NAS setup or administrative activity',async({page})=>{
+  const calls:string[]=[];
+  await page.route('**/api/session',route=>route.fulfill({json:{user:{name:'Reader',role:'viewer'}}}));
+  page.on('request',req=>{if(req.url().includes('/api/settings/'))calls.push(req.url());});
+  await page.reload();
+  for (const hash of ['setup','nas-setup','node-alpha']) {
+    await page.goto(new URL('/#'+hash,page.url()).href);
+    await expect(page.locator('.top nav [aria-current]')).toHaveText('Fleet');
+    await expect(page.locator('#nas-setup,#setup,.quick-add,[data-node-activity]')).toHaveCount(0);
+  }
+  expect(calls).toEqual([]);
+});
+
+test.describe('NAS first',()=>{
+  test.use({empty:true});
+  test('an administrator can pause and resume the manual share guide with no nodes',async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#tonas').click();
+    await page.locator('main a[href="#nas-setup"]').first().click();
+    await page.getByRole('button',{name:/SMB or NFS/}).click();
+    await page.getByRole('button',{name:'Save and exit'}).click();
+    await expect(page).toHaveURL(/#setup$/);
+    await page.goto(new URL('/#nas-setup',page.url()).href);
+    await page.reload();
+    await expect(page.locator('main')).toContainText('Mount on the server');
+    await expect(page.locator('main')).toContainText('Add a server');
+    expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390);
+    await page.getByRole('button',{name:'Finish guide'}).click();
+    await expect(page).toHaveURL(/#setup$/);
+  });
+
+  test('an inventory-only NAS works before servers, even with no portal or telemetry',async({page})=>{
+    const actions:string[]=[];
+    await page.route('**/api/settings/nas/dashboard',route=>route.fulfill({json:{
+      configured:['orchard'],device:{id:'orchard',enabled:false,metricsLive:false,status:null}
+    }}));
+    await page.route('**/api/settings/nas',route=>{
+      const action=route.request().postDataJSON().action;
+      actions.push(action);
+      const at=Date.now();
+      return route.fulfill({json:{snapshot:{at,sources:[{applianceId:'orchard',at,status:'Ready'}],
+        shares:[{applianceId:'orchard',rootId:'hub',poolId:'pool',datasetId:'cache',protocols:['NFS'],
+          count:17,skippedLinks:0,at,total:null,free:null}]}}});
+    });
+    await page.goto(new URL('/#nas-setup',page.url()).href);
+    await page.getByRole('button',{name:/Existing Companion/}).click();
+    await expect(page.locator('main')).toContainText('orchard');
+    await expect(page.locator('main')).toContainText('Inventory only');
+    expect(actions).toEqual([]);
+    await page.getByRole('button',{name:'Check read-only inventory'}).click();
+    await expect(page.locator('main')).toContainText('17 entries');
+    expect(actions).toEqual(['refresh']);
+    await page.getByRole('button',{name:'Finish guide'}).click();
+    await expect(page).toHaveURL(/#setup$/);
+  });
+
+  test('a restored console asks for review without granting permissions',async({page})=>{
+    let restored:number|null=100;
+    await page.route('**/api/settings/setup-notice',route=>route.fulfill({json:{restored,duplicates:0}}));
+    await page.route('**/api/settings/setup',route=>{
+      const {action,servers}=route.request().postDataJSON();
+      if (action==='acknowledge') {
+        expect(servers).toEqual([{id:'alpha',name:'Alpha',url:'http://alpha.example.org'}]);
+        restored=null;
+      }
+      if (action==='review'||action==='acknowledge') return route.fulfill({json:{restored,duplicates:[],servers:[
+        {id:'alpha',name:'Alpha',url:'http://alpha.example.org'}]}});
+      return route.continue();
+    });
+    await page.reload();
+    await page.getByRole('link',{name:'Review restored settings'}).click();
+    const done=page.getByRole('button',{name:'Complete review'});
+    await expect(done).toBeDisabled();
+    await page.locator('[data-restore] input').first().check();
+    await page.locator('[data-restore] input').last().check();
+    await done.click();
+    await expect(done).toHaveCount(0);
+    expect(restored).toBeNull();
+  });
+
+  test('a partial report and missing primary stay visible after a failed scan retry',async({page})=>{
+    let attempts=0;
+    await page.route('**/api/settings/nas/dashboard',route=>route.fulfill({json:{
+      configured:['orchard'],device:{id:'orchard',enabled:true,metricsLive:false,status:{primary:'hub'}}
+    }}));
+    await page.route('**/api/settings/nas',route=>{
+      if(++attempts===1)return route.fulfill({status:503,json:{error:'No current report'}});
+      const at=Date.now();
+      return route.fulfill({json:{snapshot:{at,sources:[{applianceId:'orchard',at,status:'Partial'}],shares:[]}}});
+    });
+    await page.goto(new URL('/#nas-setup',page.url()).href);
+    await page.getByRole('button',{name:/Existing Companion/}).click();
+    const verify=page.getByRole('button',{name:'Check read-only inventory'});
+    await verify.click();
+    await expect(page.locator('#nas-setup')).toContainText('No current report');
+    await verify.click();
+    await expect(page.locator('#nas-setup')).toContainText('Inventory incomplete');
+    await expect(page.locator('#nas-setup')).toContainText('Primary cache absent');
+  });
+});

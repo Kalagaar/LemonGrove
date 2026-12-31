@@ -19,6 +19,7 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   source.saveSettings({ servers: [{ id: 'a', name: 'A', url: 'http://localhost', apiKey: 'example', commands: true, alerts: [],
     requiredModels: ['chat'], backendCommands: true, modelDownloads: true, modelPlacement: true, synthetic: { model: 'chat', minutes: 5, since: 1 },
     policy: { rules: [], recovery: { mode: 'pin', delay: 30, attempts: 2, shared: false } } }],
+    setupDrafts:[{owner:'old'}],nasSetupDrafts:[{owner:'old'}],
     notify: true, openView: true, historyDays: 23, 'notified:slack:ops': [1],
     'notificationRetries:email:oncall': [2], 'notificationCooldowns:teams:a': [3] }, 1, []);
   source.addEvent(123, 'a', 'offline');
@@ -31,6 +32,10 @@ test('live backup includes WAL and credentials, excludes sessions, restore is is
   assert.equal(source.events(0).length, 2);
   assert.equal(restored.setting('historyDays'), 23);
   assert.equal(restored.setting('notify'), null);
+  assert.equal(typeof restored.setting('restoreReview'),'number');
+  assert.equal(restored.setting('setupDrafts'),null);
+  assert.equal(restored.setting('nasSetupDrafts'),null);
+  assert.ok(source.setting('setupDrafts'));
   for (const key of ['notified:slack:ops', 'notificationRetries:email:oncall', 'notificationCooldowns:teams:a']) {
     assert.equal(restored.setting(key), null);
   }

@@ -58,7 +58,10 @@ export async function copyDatabase(action: 'backup' | 'restore', source: string,
       const servers = verify(db);
       if (action === 'restore') migrate(db);
       db.exec('PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; BEGIN; DELETE FROM session;');
+      // Onboarding progress belongs to the current console, not a future restored installation.
+      db.exec("DELETE FROM setting WHERE key IN ('setupDrafts','nasSetupDrafts')");
       if (action === 'restore') {
+        db.prepare("INSERT OR REPLACE INTO setting VALUES ('restoreReview', ?)").run(JSON.stringify(Date.now()));
         db.exec("DELETE FROM setting WHERE key IN ('backupSchedule','backupOwner','backupRun','lastBackup')");
         for (const server of servers) {
           delete server.commands;

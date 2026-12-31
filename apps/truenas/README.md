@@ -12,8 +12,8 @@ Target: TrueNAS Community Edition 25.10, as a Docker Compose [Custom App](https:
 
 Use a verified archive or a clean, reviewed release tree. For a source install copy the following **regular files** under a new version directory, preserving relative paths. No build, npm install, Docker socket or TrueNAS API token is needed.
 
-- `0.13.1/companion/` contains `package.json`, `LICENSE.md` and `src/nas-companion.ts` plus all `src/companion-*.ts` files.
-- For the bundle, `0.13.1/console/` contains `package.json`, `LICENSE.md`, `src/` and `web/`.
+- `0.14.0/companion/` contains `package.json`, `LICENSE.md` and `src/nas-companion.ts` plus all `src/companion-*.ts` files.
+- For the bundle, `0.14.0/console/` contains `package.json`, `LICENSE.md`, `src/` and `web/`.
 - Keep the templates and examples outside both runtime mounts. Never copy a checkout with private files or dependencies into the app. For the packaged layout, run `sha256sum -c SHA256SUMS` in the extracted directory before editing anything.
 
 Replace **every** example path under `/mnt/tank/apps/lemon-grove` and `/mnt/tank/models/hub`. Replace `192.0.2.10` with a management address assigned to the NAS. Provision paths first. The templates refuse to create absent bind sources. Use a reviewed Node 24 Bookworm Slim image (24.2 or newer). Pin its verified digest for repeatable deployments.

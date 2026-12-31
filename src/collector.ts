@@ -11,7 +11,7 @@ import { maintenanceState } from './maintenance.ts';
 import { request as secureRequest } from 'node:https';
 import type { Config, ServerConfig } from './config.ts';
 import { parsePrometheus, type Sample } from './prometheus.ts';
-import { compatibility, requirement, running } from './hardware.ts';
+import { compatibility, requirement, running, runtimeWorkloads, workloadLabels } from './hardware.ts';
 import { backendCatalog, engineOf, readSpecs } from './specs.ts';
 import type { Store } from './store.ts';
 import type { CatalogModel, LoadedModel, Meters, NodeState, Progress } from './types.ts';
@@ -58,7 +58,7 @@ export function readProgress(slots: unknown): Progress | null {
 
 /** A model in a server's memory, as far as making room for another one is concerned. */
 export interface Resident { requiredBackend?: string | null; backend?: string; name: string; type: string; recipe: string; device: string; pinned: boolean; busy: boolean; ready?: boolean; lastUse: number; /** Kept by Lemonade for its own routing, in places of its own. */ helper: boolean }
-export interface OnDisk { requiredBackend?: string | null; name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
+export interface OnDisk { requiredBackend?: string | null; workloads?: string[]; name: string; type: string; sizeGb: number | null; recipe: string; npu: boolean; /** Its saved options pin it. */ pinned: boolean; loadable: boolean }
 /** Models that load nothing by themselves, or something else. */
 const NOT_LOADABLE = /^(collection\.|cloud$)/;
 
@@ -226,6 +226,10 @@ export class NodeCollector {
   }
   get runtimes() { return this.#current(this.#backendAt) ? this.backends.items : null; }
 
+  runtimeCatalog() {
+    return runtimeWorkloads(this.backends.items, this.runtimes && this.#current(this.#diskAt) ? this.catalog : null);
+  }
+
   choices() {
     const items = this.#current(this.#diskAt) ? this.runtimes : null;
     const seen = new Set<string>(), duplicates = new Set<string>();
@@ -287,6 +291,7 @@ export class NodeCollector {
         Object.entries(obj(m['checkpoints'])).sort(([a],[b]) => a.localeCompare(b))]) } as
         { repositories?: string[]; variantKey?: string }),
       name: String(m['id']), size: num(m['size']), type: catalogType(list(m['labels'])),
+      ...workloadFields(m),
       recipe: str(m['recipe']), installed: m['downloaded'] === true, pinned: obj(m['recipe_options'])['pinned'] === true,
       eligible: m['downloaded'] === false && !m['user_registered'] && !String(m['id']).startsWith('user.') &&
         !!str(m['recipe']) && !/^(collection|cloud)/.test(m['recipe']) && !list(m['labels']).includes('on-demand') &&
@@ -484,6 +489,7 @@ export class NodeCollector {
         return {
           ...requirement(recipe, m['recipe_options']),
           name: m['id'], type: catalogType(list(m['labels'])), sizeGb: num(m['size']), recipe, pinned: options['pinned'] === true,
+          ...workloadFields(m),
           npu: recipe === 'flm' || recipe === 'ryzenai-llm' || options[`${recipe}_backend`] === 'npu', loadable: !NOT_LOADABLE.test(recipe) && !list(m['labels']).includes('on-demand'),
         };
       });
@@ -595,6 +601,11 @@ function refusalOf(status: number, text: string): string {
 }
 
 /** As Lemonade decides it: a model that chats is an LLM, whatever else it can do. */
+function workloadFields(model: Obj): { workloads?: string[] } {
+  const workloads = workloadLabels(list(model['labels']));
+  return workloads.length ? { workloads } : {};
+}
+
 function catalogType(labels: string[]): string {
   if (labels.includes('chat')) return 'llm';
   for (const [label, type] of [['embeddings', 'embedding'], ['embedding', 'embedding'], ['reranking', 'reranking'], ['transcription', 'transcription'], ['audio', 'transcription'], ['image', 'image'], ['tts', 'tts'], ['classification', 'classification']] as const) if (labels.includes(label)) return type;

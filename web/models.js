@@ -1,4 +1,5 @@
 import { send } from './login.js';
+import { matchesFunction, workloadFilter } from './workloads.js';
 import { esc, evidence, modelDetails, resources } from './resources.js';
 
 const gb = v => v == null ? 'Unknown' : (v / 1e9).toFixed(2) + ' GB';
@@ -78,6 +79,7 @@ export async function modelTools(root, fleet) {
     const target = inference ?? s;
     const peers = s.modelVolume ? servers.filter(v => v.modelVolume === s.modelVolume).map(v => v.name) : [];
     panel.innerHTML = `<div class="history-tools"><input type="search" placeholder="Search models" aria-label="Search models">
+      ${workloadFilter('Model')}
       <select aria-label="Model state"><option>Compatible</option><option>Installed</option><option>Available</option><option>Runtime diagnostics</option></select>
       ${peers.length > 1 ? '<label>Inference server<select data-inference>' +
         servers.filter(v => v.modelVolume === s.modelVolume).map(v =>
@@ -91,6 +93,7 @@ export async function modelTools(root, fleet) {
     const filter = $('input[type=search]'), state = $('[aria-label="Model state"]');
     function paint() {
       const shown = items.map((item, i) => ({ ...item, i })).filter(m =>
+        matchesFunction(m, $('[data-function]').value) &&
         (state.selectedIndex === 1 || state.selectedIndex === 3 || ['ready','install'].includes(m.hardware?.state)) &&
         [m.name, m.type, m.recipe].join(' ').toLowerCase().includes(filter.value.toLowerCase()) &&
         (state.selectedIndex === 3 ? m.hardware?.state !== 'ready' : !state.selectedIndex || m.installed === (state.selectedIndex === 1)));
@@ -112,7 +115,7 @@ export async function modelTools(root, fleet) {
       picked = '';
       void refresh();
     };
-    filter.oninput = state.onchange = paint;
+    filter.oninput = state.onchange = $('[data-function]').onchange = paint;
     paint();
     panel.onclick = e => {
       const b = e.target.closest('[data-action]');

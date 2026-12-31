@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Use a desktop sidebar, a compact mobile menu and an administrator shortcut to add infrastructure.
+- Guide NAS-first setup for standalone and bundled TrueNAS apps or existing SMB/NFS shares. Check configured inventory on demand without requiring telemetry, a portal or any inference server.
+- Filter the model library and backend catalog by explicit workload labels. Inspect common runtimes, per-node service data and source-labelled machine, request and command history.
+- Add administrator fleet setup for machine registration before Lemonade, read-only monitoring, multi-server adoption and NAS-first onboarding. Resume private drafts without storing keys or approvals.
+- Test and preview explicit servers, confirm selected rows and retry partial failures. Reject duplicate normalized addresses on first import, add and edit while preserving legacy database entries.
+- Show registered machines that still need a current server link. Add setup entry points for empty and existing fleets and an administrator node activity view.
+- Exclude onboarding drafts from database copies and offer a post-restore review without re-enabling permissions. Flag existing duplicate server addresses for administrators.
+
 ## 0.13.1
 
 - Fix missing capacity for nested TrueNAS datasets. Query configured dataset IDs and their ancestors for lock checks. Report incomplete coverage without inventing quota values.

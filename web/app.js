@@ -1,3 +1,6 @@
+import { setupView, setupNotice } from './setup.js';
+import { nasSetup } from './nas-setup.js';
+import { nodeInsights, nodeActivity } from './node-insights.js';
 import { commandDialog } from './commands.js';
 import { modelTools } from './models.js';
 import { comparison } from './comparison.js';
@@ -149,6 +152,14 @@ const setPill = (el, n) => { const [cls, text] = status(n); el.className = `pill
 const filter = { group: '', tag: '' };
 const matches = (n) => (!filter.group || n.group === filter.group) && (!filter.tag || n.tags?.includes(filter.tag));
 function fleetView() {
+  const admin = session.user?.role === 'admin';
+  if (!fleet.nodes.length) {
+    $('#main').innerHTML = `<div class="head"><h1>No server yet</h1></div><div class="card fields">
+      ${admin ? '<p>Start with a machine, an existing Lemonade server or NAS storage.</p><div><a class="btn main" href="#setup">Set up your fleet</a></div>'
+        : '<p>There are no servers to monitor. An administrator can connect the first server.</p>'}</div>`;
+    if (admin) void setupNotice($('#main .card'));
+    return;
+  }
   const selector = (key, values) => {
     const choices = [...new Set(values.filter(Boolean))].sort();
     if (!choices.includes(filter[key])) filter[key] = '';
@@ -158,12 +169,12 @@ function fleetView() {
   };
   $('#main').innerHTML = `<div class="head"><div><h1></h1><p class="sub">Each meter shows the last two minutes.</p></div>
     <div class="kpi num"><b data-k="tps"></b><span class="sub">tokens/s written</span></div><div class="kpi num"><b data-k="loaded"></b><span class="sub">models loaded</span></div><div class="kpi num"><b data-k="online"></b><span class="sub">servers online</span></div></div>
-    <div class="acts fleet-filters">${selector('group', fleet.nodes.map((n) => n.group))}${selector('tag', fleet.nodes.flatMap((n) => n.tags ?? []))}</div>
+    <div class="acts fleet-filters">${admin ? '<a class="btn" href="#setup">Fleet setup</a>' : ''}${selector('group', fleet.nodes.map((n) => n.group))}${selector('tag', fleet.nodes.flatMap((n) => n.tags ?? []))}</div>
     <div id="alerts"></div>
     <div class="grid">${fleet.nodes.map((n) => `<article class="card${n.online ? '' : ' wide'}" data-node="${n.id}"><div class="ch"><div class="nm"><h2><a href="#node-${n.id}">${esc(n.name)}</a></h2><div class="sub">${esc([n.group, ...(n.tags ?? [])].filter(Boolean).join(" · "))}</div>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div><span class="pill"></span></div>
       <div class="about" data-about></div>${n.online ? `${kinds(n).map(([k, label, max, unit]) => `<div class="m" data-meter="${k}">${icon(k)}<span>${label}</span>${unit === 'GB' && max ? bar(0) : chart}<span class="num"></span></div>`).join('')}<div class="models"></div>` : '<p class="sub" data-off></p>'}</article>`).join('')}</div>
-    ${fleet.nodes.length ? '' : '<p>Add your first Lemonade server in <a href="#settings">Settings</a>.</p>'}
     <section><div class="sh"><h2>Which model was where, last hour</h2><span class="sub key"><i style="background:var(--idle)"></i>loaded<i style="background:var(--series)"></i>answering</span></div><div class="card" id="timeline"></div></section>`;
+  if (admin) void setupNotice($('.fleet-filters'));
   for (const el of document.querySelectorAll('[data-filter]')) el.onchange = () => {
     filter[el.dataset.filter] = el.value;
     paintFleet();
@@ -171,6 +182,7 @@ function fleetView() {
   };
 }
 function paintFleet() {
+  if (!fleet.nodes.length) return;
   const visible = fleet.nodes.filter(matches);
   const online = visible.filter((n) => n.online);
   const models = online.flatMap((n) => n.models);
@@ -234,6 +246,7 @@ function nodeView(n) {
   $('#main').innerHTML = `<a class="back" href="#fleet">← Fleet</a><div class="head"><div><h1>${esc(n.name)}</h1>${n.production ? `<div class="sub prod">${icon('production', 'Production')}${esc(n.production)}</div>` : ''}</div>${session.user?.role === 'admin' ? `<a class="btn" href="#backends-${n.id}">Backends</a>` : ''}<a class="btn" href="#history-${n.id}">History</a><span class="pill"></span></div>
     <div id="alerts">${n.online ? '' : `<div class="alert"><b>▲ Offline</b><span>${esc(n.error ?? 'No answer')}</span></div>`}</div>
     <div class="card about full" data-about></div>
+    ${session.user?.role === 'admin' ? '<div id="node-insights"></div>' : ''}
     ${n.online ? `<div class="big${kinds(n, true).length === 7 ? ' seven' : ''}">${kinds(n, true).map(([k, label, , unit]) => `<div class="card" data-meter="${k}"><div class="lab">${icon(k)}${label}</div><div class="v num"></div><div class="sub part" data-part></div><div class="plot">${chart}<div class="cur"></div><div class="tip num"></div></div><div class="ax"><span>2 min ago</span>${unit === 'GB' || unit === '%' ? '' : '<span data-peak></span>'}<span>now</span></div></div>`).join('')}</div>
     <p class="sub">Server RAM is what Lemonade sees. Inside a container that is the container's memory, not the whole machine's. Tokens read are averaged between two readings, and only llama.cpp reports them.</p>
     <section><div class="sh"><h2>Loaded models</h2>${mayCommand(n) ? '<button class="btn main" data-order="load">Load a model</button>' : session.user?.role === 'admin' ? '<span class="sub">This console only reads this server. To load, unload and pin, turn its commands on in <a href="#settings">Settings</a>.</span>' : ''}</div><div class="card"><div id="underway"></div>${n.models.map((m) => `<div class="mod" data-model="${esc(m.name)}"><div class="r"><span>${typeIcon(m)}${esc(m.name)}</span><span class="sub" data-facts></span></div><div data-activity></div>${mayCommand(n) ? '<div class="acts"><button class="btn" data-order="pin"></button><button class="btn" data-order="unload">Unload</button></div>' : ''}${m.launch.length ? `<details><summary>How it was started</summary><code>${esc(m.launch.join(' '))}</code></details>` : ''}</div>`).join('') || '<p class="sub">No model loaded.</p>'}</div></section>` : ''}
@@ -279,6 +292,16 @@ function paintNode(n) {
     }).join('')}</div>` : '');
   $('[data-about]').innerHTML = about(n, true) + (n.gpuCapacity?.length > 1 ? n.gpuCapacity.map((g) =>
     `<div class="sub">${esc(g.name)} · ${g.used == null ? '' : g.used + ' / '}${g.total ?? '–'} GB</div>`).join('') : '');
+  if (session.user?.role === 'admin') {
+    const box = $('#node-insights'), html = nodeInsights(n, requests, orders);
+    box.onclick = e => { if (e.target.closest('[data-node-activity]')) void nodeActivity(n, requests, orders); };
+    if (box.lastReport !== html) {
+      const open = [...box.querySelectorAll('details')].map(d => d.open);
+      box.innerHTML = html;
+      box.lastReport = html;
+      box.querySelectorAll('details').forEach((d,i) => { if (i < open.length) d.open = open[i]; });
+    }
+  }
   $('#engines').innerHTML = engineTable(n);
   const own = speeds.filter((s) => s.node === n.id).sort((a, b) => b.typical - a.typical);
   const top = Math.max(...own.map((s) => s.best));
@@ -324,6 +347,7 @@ function current() {
   const h = location.hash.slice(1);
   return {
     models: h === 'models',
+    setup: session.user?.role === 'admin' && (h === 'setup' || h === 'nas-setup') ? h : '',
     nas: h === 'nas' && session.user?.role === 'admin',
     backends: /^backends(-|$)/.test(h) && session.user?.role === 'admin',
     settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined,
@@ -348,10 +372,18 @@ function render() {
     return;
   }
   refreshHistory = undefined;
-  const { models, node, settings, backends, nas } = current();
-  const shape = backends || nas ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const { models, node, settings, backends, nas, setup } = current();
+  const shape = setup || backends || nas ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
-    if (nas) {
+    if (setup) {
+      const container = document.createElement('div');
+      container.id = setup;
+      $('#main').replaceChildren(container);
+      if (setup === 'nas-setup') {
+        container.className = 'nas';
+        void nasSetup(container);
+      } else void setupView(container);
+    } else if (nas) {
       $('#main').innerHTML = '<div id="nas-dashboard" class="nas"></div>';
       void nasDashboard($('#nas-dashboard'));
     } else if (backends) {
@@ -359,11 +391,11 @@ function render() {
       $('#main').innerHTML = '<div class="head"><h1>Backends</h1></div><div id="backend-manager"></div>';
       void backendView($('#backend-manager'), ask, dialog, location.hash.slice('#backends-'.length));
     } else if (settings) void settingsView($('#main'), settings, () => fleet, session.user); else if (models) modelsView(); else if (node) nodeView(node); else fleetView();
-    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (nas ? '#nas' : backends ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+    for (const a of document.querySelectorAll('.top nav a')) { if (a.hash === (setup === 'setup' ? '#fleet' : nas || setup === 'nas-setup' ? '#nas' : backends ? '#backends' : settings ? '#settings' : models ? '#models' : '#fleet')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     drawn = shape;
-    if (!nas && !backends && !settings && !models && !node) paintTimeline();
+    if (!setup && !nas && !backends && !settings && !models && !node) paintTimeline();
   }
-  if (backends || nas) return;
+  if (setup || backends || nas) return;
   if (settings) paintSettings(fleet); else if (models) paintModels(); else if (node) paintNode(node); else paintFleet();
 }
 
@@ -375,8 +407,8 @@ async function refresh() {
   const id = ++refreshId;
   if (!fleet || paused) return;
   if (refreshHistory) return refreshHistory();
-  const { models, node, settings, backends, nas } = current();
-  if (settings || backends || nas) return;
+  const { models, node, settings, backends, nas, setup } = current();
+  if (setup || settings || backends || nas) return;
   fetching = location.hash;
   try {
     const details = models ? get('api/models') : node
@@ -455,6 +487,26 @@ async function start() {
   $('#tonas').hidden = session.user?.role !== 'admin';
   $('#tobackends').hidden = session.user?.role !== 'admin';
   $('#tosettings').hidden = !session.user;
+  const views = $('.top nav');
+  if (session.user?.role === 'admin') {
+    const add = document.createElement('a');
+    add.className = 'btn main quick-add';
+    add.href = '#setup';
+    add.textContent = '+ Add';
+    add.setAttribute('aria-label','Add infrastructure');
+    views.after(add);
+    const machines = document.createElement('a');
+    machines.className = 'machine-shortcut';
+    machines.href = '#settings-machines';
+    machines.textContent = 'Machines';
+    machines.setAttribute('aria-label','Machine registry');
+    views.firstElementChild.after(machines);
+  }
+  const glyphs = new Map([
+    ['#fleet','system'],['#settings-machines','bare-metal'],['#models','gpuMem'],['#backends','cpu'],
+    ['#nas','disk'],['#availability','speed'],['#history','maintenance'],['#incidents','alert'],['#settings','engine'],
+  ]);
+  for (const link of views.querySelectorAll('a')) link.insertAdjacentHTML('afterbegin',icon(glyphs.get(link.hash)));
   try { for (const [id, rows] of Object.entries(await get('api/meters'))) meters.set(id, rows); } catch (e) { console.warn(e); }
   const stream = new EventSource('api/stream');
   stream.onopen = () => { $('#lost').hidden = true; };

@@ -54,7 +54,7 @@ function serversSection(fleet) {
       <span class="pill ${n?.online ? 'ok' : 'off'}" data-live>${n?.online ? '● Online' : '○ Offline'}</span>
       <div class="acts"><button class="btn sq" data-up aria-label="Move ${esc(s.name)} up" title="Move up"${i ? '' : ' disabled'}>${icon('up')}</button><button class="btn sq" data-down aria-label="Move ${esc(s.name)} down" title="Move down"${i < data.servers.length - 1 ? '' : ' disabled'}>${icon('down')}</button><button class="btn" data-edit>Edit</button><button class="btn" data-remove>Remove</button></div></li>`;
   }).join('');
-  return `<div class="sh"><h2>Servers</h2><button class="btn main" id="add">Add a server</button></div>
+  return `<div class="sh"><h2>Servers</h2><a class="btn" href="#setup">Fleet setup</a><button class="btn main" id="add">Add a server</button></div>
     <div class="card">${rows ? `<ol class="servers">${rows}</ol>` : '<p class="sub">No server yet. Add the first one: its address is enough.</p>'}</div>`;
 }
 const alertsSection = () => `<div class="sh"><h2>Alerts</h2><span class="sub">What puts a warning at the top of the Fleet page</span></div>
@@ -395,6 +395,7 @@ function edit(s) {
     d.close();
     draw();
     say('Saved');
+    if (!s && $('#said')) $('#said').insertAdjacentHTML('beforeend', ' · <a href="#settings-machines">Link to a machine</a> · <a href="#setup">Continue setup</a>');
   };
 }
 

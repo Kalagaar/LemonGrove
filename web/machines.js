@@ -33,7 +33,7 @@ function editor(dialog, data, m, saved) {
   const stale = links.some(l=>!available.some(n=>n.node===l.node && n.endpoint===l.endpoint));
   const hosts = data.rows.filter(r=>r.kind==='bare-metal' && r!==m);
   const d = dialog(`<form class="fields mc-form"><h2>${m?'Edit machine':'Add machine'}</h2>
-    <p class="sub">Group existing Lemonade instances. This changes console metadata only.</p>
+    <p class="sub">Register a machine now, even before installing Lemonade. Linking instances is optional. This changes console metadata only.</p>
     <label>Name<input name="label" maxlength="64" required value="${esc(m?.name||'')}"></label>
     <label>Machine ID<input name="machineId" maxlength="64" required ${m?'readonly':''} value="${esc(m?.id||'')}">
     <span class="sub">Permanent ID. Letters, digits, underscores, dots and hyphens. Match the agent configuration.</span></label>
@@ -135,7 +135,7 @@ export async function machinesView(root,dialog) {
   const state = m => m.pair?.suspended?'Suspended':m.pair?'Paired':agents(m).some(n=>n.legacy)?'Existing binding':m.unassigned?'Unassigned':'Not paired';
   function saved(result,id) {
     data=result; selected=id; query=''; filter='all'; tab='Overview'; reports.clear(); render();
-    status().textContent='Machine registry saved. Server settings unchanged.';
+    status().innerHTML='Machine registry saved. Server settings unchanged. <a href="#setup">Continue fleet setup</a>';
   }
   async function refresh() {
     try {

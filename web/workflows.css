@@ -1,0 +1,65 @@
+/* Setup and diagnostics share the console palette, including automatic dark mode. */
+.top nav :is(.ic,.machine-shortcut){display:none}
+.top .quick-add{display:inline-flex;align-items:center;justify-content:center;min-height:40px}
+.top nav a{min-height:44px;display:flex;align-items:center;justify-content:center}
+.top nav a:hover:not([aria-current]){background:var(--line)}
+.top :focus-visible{outline:2px solid var(--prog);outline-offset:1px}
+@media(min-width:1200px){
+  body:not([data-gate]){padding-left:210px}
+  body:not([data-gate]) .top{background:var(--s1);min-height:66px;gap:12px;justify-content:flex-end}
+  body:not([data-gate]) .top .brand{position:fixed;inset:0 auto auto 0;width:210px;background:var(--s1);height:66px;border-right:1px solid var(--line);padding-left:22px;font-size:19px}
+  .top nav{position:fixed;inset:66px auto 0 0;width:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:12px 14px;background:var(--s1);border-radius:0;border-right:1px solid var(--line)}
+  .top nav :is(.ic,.machine-shortcut){display:flex}
+  .top nav a{gap:12px;border-radius:10px;justify-content:start;padding-inline:14px}
+  .top nav a[href="#history"]{margin-top:16px}
+  .top nav a[href="#settings"]{margin-top:auto}
+  .top .quick-add{margin-right:auto}
+  #setup,#nas-setup{max-width:970px;margin:auto}
+}
+@media(max-width:1199px){
+  .top nav{order:3;flex:1 1 100%;border-radius:12px}
+  .top nav a{flex:auto;text-align:center;padding:6px 9px}
+}
+@media(max-width:740px){
+  .top{padding:7px 10px;gap:6px;position:static}
+  .top nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .top nav a{font-size:14px;padding:6px 2px}
+  .top .quick-add{padding-inline:8px}
+  .top .sq{min-width:40px;min-height:40px}
+}
+@media(max-width:369px){
+  .top nav{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .top .brand{font-size:14px;gap:4px}
+  .top .brand img{width:20px;height:20px}
+  .top .sq{min-width:34px;padding-inline:5px}
+}
+#nas-setup .setup-grid,.wf-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px}
+#nas-setup .setup-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#nas-setup .setup-grid article{align-content:start}
+#nas-setup .acts,#node-insights .sh,.wf-activity .sh{flex-wrap:wrap}
+#nas-setup .fields,.wf-activity .fields,#node-insights .fields{min-width:0;grid-template-columns:minmax(0,1fr)}
+#nas-setup :is(.card,article,label,select),.wf-facts,.wf-timeline,#node-insights,.wf-activity{min-width:0;overflow-wrap:anywhere}
+#nas-setup :is(label,select){display:grid;max-width:100%;gap:6px}
+#nas-setup li+li{margin-top:9px}
+#nas-setup [role=status]{margin-block:12px}
+#nas-setup .wf-footer{border-top:1px solid var(--line);padding-top:16px}
+#node-insights{margin-block:16px}
+.wf-facts{margin:0;gap:12px}
+.wf-facts div{padding:12px;background:var(--s2);border-radius:10px}
+.wf-facts dt,.wf-timeline small{font-size:.875rem;color:var(--ink3)}
+.wf-facts dd{margin:4px 0 0;font-weight:600}
+.wf-timeline{list-style:none;padding:0;margin:0}
+.wf-timeline li{display:grid;gap:4px;padding-block:12px;border-bottom:1px solid var(--line)}
+.wf-activity{width:min(640px,95vw);max-height:88dvh}
+#backend-manager summary,#nas-setup summary,#node-insights summary{cursor:pointer;line-height:1.55;padding-block:10px}
+#backend-manager .schedule-fields select,#setup textarea{width:100%;min-width:0}
+:is(#node-insights,#setup,#nas-setup,.wf-activity) .btn{min-height:44px;white-space:normal}
+@media(max-width:720px){
+  #nas-setup .setup-grid{grid-template-columns:minmax(0,1fr)}
+  #backend-manager .management td{min-width:0}
+  #backend-manager [aria-label="Backend catalog"] tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding-block:10px;border-bottom:1px solid var(--line)}
+  #backend-manager [aria-label="Backend catalog"] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #backend-manager [aria-label="Backend catalog"] td{border-bottom:0;white-space:normal;overflow-wrap:anywhere}
+  #backend-manager [aria-label="Backend catalog"] td:last-child{grid-column:1/-1}
+  #backend-manager .management .btn{white-space:normal}
+}

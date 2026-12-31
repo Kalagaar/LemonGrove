@@ -63,6 +63,7 @@ export async function nasView(box,revision) {
   if (!box.isConnected) return;
   const enabled = !!data.configured.length;
   box.innerHTML = `<div class="sh"><h3>NAS companions</h3><a class="btn" href="#nas">NAS dashboard</a>
+    <a class="btn" href="#nas-setup">NAS setup</a>
     <button class="btn main" data-scan ${enabled ? '' : 'disabled'}>Check inventory</button></div>
     <p class="sub">${enabled ? 'Read-only · Uses the saved registry and inventory agents. Checks run on demand.' :
     'No companions configured. Install the TrueNAS Custom App and set LEMON_GROVE_NAS on the console. See apps/truenas/README.md.'}</p>

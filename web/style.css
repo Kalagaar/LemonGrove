@@ -398,3 +398,15 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
   .nas-mini button b{font-size:17px}
 }
 @media(max-width:420px){.top nav a{padding-inline:6px}.nas-mini button{padding:6px}.nas-identity .nas-tag{font-size:12px}}
+
+/* Fleet setup */
+#setup [data-body],#setup .setup-grid{display:grid;gap:16px;margin-block:14px}
+#setup .setup-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#setup article{align-content:start}
+#setup article .btn{justify-self:start}
+#setup .acts{flex-wrap:wrap}
+#setup :is(.card,.fields,label,input){min-width:0;overflow-wrap:anywhere}
+#setup .setup-grid label{display:grid;gap:6px}
+#setup .setup-grid input{width:100%}
+#setup [hidden]{display:none}
+@media(max-width:720px){#setup .setup-grid{grid-template-columns:minmax(0,1fr)}}

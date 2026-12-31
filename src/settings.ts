@@ -2,7 +2,7 @@ import type { Fleet } from './collector.ts';
 import { Notifications } from './notifications.ts';
 import { changeWindows, occurrence } from './maintenance.ts';
 import { parsePolicy, type Policy } from './policy.ts';
-import { ALERTS, defaultAlerts, labels, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
+import { ALERTS, checkAddresses, defaultAlerts, labels, limits, parseMachine, parseRequiredModels, serverUrl, type Alert, type Config, type ServerConfig } from './config.ts';
 import type { Store } from './store.ts';
 
 /** A change the page asked for that cannot be made; its message is for the person who asked. */
@@ -39,12 +39,22 @@ export class Settings {
     this.#env = env;
     const saved = store.setting<ServerConfig[]>('servers');
     this.fromFile = saved === null;
+    if (this.fromFile) checkAddresses(file.servers);
     this.#servers = saved ?? file.servers;
     this.#pollSeconds = store.setting<number>('pollSeconds') ?? file.pollSeconds;
     this.#historyDays = store.setting<number>('historyDays') ?? file.historyDays;
     if (this.fromFile) this.#save(this.#servers.length ? [`Took ${this.#servers.length} server(s) from the configuration file`] : []);
     else this.#apply();
     this.notifications = new Notifications(fleet, env['LEMON_GROVE_WEBHOOK'], env['LEMON_GROVE_CHANNELS']);
+  }
+
+  identityReview() {
+    const restored = this.#store.setting<number>('restoreReview');
+    const servers = this.#servers.map(({id,name,url})=>({id,name,url}));
+    const counts = new Map<string,number>();
+    for (const {url} of servers) counts.set(url,(counts.get(url)??0)+1);
+    const duplicates = servers.filter(s=>counts.get(s.url)!>1).map(s=>s.name);
+    return {restored,servers,duplicates};
   }
 
   view(): SettingsView {
@@ -221,7 +231,7 @@ export class Settings {
     this.notifications.configure(enabled, minutes, who);
   }
 
-  add(input: Obj, who?: string): void {
+  add(input: Obj, who?: string): string {
     if (this.#servers.length >= MAX_SERVERS) throw new Refused(`No more than ${MAX_SERVERS} servers`);
     const s = this.#read(input);
     const stem = s.name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'server';
@@ -229,6 +239,7 @@ export class Settings {
     for (let i = 2; this.#servers.some((x) => x.id === id) || this.#store.hasHistory(id); i++) id = `${stem}-${i}`;
     this.#servers = [...this.#servers, { ...s, id }];
     this.#save([`Added ${s.name} (${s.url})`], who);
+    return id;
   }
 
   update(id: string, input: Obj, who?: string): void {
@@ -284,7 +295,7 @@ export class Settings {
   /** Reads a server that may not be saved yet. A key kept here goes only to the address it was saved for. */
   async probe(input: Obj): Promise<{ version: string | null; models: number }> {
     const old = typeof input['id'] === 'string' ? this.#servers.find((s) => s.id === input['id']) : undefined;
-    const { url, apiKey, apiKeyEnv } = this.#read({ ...input, name: input['name'] || 'test' }, old);
+    const { url, apiKey, apiKeyEnv } = this.#read({ ...input, name: input['name'] || 'test' }, old, !input['name']);
     const key = this.#key({ apiKey, apiKeyEnv });
     try {
       const res = await fetch(`${url}/v1/health`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(5_000), redirect: 'error' });
@@ -305,7 +316,7 @@ export class Settings {
     return s;
   }
 
-  #read(input: Obj, old?: ServerConfig): Omit<ServerConfig, 'id'> {
+  #read(input: Obj, old?: ServerConfig, unnamedProbe = false): Omit<ServerConfig, 'id'> {
     const text = (key: string, label: string, max: number): string => {
       const v = input[key] ?? '';
       if (typeof v !== 'string' || v.length > max) throw new Refused(`${label} must be a text of at most ${max} characters`);
@@ -313,11 +324,14 @@ export class Settings {
     };
     const name = text('name', 'Name', 60);
     if (!name) throw new Refused('The server needs a name');
-    if (this.#servers.some((s) => s.name.toLowerCase() === name.toLowerCase() && s.id !== old?.id)) throw new Refused(`There is already a server called ${name}`);
+    if (!unnamedProbe && this.#servers.some((s) => s.name.toLowerCase() === name.toLowerCase() && s.id !== old?.id)) throw new Refused(`There is already a server called ${name}`);
     let url: string;
     let machine: ServerConfig['machine'];
     try {
       url = serverUrl(text('url', 'Address', 300));
+      // Existing duplicate rows may still be renamed or corrected individually.
+      if (url !== old?.url && this.#servers.some(s => s.id !== old?.id && s.url === url))
+        throw new Refused('This server address is already registered');
       machine = input['machine'] ? parseMachine(input['machine']) : undefined;
     } catch (e) {
       throw e instanceof Refused ? e : new Refused(e instanceof Error ? e.message : String(e));

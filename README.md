@@ -49,6 +49,25 @@ after that they live in the database, and only `listen`, `tls`, `allowedHosts` a
 
 With Docker, start from `compose.example.yaml`.
 
+### Set up a fleet
+
+An administrator can open **Set up your fleet** on an empty Fleet page or **Fleet setup** on an existing fleet. The four starting points are also available at `#setup` and through **+ Add**. See the [onboarding and verification guide](docs/onboarding.md).
+
+- **Start with a machine** opens Settings → Machines. Register the host or guest and leave the instance list empty until Lemonade is installed separately. Setup lists machines that still need a current instance link.
+- **Adopt existing servers** accepts up to ten explicit addresses. Paste one per line to suggest editable names locally. Pasting never contacts a server. Add any API key separately and describe production use for protected workloads.
+- **Monitor only** connects one server without installing an agent. A test needs just the server address. Supply a name before previewing.
+- **Start with storage** opens NAS setup. You can prepare storage before adding Lemonade instances. Server mappings require separate confirmation.
+
+**Monitor only** starts regular console polling of one existing Lemonade endpoint. A successful health check establishes reachability at that moment. Host-level telemetry, OS logs and access to model files are outside this check. The console disables operational permissions on the new entry. Administrators can change permissions later in Settings. Use a least-privilege credential because the wizard cannot restrict the key's permissions on the remote server.
+
+**NAS setup** guides preparation and review. Install the Companion, configure dedicated read-only mounts, provision mutual TLS and register the provider separately. The wizard cannot create shares, change filesystem permissions or move models. Its private progress marker saves only the current step. Resume by checking the current provider and inventory again. A confirmed registry mapping associates console records and grants no filesystem access.
+
+Use trusted HTTP(S) origins without paths or credentials in setup. A bare host defaults to HTTP port 13305. Prefer HTTPS for keys. For a server behind a path prefix use Settings → Servers. New server lists and address changes reject duplicate normalized addresses. Different ports are distinct. Existing database entries remain editable even when an old bootstrap file or saved list has duplicates.
+
+Preview runs a read-only health check on each server. Select successful rows explicitly and confirm within two minutes. The console rechecks selected rows and saves successful additions independently. Retry the remaining rows after correcting errors. Both flows start with commands, backend changes, downloads and placement disabled. Link instances to machines and review permissions separately. Confirmed server keys are stored in the console database.
+
+**Save draft** keeps one private server draft per administrator for 24 hours. It includes names, addresses and production labels only. Keep secrets out of those fields. The NAS progress marker is separate. Resume requires re-entering any keys and repeating checks. Drafts are excluded from other accounts and pruned on subsequent draft access.
+
 | Setting | Meaning | Default |
 |---|---|---|
 | `listen.host`, `listen.port` | Where the console answers | `127.0.0.1`, `13400` |

@@ -68,7 +68,7 @@ export class Backends {
       nodes: this.#fleet.nodes.map((n) => ({
         id: n.state.id, name: n.state.name, online: n.state.online, enabled: n.backendCommands, commands: n.state.commands,
         group: n.state.group, tags: n.state.tags, ...n.backends,
-        verified: !!n.runtimes,
+        verified: !!n.runtimes, items: n.runtimeCatalog(),
         models: n.choices().filter(m => m.type === 'llm' && m.backends.length >= 2)
           .map(({ name, recipe, backends }) => ({ name, recipe, backends })),
       })),
