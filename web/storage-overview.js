@@ -29,11 +29,12 @@ function overview(data, appliances, fleet) {
   const evidence = r => {
     const s = owner(r);
     if (r.mode==='local'||r.mode==='block'||s.status!=='ready') return 'Declared';
-    return s.pool===r.pool && (s.kind==='direct')===(r.mode==='direct') ? 'Volume matches' : 'Check mapping';
+    if (s.pool!==r.pool || (s.kind==='direct')!==(r.mode==='direct')) return 'Check mapping';
+    return s.kind==='direct' ? 'Volume matches · No separate local model cache' : 'Volume matches';
   };
   const path = r => `<div class="vol-map">${nodeLink(owner(r))}<span>${esc(r.protocol)} · ${esc(r.mode)} · ${evidence(r)}</span>
     <code>${esc(r.root)} · ${esc(r.path)}</code></div>`;
-  const local = servers.filter(s=>s.local && s.status==='ready').map(s=>card(s.name,'Local cache · Storage Agent',
+  const local = servers.filter(s=>s.local && s.status==='ready').map(s=>card(s.name,'Local cache space · Storage Agent',
     capacity(s.local)+nodeLink(s)));
   const block = [], shared = [];
   for (const id of new Set(links.map(r=>r.pool))) {

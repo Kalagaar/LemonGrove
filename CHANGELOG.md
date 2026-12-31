@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.1
+
+- Connect each current storage agent to the selected volume in Models → Storage. Links follow the diagram when it resizes or scrolls. Stale, conflicting or unverified reports do not draw a connection.
+- Distinguish direct access to a shared model cache from views with local cache space in Storage and Models.
+
 ## 0.14.0
 
 - Separate Machines from Settings. Follow per-instance CPU, memory and accelerator readings, including unassigned servers.

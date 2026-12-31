@@ -11,7 +11,7 @@ services:
     command: ["node", "src/nas-companion.ts", "serve", "/config/nas.json"]
     volumes:
       - type: bind
-        source: /mnt/tank/apps/lemon-grove/0.14.0/companion
+        source: /mnt/tank/apps/lemon-grove/0.14.1/companion
         target: /app
         read_only: true
         bind:

@@ -471,6 +471,64 @@ test('storage distinguishes scoped memory and repository links without granting 
 
 test.describe('resource intelligence', () => {
   test.use({ resourceLab: true });
+  test('volume links reach current members across resize and exclude unrelated or stale nodes', async ({page})=>{
+    const nodes=['Alpha','Beta','Gamma','Delta','Extra'].map((name,i)=>({
+      id:name.toLowerCase(),name,agent:'ready',fresh:i!==3,kind:i===2?'direct':'view',volume:i===4?'other':'pool'
+    }));
+    const data={node:'alpha',at:Date.now(),nodes,models:[],benchmarks:[],volumes:[
+      {id:'pool',kind:'shared',nodes:['alpha','beta','gamma','delta'],free:3,total:4},
+      {id:'local:alpha',kind:'local',nodes:['alpha'],free:0,total:2},
+      {id:'reported:extra',kind:'reported',nodes:['extra'],free:1,total:4},
+      {id:'pool',kind:'shared',nodes:['alpha'],conflict:true}
+    ]};
+    await page.route('**/api/settings/models',async route=>{
+      if (route.request().postDataJSON().action==='inspect') return route.fulfill({json:{intelligence:data}});
+      await route.continue();
+    });
+    await page.getByRole('link',{name:'Models',exact:true}).click();
+    const tools=page.locator('#model-tools');
+    await tools.getByRole('button',{name:'Storage',exact:true}).click();
+    const map=tools.locator('.resource-map');
+    const paths=map.locator('.volume-links path');
+    await expect(map.locator('[data-linked]')).toHaveCount(3);
+    await expect(map.locator('[data-unverified]')).toContainText('Delta');
+    await expect(map).not.toContainText('Extra');
+    await expect(map).toContainText('Direct share');
+    for (const width of [1440,390,320]) {
+      await page.setViewportSize({width,height:900});
+      // Check both ends of each actual path, not just its presence.
+      await expect.poll(async()=>map.evaluate(el=>{
+        const image=el.querySelector('.device')!.getBoundingClientRect();
+        const list=el.querySelector('.volume-members')!.getBoundingClientRect();
+        const rows=[...el.querySelectorAll('[data-linked]')].map(b=>b.getBoundingClientRect())
+          .filter(b=>b.y+b.height/2>=list.top && b.y+b.height/2<=list.bottom);
+        const wires=[...el.querySelectorAll('.volume-links path')];
+        return rows.length>0 && wires.length===rows.length && wires.every((p,i)=>{
+          const box=p.getBoundingClientRect(), row=rows[i]!;
+          const top=image.y+image.height/2, bottom=row.y+row.height/2;
+          return Math.abs(box.left-(image.x+image.width*190/202))<1 && Math.abs(box.right-row.left)<1 &&
+            Math.abs(box.top-Math.min(top,bottom))<1 && Math.abs(box.bottom-Math.max(top,bottom))<1;
+        });
+      })).toBe(true);
+    }
+    const first=map.locator('.volume-members button').first();
+    const list=map.locator('.volume-members');
+    await list.evaluate(el=>{el.style.maxHeight='90px'; el.scrollTop=0;});
+    await expect(paths).toHaveCount(1);
+    await list.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    await expect(paths).toHaveCount(0);
+    await first.focus();
+    await expect(paths).toHaveCount(1);
+    await tools.getByLabel('Inspect volume').selectOption('1');
+    await expect(paths).toHaveCount(1);
+    await expect(map.locator('.device')).toHaveCount(0);
+    for(const option of ['2','3']){
+      await tools.getByLabel('Inspect volume').selectOption(option);
+      await expect(paths).toHaveCount(0);
+      await expect(map.locator('[data-unverified]')).toHaveCount(1);
+    }
+  });
+
   test('checkpoint details and protected planning use the authenticated inventory', async ({ page }) => {
     await page.getByRole('link', { name: 'Models', exact: true }).click();
     const tools = page.locator('#model-tools');

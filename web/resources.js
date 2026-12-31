@@ -36,6 +36,36 @@ const device = `<svg viewBox="0 0 202 156" aria-hidden="true" class="device">
 <path d="M95 27c4-5 13-6 18-3-2 6-14 8-18 3z" fill="#383f42" opacity=".8"/>
 </svg>`;
 
+// The volume and the members live in different grid columns. Draw in the
+// map's coordinate space so the member list cannot clip the connections.
+function connectVolume(map) {
+  const links = map.querySelector('.volume-links');
+  const source = map.querySelector('.device, .ic');
+  const list = map.querySelector('.volume-members');
+  const members = [...list.querySelectorAll('[data-linked]')];
+  if (!members.length) return;
+  const draw = () => {
+    if (!map.isConnected) { observer.disconnect(); return; }
+    const rect = map.getBoundingClientRect();
+    const image = source.getBoundingClientRect();
+    const clip = list.getBoundingClientRect();
+    // The side panel ends at x=190 in the NAS illustration's 202-unit viewBox.
+    const x = image.left - rect.left + image.width * (source.matches('.device') ? 190/202 : 20/24);
+    const y = image.top - rect.top + image.height / 2;
+    const paths = members.map(button => {
+      const box = button.getBoundingClientRect();
+      const center = box.top + box.height / 2;
+      if (center < clip.top || center > clip.bottom) return '';
+      const end = box.left - rect.left, row = center - rect.top, mid = (x + end) / 2;
+      return `<path d="M${x} ${y} C${mid} ${y} ${mid} ${row} ${end} ${row}"/><circle cx="${end}" cy="${row}" r="3"/>`;
+    }).join('');
+    links.innerHTML = paths ? paths + `<circle cx="${x}" cy="${y}" r="4"/>` : '';
+  };
+  const observer = new ResizeObserver(draw);
+  for (const element of [map, source, list, ...list.children]) observer.observe(element);
+  list.addEventListener('scroll', draw, { passive:true });
+}
+
 function storage(panel, data, open, choose) {
   const { nodes, volumes } = data;
   const name = id => nodes.find(n => n.id === id)?.name ?? id;
@@ -67,13 +97,22 @@ function storage(panel, data, open, choose) {
   const [select, filter] = panel.querySelectorAll('select');
   const paint = () => {
     const v = volumes[+select.value];
-    const members = nodes.filter(n => !v || v.nodes.includes(n.id));
+    const members = nodes.filter(n => v?.nodes.includes(n.id));
+    const linked = n => !v.stale && !v.conflict && n.fresh && n.agent === 'ready' &&
+      (v.kind === 'shared' ? n.volume === v.id && ['direct','view'].includes(n.kind) :
+        v.kind === 'local' && n.kind === 'view' && v.id === 'local:' + n.id);
+    const access = n => !linked(n) ? 'Unverified' : v.kind === 'local' ? 'Local cache' :
+      n.kind === 'direct' ? 'Direct share' : 'Shared + local';
     const valid = v && !v.conflict && !v.stale && v.total > 0 && Number.isFinite(v.free) && v.free <= v.total;
     const percent = valid ? 100 * v.free / v.total : null;
     panel.querySelector('[data-map]').innerHTML = `<div class="resource-map">
       <div>${v?.kind === 'shared' ? device : icon('disk')}<strong>${esc(v ? label(v) : null)}</strong><small>${esc(v?.kind)}</small></div>
-      <div>${members.map(n => `<button class="btn" data-agent="${nodes.indexOf(n)}" ${!n.fresh || n.agent !== 'ready' || n.kind === 'unknown' || v?.conflict ? 'data-unverified' : ''}>${icon('system')}<span>${esc(n.name)}
-        <small>${n.fresh ? esc(n.kind) : 'Stale'} · agent ${esc(n.agent)}</small></span></button>`).join('')}</div></div>`;
+      <div class="volume-members">${members.map(n => `<button class="btn" data-agent="${nodes.indexOf(n)}" ${linked(n) ? 'data-linked' : 'data-unverified'}>${icon('system')}<span>${esc(n.name)}
+        <small>${n.fresh ? access(n) : 'Stale'}${linked(n) ? '' : ' · agent '+esc(n.agent)}</small></span></button>`).join('')}</div>
+      <svg class="volume-links" aria-hidden="true"></svg></div>
+      ${v?.kind==='shared' && members.some(n=>linked(n) && n.kind==='direct') ?
+        '<p class="sub">Direct access uses only the shared model cache.</p>' : ''}`;
+    connectVolume(panel.querySelector('.resource-map'));
     panel.querySelector('[data-capacity]').innerHTML = `<h2>${v?.kind === 'shared' ? 'Shared' : v?.kind === 'local' ? 'Local' : 'Reported'} capacity</h2>
       <div class="resource-ring" style="--pct:${percent ?? 0}%"><div><strong>${valid ? percent.toFixed(1)+'%' : '—'}</strong>Free space</div></div>
       <div class="resource-line">${[['Free',v?.free],['Used',valid ? v.total-v.free : null],['Total',v?.total]].map(([k,x]) =>

@@ -222,13 +222,20 @@ test('storage distinguishes observed, declared and disconnected volumes without 
   await page.route('**/api/settings/nas/dashboard',r=>r.fulfill({json:{configured:['orchard'],device:{
     id:'orchard',revision:4,status:{name:'Orchard',pools:[{poolId:'tank',health:'online'}]}}}}));
   await page.route('**/api/settings/storage',r=>r.fulfill({json:{
-    revision:4,servers:[{node:'alpha',name:'Alpha',endpoint:'new',status:'ready',pool:'tank',kind:'view',local:{free:0,total:2**30}}],
+    revision:4,servers:[{node:'alpha',name:'Alpha',endpoint:'new',status:'ready',pool:'tank',kind:'view',local:{free:0,total:2**30}},
+      {node:'beta',name:'Beta',endpoint:'new',status:'ready',pool:'tank',kind:'direct',local:null}],
     rows:[{node:'alpha',pool:'tank',root:'hub',mode:'filtered',protocol:'NFS',endpoint:stale?'old':'new',path:'/mnt/data'},
+      {node:'beta',pool:'tank',root:'hub',mode:'direct',protocol:'NFS',endpoint:stale?'old':'new',path:'/mnt/share'},
       {node:'alpha',pool:'disk',root:'copy',mode:'block',protocol:'iSCSI',endpoint:'new',path:'/mnt/lun'}],
     pools:[{id:'tank',total:8*2**30,free:2**30}]}}));
   await page.locator('#tonas').click();
   const panel=page.locator('#storage-overview');
   await expect(panel.locator('.vol-links')).toContainText('Alpha');
+  await expect(panel.locator('.vol-links')).toContainText('Beta');
+  await expect(panel).toContainText('No separate local model cache');
+  const local=panel.locator('section').filter({hasText:'Local storage'});
+  await expect(local).toContainText('Alpha');
+  await expect(local).not.toContainText('Beta');
   await expect(panel).toContainText('Volume matches');
   await expect(panel).toContainText('iSCSI');
   await expect(panel).toContainText('0 GiB free');
