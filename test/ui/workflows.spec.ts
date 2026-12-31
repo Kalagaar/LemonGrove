@@ -95,14 +95,19 @@ test('a group can require common runtimes and diagnostics do not enable bulk act
 });
 
 test('viewer cannot open setup, NAS setup or administrative activity',async({page})=>{
+  // End the administrator document before observing requests from the viewer.
+  // Its first fleet snapshot can still be requesting the setup notice.
+  const consoleUrl=page.url();
+  await page.goto('about:blank');
   const calls:string[]=[];
   await page.route('**/api/session',route=>route.fulfill({json:{user:{name:'Reader',role:'viewer'}}}));
   page.on('request',req=>{if(req.url().includes('/api/settings/'))calls.push(req.url());});
-  await page.reload();
-  for (const hash of ['setup','nas-setup','node-alpha']) {
+  await page.goto(consoleUrl);
+  await expect(page.locator('#me')).toHaveAttribute('aria-label','Reader: your account');
+  for (const hash of ['setup','setup-monitor','nas-setup','machines','node-alpha']) {
     await page.goto(new URL('/#'+hash,page.url()).href);
     await expect(page.locator('.top nav [aria-current]')).toHaveText('Fleet');
-    await expect(page.locator('#nas-setup,#setup,.quick-add,[data-node-activity]')).toHaveCount(0);
+    await expect(page.locator('#nas-setup,#setup,.quick-add,#machine-overview,[data-node-activity]')).toHaveCount(0);
   }
   expect(calls).toEqual([]);
 });
@@ -227,6 +232,7 @@ test('storage distinguishes observed, declared and disconnected volumes without 
     rows:[{node:'alpha',pool:'tank',root:'hub',mode:'filtered',protocol:'NFS',endpoint:stale?'old':'new',path:'/mnt/data'},
       {node:'beta',pool:'tank',root:'hub',mode:'direct',protocol:'NFS',endpoint:stale?'old':'new',path:'/mnt/share'},
       {node:'alpha',pool:'disk',root:'copy',mode:'block',protocol:'iSCSI',endpoint:'new',path:'/mnt/lun'}],
+    evidence:[{protocol:'NFS',state:'pool-reported'},{protocol:'NFS',state:'pool-reported'},{protocol:'iSCSI',state:'declared'}],
     pools:[{id:'tank',total:8*2**30,free:2**30}]}}));
   await page.locator('#tonas').click();
   const panel=page.locator('#storage-overview');
@@ -236,7 +242,8 @@ test('storage distinguishes observed, declared and disconnected volumes without 
   const local=panel.locator('section').filter({hasText:'Local storage'});
   await expect(local).toContainText('Alpha');
   await expect(local).not.toContainText('Beta');
-  await expect(panel).toContainText('Volume matches');
+  await expect(panel).toContainText('Pool reported · Mount unverified');
+  await expect(panel).toContainText('LUN identity unverified');
   await expect(panel).toContainText('iSCSI');
   await expect(panel).toContainText('0 GiB free');
   await expect(panel).toContainText('1 GiB free');
@@ -246,4 +253,93 @@ test('storage distinguishes observed, declared and disconnected volumes without 
   await expect(panel.locator('.vol-links')).toHaveCount(0);
   await expect(panel).not.toContainText('/mnt/data');
   expect(scans).toBe(0);
+});
+
+test('machine-first onboarding can stop before trust and link an existing service later',async({page})=>{
+  await page.locator('#tomachines').click();
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  await button('Add machine').click();
+  const form=page.getByRole('dialog');
+  await form.getByText('New machine',{exact:true}).click();
+  await form.getByLabel('Machine name').fill('Studio');
+  await form.getByLabel('Machine ID').fill('studio');
+  await form.getByLabel('Machine type').selectOption('vm');
+  await button('Save draft').click();
+  await expect(page.locator('.mo-groups')).not.toContainText('Studio');
+  await button('Resume draft').click();
+  await expect(form.getByLabel('Machine ID')).toHaveValue('studio');
+  await button('Register machine').click();
+  await expect(form).toContainText('No enrollment');
+  await button('Finish later').click();
+  const machine=page.locator('.mo-group').filter({hasText:'Studio'});
+  await expect(machine).toContainText('No Lemonade instance linked');
+  await expect(machine).toContainText('Not paired');
+  await machine.getByRole('button',{name:'Link Lemonade'}).click();
+  await form.getByLabel('Instance').selectOption({label:'Alpha · alpha'});
+  await button('Link instance').click();
+  await expect(machine.locator('.mo-instance')).toContainText('Alpha');
+  await page.reload();
+  await expect(page.locator('.mo-group').filter({hasText:'Studio'})).toContainText('Alpha');
+});
+
+test('standalone agent onboarding checks trust again after a failed confirmation',async({page})=>{
+  let verified=0,confirmed=0;
+  const row={id:'unit',name:'Unit',kind:'vm',os:'Linux',parent:'',links:[]};
+  const data={revision:1,rows:[row],instances:[],standalone:{unit:{eligible:true,configured:true}}};
+  await page.route('**/api/settings/machines',route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='list')return route.fulfill({json:data});
+    expect(body.node).toBe('@machine');
+    if(body.action==='verify'){
+      verified++;
+      return route.fulfill({json:{ticket:'ticket-'+verified,until:Date.now()+60000,proof:{
+        agentId:'1d64f8db-c3f2-4c8f-a12e-8ee220314ea5',scope:'vm',protocol:2,
+        version:'0.15.0',expires:Date.now()+86400000,fingerprint:'ab'.repeat(32)
+      }}});
+    }
+    expect(body.action).toBe('confirm');
+    expect(body.ticket).toBe('ticket-'+verified);
+    expect(body.inventoryOnly).toBe(true);
+    confirmed++;
+    return route.fulfill({status:409,json:{error:'Identity changed'}});
+  });
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Connect agent'}).click();
+  const d=page.getByRole('dialog');
+  await d.getByRole('button',{name:'Verify agent'}).click();
+  await expect(d).toContainText('ab'.repeat(32));
+  await expect(d.getByRole('button',{name:'Confirm pairing'})).toBeDisabled();
+  await d.getByRole('checkbox').check();
+  await d.getByRole('button',{name:'Confirm pairing'}).click();
+  await expect(d).toContainText('Identity changed');
+  await d.getByRole('button',{name:'Verify agent'}).click();
+  await expect(d.getByRole('checkbox')).not.toBeChecked();
+  expect(verified).toBe(2);
+  expect(confirmed).toBe(1);
+});
+
+test.describe('Empty fleet',()=>{
+  test.use({empty:true});
+  test('download a checked package without a server or storage, reopen and start monitoring',async({page})=>{
+    await page.locator('#tomachines').click();
+    const modal=page.getByRole('dialog');
+    const add=page.getByRole('button',{name:'Add machine'});
+    await add.click();
+    await modal.getByText('New machine',{exact:true}).click();
+    await modal.getByLabel('Machine name').fill('Studio');
+    await modal.getByLabel('Machine ID').fill('studio');
+    await modal.getByRole('button',{name:'Register machine'}).click();
+    await modal.locator('summary').click();
+    const waiting=page.waitForEvent('download');
+    await modal.getByRole('button',{name:'Download archive'}).click();
+    expect((await waiting).suggestedFilename()).toMatch(/linux-x64\.tar$/);
+    await expect(modal).toContainText('Digest checked');
+    await modal.getByRole('button',{name:'Finish later'}).click();
+    await page.reload();
+    await expect(page.locator('.mo-group')).toContainText('Studio');
+    await add.click();
+    await modal.getByText('Existing Lemonade server',{exact:true}).click();
+    await expect(page.locator('#setup [data-row]')).toHaveCount(1);
+    await expect(page.getByRole('heading',{name:'Monitor only'})).toBeVisible();
+  });
 });

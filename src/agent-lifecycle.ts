@@ -5,6 +5,7 @@ import type { Store } from './store.ts';
 
 export type Proof = Extract<Evidence,{ok:true}>;
 export type Pair = {
+  agentId?:string; scope?:string;
   node:string; fingerprint:string; version:string; pairedAt:number;
   clientFingerprint?:string; expires?:number; clientExpires?:number; checkedAt?:number;
   previous?:string; previousDigest?:string; suspended?:boolean; digest?:string;
@@ -20,7 +21,7 @@ export function metadata(pkg: AgentPackage) {
 }
 
 export function evidenceMatches(a: Proof, b: Proof) {
-  return a.fingerprint===b.fingerprint && a.version===b.version && a.scope===b.scope &&
+  return a.agentId===b.agentId && a.protocol===b.protocol && a.fingerprint===b.fingerprint && a.version===b.version && a.scope===b.scope &&
     a.volume===b.volume && a.clientFingerprint===b.clientFingerprint && a.expires===b.expires &&
     a.clientExpires===b.clientExpires && a.caExpires===b.caExpires;
 }

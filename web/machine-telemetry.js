@@ -1,0 +1,149 @@
+import { icon } from './icons.js';
+import { send } from './login.js';
+
+const GiB=2**30, MiB=2**20;
+const number=n=>n.toLocaleString('en',{maximumFractionDigits:2});
+const time=t=>new Date(t).toLocaleTimeString('en-GB');
+const has=n=>Number.isFinite(n)&&n>=0;
+const metrics=[
+  ['cpu','CPU','cpu','%'],['ramUsed','RAM','ram','GiB','ramTotal'],
+  ['gpu','GPU','gpu','%'],['npu','NPU','npu','%'],
+  ['diskUsed','Disk','disk','GiB','diskTotal'],['rx','Network in','read','MiB/s'],
+  ['gpuUsed','GPU memory','gpuMem','GiB','gpuTotal'],['read','Disk read','read','MiB/s'],
+  ['write','Disk write','disk','MiB/s'],['tx','Network out','up','MiB/s']
+];
+const scale=unit=>unit==='GiB'?GiB:unit==='MiB/s'?MiB:1;
+const show=(n,unit)=>!has(n)?'—':number(n/scale(unit))+(unit==='%'?'%':' '+unit);
+const period=900000;
+export function machineState(machine,info,now){
+  if(!machine.pair)return info?.configured?'Ready to verify':'Not paired';
+  if(machine.pair.node!=='@machine')return 'Inventory only';
+  if(machine.pair.suspended)return 'Suspended';
+  if(!info?.eligible)return 'Unavailable';
+  const s=info.latest;
+  if(!s)return 'Waiting';
+  if(s.error)return 'Check failed';
+  if(!has(s.t)||s.t>now+30000||now-s.t>90000||!has(s.at)||s.at>now+30000||now-s.at>90000)return 'Stale';
+  return 'Connected';
+}
+
+// The chart uses the console clock for spacing. Never bridge a missing
+// sample or mix measurements from different scopes or services.
+function plot(root,samples,now,windowMs,metric,scope) {
+  const [key,label,,unit,total]=metric;
+  const start=now-windowMs;
+  const points=samples.filter(p=>p.t>=start && p.t<=now);
+  const known=p=>!p.error&&p.scope===scope&&p.source==='agent'&&has(p[key])&&(unit!=='%'||p[key]<=100);
+  const valid=points.filter(known);
+  if(!valid.length){
+    root.textContent='No '+label+' samples in this period. Missing measurements are unknown.';
+    return;
+  }
+  const ceiling=unit==='%'?100:Math.max(1,...valid.map(s=>Math.max(s[key],has(s[total])?s[total]:0)));
+  const x=p=>1000*(p.t-start)/windowMs;
+  const y=p=>150-150*p[key]/ceiling;
+  const runs=[];
+  let previous;
+  for(const p of points) {
+    if(!known(p)){previous=null;continue;}
+    if(!previous||p.t-previous.t>60000)runs.push([]);
+    runs.at(-1).push(p);
+    previous=p;
+  }
+  const paths=runs.map(run=>{
+    const d='M'+run.map(p=>x(p).toFixed(2)+' '+y(p).toFixed(2)).join('L');
+    return `<path d="${d} V150 H${x(run[0])}Z" fill="var(--fill)"/>
+      <path d="${d}${run.length===1?'v.01':''}" fill="none" stroke="var(--series)" stroke-width="${run.length===1?6:2}" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+  }).join('');
+  root.innerHTML=`<div class="mo-line"><b>${key==='rx'?'Network in':key==='diskUsed'?'Filesystem used':label} · ${unit}</b><output class="num"></output></div>
+    <div class="mt-plot"><span>${number(ceiling/scale(unit))}</span><span>0</span>
+      <svg viewBox="0 0 1000 150" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
+      <i></i><input aria-label="Explore ${label} samples" type="range" min="0" max="${points.length-1}" value="${points.length-1}"></div>
+    <div class="mt-axis sub num">${[0,.5,1].map(f=>`<span>${time(start+windowMs*f)}</span>`).join('')}</div>`;
+  const slider=root.querySelector('input');
+  const select=i=>{
+    const p=points[i];
+    const value=time(p.t)+' · '+(known(p)?show(p[key],unit):'No data');
+    root.querySelector('output').textContent=value;
+    root.querySelector('i').style.left=(x(p)/10)+'%';
+    slider.setAttribute('aria-valuetext',value);
+    slider.value=String(i);
+  };
+  slider.oninput=()=>select(Number(slider.value));
+  slider.onpointermove=e=>{
+    if(e.pointerType!=='mouse')return;
+    const target=start+windowMs*e.offsetX/slider.clientWidth;
+    const i=points.findIndex(p=>p.t>=target);
+    select(i<0?points.length-1:i===0||points[i].t-target<target-points[i-1].t?i:i-1);
+  };
+  select(points.length-1);
+}
+
+/** Fetch persisted history only for the selected machine. Fleet ticks never contact agents. */
+export function telemetry(root,machine,revision) {
+  let index=0,windowMs=period,samples=[],lastRead=-Infinity,pending=false,latest,clock,failed=false,loaded=false;
+  root.innerHTML=`<div class="mo-line"><h3>Machine telemetry</h3>
+    <div class="mt-period">${['15 min','1 hour','24 hours'].map(t=>`<button type="button">${t}</button>`).join('')}</div></div>
+    <p class="sub mt-source"></p><div class="mt-metrics"></div><div class="mt-chart"></div>
+    <p class="sub mt-note"></p>`;
+  const source=root.querySelector('.mt-source'), chart=root.querySelector('.mt-chart');
+  const note=root.querySelector('.mt-note');
+  const periods=[...root.querySelectorAll('.mt-period button')];
+  periods.forEach((b,i)=>b.onclick=()=>{windowMs=period*[1,4,96][i];draw();});
+  const tiles=metrics.map(([,label,symbol],i)=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.innerHTML=`<span>${icon(symbol)} ${label}</span><b class="num"></b>`;
+    b.onclick=()=>{index=i;draw();};
+    root.querySelector('.mt-metrics').append(b);
+    return b;
+  });
+  function draw(){
+    const state=machineState(machine,latest,clock);
+    const sample=latest?.latest;
+    const current=state==='Connected'?sample:null;
+    const capacity=has(current?.diskTotal)?'Filesystem · '+show(current.diskUsed,'GiB')+' used of '+show(current.diskTotal,'GiB')+' · Mount unverified.':'';
+    const last=samples.findLast(s=>!s.error&&s.scope===machine.pair.scope);
+    source.textContent=['Machine agent '+machine.pair.version,machine.pair.scope,state,
+      current?'Sample '+time(current.at):last?'Last reading '+new Date(last.t).toLocaleString():''].filter(Boolean).join(' · ');
+    note.textContent=[failed&&loaded?'History unavailable. Showing previous samples.':'',
+      latest?.reason||sample?.error||(state==='Stale'?'No recent sample. Check the agent and clock.':''),
+      capacity,'A dash means no current value.'].filter(Boolean).join(' ');
+    periods.forEach((b,i)=>b.setAttribute('aria-pressed',String(period*[1,4,96][i]===windowMs)));
+    tiles.forEach((b,i)=>{
+      const [key,,,unit,total]=metrics[i];
+      b.hidden=i>5 && !has(current?.[key]) && !samples.some(s=>has(s[key]));
+      b.setAttribute('aria-pressed',String(i===index));
+      b.querySelector('b').textContent=show(current?.[key],unit);
+      b.title=has(current?.[total])?'Total '+show(current[total],unit):'';
+    });
+    const slider=chart.querySelector('input');
+    const focused=slider && document.activeElement===slider;
+    const selected=focused?slider.getAttribute('aria-valuetext'):null;
+    if(!loaded)chart.textContent=failed?'History unavailable. Waiting to retry.':'Reading history…';
+    else plot(chart,samples,clock,windowMs,metrics[index],machine.pair.scope);
+    const next=chart.querySelector('input');
+    if(focused&&next){
+      next.focus({preventScroll:true});
+      const point=samples.filter(p=>p.t>=clock-windowMs&&p.t<=clock).findIndex(p=>selected?.startsWith(time(p.t)));
+      if(point>=0){next.value=String(point);next.oninput();}
+    }
+  }
+  return (info,now,force=false)=>{
+    const next=info?.latest?.t;
+    const shifted=Number.isFinite(next)&&next>now&&next-now<=30000?next:now;
+    const changed=!latest||next!==latest.latest?.t||machineState(machine,latest,clock)!==machineState(machine,info,shifted);
+    clock=shifted;latest=info;
+    if(changed)draw();
+    if(pending||(!force&&!changed&&now-lastRead<30000)||!root.isConnected)return;
+    pending=true;lastRead=now;
+    void send('POST','api/settings/machines',{action:'telemetry',id:machine.id,revision}).then(data=>{
+      if(!Array.isArray(data.samples))throw Error();
+      samples=data.samples;
+      failed=false;loaded=true;
+    }).catch(()=>{failed=true;}).finally(()=>{
+      pending=false;
+      if(root.isConnected)draw();
+    });
+  };
+}

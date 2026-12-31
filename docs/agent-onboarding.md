@@ -1,5 +1,8 @@
 # Inventory-only agent onboarding
 
+For a fresh Linux machine, see [machine telemetry before Lemonade](machine-telemetry.md).
+The instructions below describe the existing protocol 1 node and storage workflow.
+
 Use this optional channel to verify an agent that an operator has installed manually.
 It sends one inventory request to a preconfigured HTTPS origin. It cannot install software,
 grant model access, benchmark a disk, switch repositories or change Lemonade settings.

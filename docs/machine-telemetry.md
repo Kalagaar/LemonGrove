@@ -1,0 +1,116 @@
+# Monitor a machine before installing Lemonade
+
+An administrator can pair a manually installed machine agent with an empty fleet.
+Neither a storage root nor a Lemonade instance is required. This channel cannot install
+software, browse files, manage models or execute jobs. An existing static binding or
+[protocol 1 inventory agent](agent-onboarding.md) continues to work independently.
+No automatic upgrade, protocol fallback or conversion takes place.
+
+## Provision a dedicated identity
+
+1. Register a Linux machine with a stable machine ID and its correct type. A parent
+   host is optional. Leave the instance list empty until Lemonade is available.
+2. Obtain and [verify the unsigned lab archive](agent-package.md) for Linux x64 and
+   Node.js 24.2 or newer in the 24 series. Extract into a fresh administrator-owned
+   directory. Use an unprivileged account and keep all credentials outside the package.
+3. Generate one lowercase UUIDv4 per installation, for example with
+   `node -p "require('node:crypto').randomUUID()"`. Persist it through upgrades.
+   Clones need their own machine ID, UUID, key and certificate. The UUID is a label.
+   The authenticated TLS peer and independent fingerprint check establish trust.
+   They cannot attest the physical machine or detect a bit-for-bit clone.
+4. Issue separate server and client certificates with dedicated trust. The server
+   certificate SAN must match the configured endpoint. Restrict the listener to the
+   console by firewall and restrict client issuance to the console. Use the actual
+   interface address on the machine. The listener defaults to loopback on port 9443.
+
+Example private agent configuration with illustrative values only
+
+```json
+{
+  "protocol": 2,
+  "machine": "guest-01",
+  "agentId": "1c810765-85d5-45a8-8462-d1dced91b45a",
+  "scope": "vm",
+  "bind": "192.0.2.10",
+  "port": 9443,
+  "ca": "/etc/grove/console-ca.pem",
+  "cert": "/etc/grove/agent.pem",
+  "key": "/etc/grove/agent.key"
+}
+```
+
+From the **extracted package** run the local check and then start the listener.
+In a source checkout the corresponding file is `src/agent-inventory.ts`.
+
+```sh
+node src/agent.ts inventory /etc/grove/machine.json
+node src/agent.ts serve /etc/grove/machine.json
+```
+
+Do not add node, model, inventory root or operational permission fields.
+On the console add an entry to the private JSON array named by
+`LEMON_GROVE_ENROLLMENT`. Preserve existing entries. Use a unique HTTPS origin,
+without a path, credentials or query. Restart the console to load the file and TLS material.
+
+```json
+[
+  {
+    "machine": "guest-01",
+    "agentId": "1c810765-85d5-45a8-8462-d1dced91b45a",
+    "endpoint": "https://192.0.2.10:9443",
+    "ca": "/etc/grove/agent-ca.pem",
+    "cert": "/etc/grove/console.pem",
+    "key": "/etc/grove/console.key"
+  }
+]
+```
+
+Verify from the machine registry. Compare the ID, UUID, scope, version and SHA-256
+server leaf fingerprint through an independent channel. Confirm read-only access
+only after reviewing the evidence. Confirmation performs another mTLS check.
+A verification alone never starts polling. Each request sends only the machine ID
+and the telemetry action to the fixed agent route. The client rejects stale reports
+(over 90 seconds), clocks over 30 seconds ahead, unexpected fields and grants.
+A protected instance or static binding blocks this pairing. Link an eligible instance
+later without replacing the identity or resetting its history.
+
+## Interpret measurements
+
+Set the operator-declared scope to `host` for bare metal, `vm` for guests or
+`container` for LXC and containers. Select `unknown` to suppress all counters.
+The console checks the registered kind. Verify the actual namespace yourself.
+Never sum host and guest memory. A VM total describes its allocation.
+
+| Metric | Source and limitations |
+| --- | --- |
+| CPU and RAM | Linux CPU tick deltas and MemTotal minus MemAvailable. Containers use the visible cgroup v2 root, finite CPU quota and memory limit. Check that the cgroup root belongs to this guest. |
+| GPU and NPU | Optional `gpu` such as `card0` for DRM busy percent and VRAM. Optional `npu` such as `accel0` requires a driver exposing `device/npu_busy_percent`. Other drivers return unknown. Device counters are suppressed in containers. |
+| Disk capacity | Optional canonical directory `diskPath`. Filesystem blocks minus free blocks, including reserved capacity in the total. Check mount presence independently. A missing mount can expose its underlying filesystem. |
+| Disk throughput | Optional `device` such as `vda`. Block sector deltas on that device only. Unavailable in containers. This selection is independent of diskPath. |
+| Network | Optional `interface` such as `eth0`. One interface in the visible network namespace. Omit in a shared host namespace. |
+
+Rates use bytes per second. The first reading, resets and long intervals can leave
+gaps. Missing values are null. No sensor is inferred from Lemonade or a parent.
+Storage evidence remains separate. Only a fresh matching file-share pool label can
+be reported from inventory. Protocol, mount, directory and iSCSI or FC LUN identity
+remain unverified. These metrics cannot grant access or establish physical capacity.
+
+## Recover and retire
+
+The console checks approved pairs independently of Lemonade roughly every 30 seconds
+with up to eight checks in flight. Offline agents and changed pins produce gaps.
+History uses the existing SQLite settings table with up to 120 observations per UTC
+hour and 2,880 visible samples in the last 24 hours. Manual checks share that limit.
+Older slots are overwritten on reuse. A suspended agent retains its history on disk.
+Administrator-only history includes console receipt and agent observation times.
+
+Check clock, configuration, client trust and server SAN after a failed check.
+Use [rotation and version review](agent-package.md) for changed pins. Correct an
+incorrect scope or UUID externally. For an actual replacement forget the pairing and
+verify the new identity from scratch. Suspension stops checks. Forgetting clears
+the local sample slots. Neither action revokes a certificate or stops the service.
+Disable access externally when retiring an agent. Backups can contain old pins,
+history and approvals. A restore through the console backup tool suspends machine
+telemetry and retains its history. Review each identity and its CA revocation status
+before choosing **Verify & resume** in Settings → Machines → Agent. Before starting a restored console isolate outbound access
+or omit the enrollment file until you have reconciled trust and revocations.

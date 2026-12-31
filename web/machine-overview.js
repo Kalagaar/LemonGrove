@@ -1,4 +1,6 @@
 import { icon } from './icons.js';
+import { onboard, hasDraft } from './machine-onboarding.js';
+import { machineState, telemetry } from './machine-telemetry.js';
 import { send } from './login.js';
 
 const kinds = { 'bare-metal':'Bare metal', vm:'Virtual machine', lxc:'LXC', container:'Container' };
@@ -111,35 +113,67 @@ function paint(group,nodes,kind,now,missing=0) {
   group.note.hidden=!group.note.textContent;
 }
 
-/** One registry lookup on entry. Fleet refreshes update the existing instance elements in place. */
-export function machineOverview(container,fleet) {
+/** The fleet stream can be silent before the first Lemonade server is installed. */
+export function machineOverview(container,fleet,dialog) {
   const root=document.createElement('div');
   root.className='machine-overview';
   container.replaceChildren(root);
   root.innerHTML=`<div class="head"><div><h1>Machines</h1>
-    <p class="sub">Lemonade readings by instance. Guest and container values do not establish host totals.</p></div>
-    <a class="btn main" href="#settings-machines">Add or register a machine</a></div>
+    <p class="sub">Monitor hosts and guests independently of Lemonade.</p></div>
+    <div class="acts"><a class="btn" href="#settings-machines">Manage</a>
+    <button class="btn" data-refresh>Refresh</button><button class="btn main" data-add disabled>Add machine</button></div></div>
+    <button class="btn" data-resume hidden>Resume draft</button>
     <div class="mo-summary"></div><p class="sub mo-message" role="status">Reading the machine registry…</p>
-    <div class="mo-groups"></div>
-    <p class="sub mo-foot">Times are relative to the latest fleet snapshot. A dash means no current reading. Shared memory may also appear in RAM.</p>`;
+    <div class="mo-layout"><div class="mo-index" hidden><select aria-label="Select machine"></select><label>Find a machine<input type="search" placeholder="Name or ID"></label>
+      <div class="mo-picker"></div></div><div class="mo-groups"></div></div>
+    <p class="sub mo-foot">Service readings come from Lemonade. Shared GPU memory may also appear in RAM. Host and guest totals are separate.</p>`;
   const message=root.querySelector('.mo-message'), groups=root.querySelector('.mo-groups');
   const summary=root.querySelector('.mo-summary');
-  const counts=['Registered machines','Instances','Online','Unassigned'].map(label=>{
+  const counts=['Registered machines','Connected machine agents','Online services / total','Unassigned services'].map(label=>{
     const box=add(summary,'div','');
     const value=add(box,'b','num','—');
     add(box,'span','sub',label);
     return value;
   });
-  let registry, failed=false;
+  let registry, failed=false,selected='',notice='',clockAt=performance.now(),readingAt=0,requestId=0,pendingRead=false;
+  const index=root.querySelector('.mo-index'), picker=root.querySelector('.mo-picker');
+  const find=index.querySelector('input'),compact=index.querySelector('select');
+  compact.onchange=()=>choose(compact.value);
+  const open=(mode,machine)=>onboard(dialog,registry,(result,id,msg)=>{
+    if(!root.isConnected)return;
+    ++requestId;pendingRead=false;
+    notice=msg;
+    if(id){selected=id;find.value='';}
+    accept(result);
+    if(id)cards.get(id)?.card.scrollIntoView({block:'nearest'});
+  },mode,machine);
+  root.querySelector('[data-add]').onclick=()=>open('choose');
+  root.querySelector('[data-resume]').onclick=()=>open('resume');
+  root.querySelector('[data-refresh]').onclick=()=>load(true);
+  function refreshIndex() {
+    const needle=find.value.toLowerCase().trim();
+    for(const b of picker.children)b.hidden=!!b.dataset.id&&!b.textContent.toLowerCase().includes(needle);
+  }
+  find.oninput=refreshIndex;
+  function choose(id){
+    if(id===selected)return;
+    selected=id;notice='';
+    update(fleet);
+  }
   const cards=new Map();
-  function update(nextFleet) {
+  function update(nextFleet,force=false) {
     if (!root.isConnected) return;
+    if(nextFleet!==fleet)clockAt=performance.now();
     fleet=nextFleet;
     const nodes=fleet.nodes, byId=new Map(nodes.map(n=>[n.id,n]));
     const assigned=new Set();
     const rows=registry?.rows??[];
     const instances=new Map((registry?.instances??[]).map(n=>[n.node,n]));
-    const now=fleet.t;
+    const now=fleet.t+Math.trunc(performance.now()-clockAt);
+    index.hidden=!rows.length;
+    compact.value=selected;
+    let connected=0;
+    for(const b of picker.children)b.setAttribute('aria-pressed',String(b.dataset.id===selected));
     for (const machine of rows) {
       const linked=machine.links.flatMap(link=>{
         const node=byId.get(link.node), current=instances.get(link.node);
@@ -149,47 +183,113 @@ export function machineOverview(container,fleet) {
       });
       if (!cards.has(machine.id)) {
         const host=rows.find(m=>m.id===machine.parent);
-        const description=[kinds[machine.kind],machine.os,host?'Parent · '+host.name:''].filter(Boolean).join(' · ');
-        cards.set(machine.id,group(groups,machine.name,description,machine.kind));
+        const description=[machine.id,kinds[machine.kind],machine.os,host?'Parent · '+host.name:''].filter(Boolean).join(' · ');
+        const c=group(groups,machine.name,description,machine.kind);
+        cards.set(machine.id,c);
+        const bar=add(c.card,'div','mo-actions');
+        c.state=add(bar,'span','mo-agent');
+        const controls=add(bar,'div','acts');
+        const command=(name,fn)=>{add(controls,'button','btn',name).onclick=fn;};
+        if(!machine.pair && machine.os==='Linux' && !machine.links.some(l=>instances.get(l.node)?.reserved||instances.get(l.node)?.production)) command('Connect agent',()=>open('pair',machine));
+        if(!machine.pair||machine.pair.node==='@machine')command('Link Lemonade',()=>open('link',machine));
+        if(machine.pair?.node==='@machine'){
+          c.panel=add(c.card,'div','mt-panel');
+          c.draw=telemetry(c.panel,machine,registry.revision);
+          c.view=add(controls,'button','btn','View telemetry');
+          c.view.onclick=()=>choose(machine.id);
+        }
       }
-      paint(cards.get(machine.id),linked,machine.kind,now,machine.links.length-linked.length);
+      const c=cards.get(machine.id);
+      const info=registry.standalone?.[machine.id];
+      const state=!machine.pair && machine.links.some(l=>instances.get(l.node)?.legacy)?'Existing binding':machineState(machine,info,now);
+      if(state==='Connected')connected++;
+      text(c.state,'Agent · '+state);
+      c.state.dataset.state=state==='Connected'?'Online':state;
+      const item=c.item??=Array.from(picker.children).find(b=>b.dataset.id===machine.id);
+      if(item)text(item.lastElementChild,state);
+      c.card.hidden=!!selected&&selected!==machine.id;
+      if(c.panel) {
+        c.panel.hidden=machine.id!==selected;
+        c.view.hidden=!c.panel.hidden;
+        if(!c.panel.hidden)c.draw(info,now,force);
+      }
+      paint(c,linked,machine.kind,now,machine.links.length-linked.length);
     }
     const rest=nodes.filter(n=>!assigned.has(n.id));
     if (rest.length) {
       if (!cards.has(null)) cards.set(null,group(groups,registry?'Unassigned instances':'Lemonade instances',
         registry?'No current machine link':'Machine assignments unavailable'));
+      cards.get(null).card.hidden=!!selected&&selected!==':free';
       paint(cards.get(null),rest,null,now);
     } else if (cards.has(null)) {
       cards.get(null).card.remove();cards.delete(null);
     }
+    const free=picker.querySelector('[data-id=":free"]');
+    if(free){
+      free.hidden=!rest.length;
+      const option=compact.options[compact.options.length-1];
+      option.hidden=option.disabled=!rest.length;
+    }
+    if(!rest.length&&selected===':free'){selected='';return update(fleet);}
     const online=nodes.filter(n=>reading(n,now).live).length;
-    [registry?rows.length:'—',nodes.length,online,registry?rest.length:'—'].forEach((value,i)=>text(counts[i],String(value)));
+    [registry?rows.length:'—',registry?connected:'—',online+' / '+nodes.length,registry?rest.length:'—'].forEach((value,i)=>text(counts[i],String(value)));
+    root.querySelector('[data-add]').disabled=!registry||!dialog;
+    root.querySelector('[data-resume]').hidden=!registry||!hasDraft()||!dialog;
     if (registry || failed) text(message,failed?'Machine registry unavailable. Instance readings are shown without assignments.':
-      !rows.length && !nodes.length?'No machines or servers yet. You can register a machine before installing Lemonade.':'');
+      notice?notice:!rows.length && !nodes.length?'No machines or servers yet. You can register a machine before installing Lemonade.':'');
     message.hidden=!message.textContent;
   }
+  function accept(data,force=false){
+    const same=registry && registry.revision===data.revision &&
+      JSON.stringify(registry.instances.map(n=>[n.node,n.endpoint]))===JSON.stringify(data.instances.map(n=>[n.node,n.endpoint]));
+    const retained=new Map([...cards.values()].flatMap(c=>[...c.rows]));
+    const focus=[...retained].find(([,row])=>row.card.contains(document.activeElement))?.[0];
+    const initial=!registry;
+    registry=data;failed=false;
+    if(!same){
+      cards.clear();groups.replaceChildren();picker.replaceChildren();compact.replaceChildren();
+      if(initial&&!selected&&!focus)selected=data.rows.find(m=>m.pair?.node==='@machine')?.id||'';
+      if(selected&&!data.rows.some(m=>m.id===selected))selected='';
+      const item=(id,title,sub)=>{
+        compact.add(new Option(title,id));
+        const b=add(picker,'button','');
+        b.dataset.id=id;b.onclick=()=>choose(id);
+        add(b,'b','',title);add(b,'small','sub',sub);
+      };
+      item('','All machines',count(data.rows.length,'registered machine'));
+      for(const row of data.rows)item(row.id,row.name+' · '+row.id,'');
+      item(':free','Unassigned instances','Lemonade');
+      refreshIndex();
+    }
+    update(fleet,force);
+    if(!same)for(const card of cards.values())for(const [id,row] of card.rows){
+      if(retained.get(id)?.card.querySelector('details').open)row.card.querySelector('details').open=true;
+      if(id===focus)row.card.querySelector('summary').focus({preventScroll:true});
+    }
+  }
+  async function load(manual=false){
+    if(pendingRead)return;
+    const id=++requestId;
+    readingAt=performance.now();pendingRead=true;
+    if(manual)notice='';
+    try {
+      const data=await send('POST','api/settings/machines',{action:'list'});
+      if(id!==requestId||!root.isConnected)return;
+      if(!Array.isArray(data.rows)||!Array.isArray(data.instances)||!data.rows.every(m=>
+        typeof m?.id==='string'&&Array.isArray(m.links)&&m.links.every(l=>typeof l?.node==='string'))||
+        !data.instances.every(n=>typeof n?.node==='string'))throw Error();
+      accept(data,manual);
+    } catch {
+      if(id!==requestId||!root.isConnected)return;
+      registry=null;failed=true;selected='';cards.clear();groups.replaceChildren();picker.replaceChildren();compact.replaceChildren();update(fleet);
+    } finally {if(id===requestId)pendingRead=false;}
+  }
   update(fleet);
-  void send('POST','api/settings/machines',{action:'list'}).then(data=>{
-    if (!root.isConnected) return;
-    if (!Array.isArray(data.rows) || !Array.isArray(data.instances) || !data.rows.every(m=>
-      typeof m?.id==='string' && Array.isArray(m.links) && m.links.every(l=>typeof l?.node==='string')) ||
-      !data.instances.every(n=>typeof n?.node==='string')) throw Error();
-    registry=data;
-    // Regroup without losing disclosures opened while the registry request was pending.
-    const pending=cards.get(null);
-    if (pending) {
-      const retained=pending.rows;
-      const focus=[...retained].find(([,row])=>row.card.contains(document.activeElement))?.[0];
-      pending.card.remove();cards.delete(null);
-      update(fleet);
-      for (const card of cards.values()) for (const [id,row] of card.rows) {
-        if (retained.get(id)?.card.querySelector('details').open) row.card.querySelector('details').open=true;
-        if (id===focus) row.card.querySelector('summary').focus({preventScroll:true});
-      }
-    } else update(fleet);
-  }).catch(()=>{
-    if (!root.isConnected) return;
-    registry=null;failed=true;update(fleet);
-  });
+  void load();
+  update.poll=()=>{
+    if(!root.isConnected)return;
+    update(fleet);
+    if(performance.now()-readingAt>=30000)void load();
+  };
   return update;
 }

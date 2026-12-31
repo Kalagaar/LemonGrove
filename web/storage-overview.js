@@ -28,6 +28,14 @@ function overview(data, appliances, fleet) {
   const shares = links.filter(r=>['SMB','NFS'].includes(r.protocol));
   const evidence = r => {
     const s = owner(r);
+    const report=data.evidence?.[rows.indexOf(r)];
+    if(report?.protocol===r.protocol){
+      if(report.state==='conflict')return 'Conflicting pool reports';
+      if(report.state!=='pool-reported')return r.mode==='block'?'Declared · LUN identity unverified':'Declared';
+      if((s.kind==='direct')!==(r.mode==='direct'))return 'Check mapping';
+      return 'Pool reported · Mount unverified'+(s.kind==='direct'?' · No separate local model cache':'')+
+        (Number.isFinite(report.at)?' · '+new Date(report.at).toLocaleString():'');
+    }
     if (r.mode==='local'||r.mode==='block'||s.status!=='ready') return 'Declared';
     if (s.pool!==r.pool || (s.kind==='direct')!==(r.mode==='direct')) return 'Check mapping';
     return s.kind==='direct' ? 'Volume matches · No separate local model cache' : 'Volume matches';

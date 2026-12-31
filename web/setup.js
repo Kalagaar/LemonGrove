@@ -18,7 +18,7 @@ export async function setupNotice(root) {
 }
 const title = mode => mode==='monitor'?'Monitor only':'Adopt existing servers';
 
-export async function setupView(root) {
+export async function setupView(root, monitor=false) {
   const get = selector => root.querySelector(selector);
   const all = selector => [...root.querySelectorAll(selector)];
   let draft, nas, machines, mode, token, busy=false, resumed=false, reviewState;
@@ -60,9 +60,9 @@ export async function setupView(root) {
           <a href="#settings-machines">Review machine links</a></div>`:''}
       <div class="setup-grid">
         <article class="card fields"><h2>Start with a machine</h2>
-        <p>Register bare metal, a VM or a container before Lemonade is installed. In Machines, choose Add machine and leave the instances empty.</p>
+        <p>Register bare metal, a VM or a container before Lemonade is installed. In Machines, choose Add machine to register or connect an agent.</p>
         <p class="sub">Install Lemonade separately, then return here to connect it.</p>
-        <a class="btn" href="#settings-machines">Register a machine</a></article>
+        <a class="btn" href="#machines">Register a machine</a></article>
         <article class="card fields"><h2>Adopt existing servers</h2>
         <p>Check up to ten existing Lemonade servers. Choose which ones to add and retry individual failures.</p>
         <p class="sub">Start with monitoring. Link machines and review permissions separately.</p>
@@ -222,7 +222,7 @@ export async function setupView(root) {
     if (added.length) {
       success.className='card fields';
       success.insertAdjacentHTML('beforeend',`<p class="ok">Monitoring enabled · ${added.map(c=>`<a href="#node-${esc(c.id)}">${esc(c.name)}</a>`).join(', ')}</p>
-        <div class="acts"><a class="btn" href="#fleet">View fleet</a>${mode==='adopt'?'<a class="btn" href="#settings-machines">Link to a machine</a>':''}
+        <div class="acts"><a class="btn" href="#fleet">View fleet</a><a class="btn" href="#machines">Link to a machine</a>
         <a class="btn" href="#setup" data-again>Setup options</a></div>`);
       for (const a of all('[data-again]')) a.onclick=e=>{e.preventDefault();home();};
     }
@@ -243,5 +243,6 @@ export async function setupView(root) {
       send('POST','api/settings/machines',{action:'list'}).catch(()=>null)]);
     machines=registry?registry.rows.filter(m=>!m.links.some(l=>registry.instances.some(n=>n.node===l.node&&n.endpoint===l.endpoint))):null;
     draft=servers.draft;nas=storage.draft;reviewState=review;home();
+    if(monitor)edit('monitor');
   });
 }

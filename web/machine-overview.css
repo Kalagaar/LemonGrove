@@ -6,7 +6,7 @@
 }
 .machine-overview .mo-summary>div { display:grid; gap:4px; background:var(--s1); padding:16px 20px }
 .machine-overview .mo-summary b { font-size:26px; font-weight:650; line-height:1.15 }
-.machine-overview .mo-summary>div:nth-child(3) b { color:var(--ok) }
+.machine-overview .mo-summary>div:nth-child(2) b { color:var(--ok) }
 .machine-overview .mo-groups { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; margin-top:20px }
 .machine-overview .mo-group { padding:0; overflow:hidden }
 .machine-overview .mo-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px }
@@ -66,3 +66,77 @@
   .machine-overview .mo-readings { column-gap:12px }
   .machine-overview .mo-summary b { font-size:22px }
 }
+
+/* Machine index and agent telemetry. The narrow layout keeps a single reading column. */
+.mo-layout {display:grid;grid-template-columns:minmax(0,1fr);margin-top:20px;align-items:start;gap:16px}
+.mo-layout:has(.mo-index:not([hidden])) {grid-template-columns:minmax(210px,23%) minmax(0,1fr)}
+.machine-overview .mo-layout .mo-groups {margin-top:0}
+.mo-index {border:1px solid var(--line);border-radius:14px;background:var(--s1);padding:12px}
+.mo-index select {display:none}
+.mo-index label {font-size:14px;color:var(--ink2)}
+.mo-index input {font:inherit;width:100%;margin:6px 0 12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.mo-picker {display:grid;gap:4px;max-height:62vh;overflow:auto;grid-template-columns:minmax(0,1fr);padding:3px}
+.mo-picker button,.mt-period button,.mt-metrics button,.join-choice {
+  display:grid;gap:4px;min-width:0;background:transparent;color:inherit;border:1px solid transparent;
+  cursor:pointer;font:inherit;text-align:left;padding:10px 12px;border-radius:9px;overflow-wrap:anywhere;
+}
+.mo-picker button:hover,.mt-metrics button:hover,.join-choice:hover,.mt-period button:hover {background:var(--s2);border-color:var(--ink3)}
+.mo-picker button[aria-pressed=true],.mt-metrics button[aria-pressed=true] {
+  background:color-mix(in srgb,var(--acc) 10%,var(--s1));border-color:var(--prog);color:var(--accink)
+}
+.machine-overview .acts,.mo-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mo-actions {padding:12px 20px;justify-content:space-between}
+.mo-actions .btn {font-size:14px}
+.mt-panel {border-top:1px solid var(--line);padding:18px 20px}
+.mt-panel h3 {margin:0 auto 0 0;font-size:18px}
+.mt-panel .mo-line {justify-content:space-between}
+.mt-period {display:flex;background:var(--bg);border-radius:10px;padding:3px}
+.mt-period button {font-size:14px;padding:7px 12px;color:var(--ink2)}
+.mt-period button[aria-pressed=true] {background:var(--s2);font-weight:600;color:var(--ink)}
+.mt-source {margin:6px 0 16px}
+.mt-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:7px}
+.mt-metrics button {border-color:var(--line);font-size:14px;padding:10px;gap:7px;align-content:space-between}
+.mt-metrics b {font-size:16px}
+.mt-metrics span {display:flex;align-items:center;gap:6px}
+.mt-chart {margin-top:18px;font-size:14px}
+.mt-chart output {color:var(--accink)}
+.mt-plot {position:relative;margin:18px 6px 6px 58px;height:155px;background:repeating-linear-gradient(to bottom,var(--line) 0 1px,transparent 1px 25%);border-bottom:1px solid var(--line)}
+.mt-plot span {position:absolute;right:calc(100% + 6px);top:-8px;color:var(--ink3);font-size:12px;white-space:nowrap}
+.mt-plot span+span {top:auto;bottom:-8px}
+.mt-plot svg,.mt-plot input {position:absolute;inset:0;width:100%;height:100%;margin:0}
+.mt-plot i {position:absolute;top:0;bottom:0;border-left:1px dashed var(--prog)}
+.mt-plot input {cursor:crosshair;opacity:0}
+.mt-plot:focus-within {outline:2px solid var(--prog);outline-offset:3px}
+.mt-chart .mt-axis {display:flex;justify-content:space-between;margin-left:53px;font-size:12px}
+.mt-note {margin:12px 0 0}
+.join {grid-template-columns:minmax(0,1fr)}
+.join .fields {gap:12px;grid-template-columns:minmax(0,1fr)}
+.join label,.join select {min-width:0;max-width:100%}
+.join ol {padding-left:22px;margin:0}
+.join li+li {margin-top:10px}
+.join-choice {grid-template-columns:28px 1fr;border-color:var(--line);padding:17px 14px;align-items:center}
+.join-choice>.ic {color:var(--accink)}
+.join-choice small {display:block;margin-top:4px}
+.join [role=alert]:empty {display:none}
+.join h2:focus {outline:0}
+.machine-overview [data-resume] {margin-bottom:15px}
+@container(max-width:850px){
+  .mo-layout:has(.mo-index:not([hidden])) {grid-template-columns:minmax(0,1fr)}
+  .mo-index select {display:block;width:100%;min-width:0;max-width:100%;min-height:44px}
+  .mo-index {padding:0;border:0;min-width:0}
+  .mo-index label,.mo-picker {display:none}
+  .machine-overview .mo-summary>div {padding:10px 12px;gap:2px}
+  .machine-overview .mo-summary b {font-size:20px}
+  .machine-overview .mo-summary span {font-size:13px}
+}
+@container(max-width:520px){
+  .mt-panel,.mo-actions {padding:14px}
+  .mt-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mt-period button {min-height:40px;padding-inline:9px}
+  .mt-metrics b {font-size:14px}
+  .mt-chart .mt-axis {font-size:11px}
+}
+
+.mo-agent {font-size:14px;color:var(--ink2)}
+.mo-agent[data-state=Online] {color:var(--ok)}
+.mo-agent[data-state="Check failed"],.mo-agent[data-state=Stale] {color:var(--warn)}

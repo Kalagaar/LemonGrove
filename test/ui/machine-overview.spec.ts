@@ -13,7 +13,7 @@ const registry={instances:[link],rows:[
 ]};
 
 // Intercept every request, including the registry. Never start a server or contact a machine.
-async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.resolve()) {
+async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.resolve(), samples?:unknown[]) {
   const calls:unknown[]=[];
   await page.route('**/*',async route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -25,9 +25,10 @@ async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.reso
     if(path==='/api/settings/machines') {
       calls.push([req.method(),req.postDataJSON()]);
       await wait;
+      if(req.postDataJSON().action==='telemetry')return samples?route.fulfill({json:{samples,intervalMs:30000}}):route.fulfill({status:503,json:{error:'No history'}});
       return route.fulfill({status:reply?200:503,json:reply??{error:'Unavailable'}});
     }
-    if(!['/style.css','/machine-overview.css','/machine-overview.js','/icons.js','/login.js'].includes(path)) return route.abort();
+    if(!['/style.css','/machine-overview.css','/machine-overview.js','/machine-onboarding.js','/agent-life.js','/machine-telemetry.js','/icons.js','/login.js'].includes(path)) return route.abort();
     await route.fulfill({contentType:path.endsWith('css')?'text/css':'text/javascript',body:readFileSync('web'+path)});
   });
   await page.goto('https://console.example.org/');
@@ -82,4 +83,50 @@ test('failed registry keeps independent readings and late results cannot replace
   await response;
   await page.evaluate('window.update({t:1,nodes:[]})');
   await expect(page.locator('main')).toHaveText('Another view');
+});
+
+test('guest telemetry shows history failure and stale samples independently of service readings',async({page})=>{
+  const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:46,rx:0,ramUsed:2**30};
+  const data={...registry,revision:7,rows:[registry.rows[0],{...registry.rows[1],
+    pair:{node:'@machine',version:'0.15.0',scope:'vm'}}],
+    standalone:{guest:{eligible:true,configured:true,latest:sample}}};
+  await open(page,fleet,data);
+  await expect(page.locator('.mt-source')).toContainText('Connected');
+  await expect(page.locator('.mt-metrics')).toContainText('46%');
+  await expect(page.locator('.mt-chart')).toContainText('History unavailable');
+  await page.evaluate('window.update('+JSON.stringify({t:now+120000,nodes:[{...node,lastSeen:now+120000}]})+')');
+  await expect(page.locator('.mt-source')).toContainText('Stale');
+  await expect(page.locator('.mt-metrics')).not.toContainText('46%');
+  await expect(page.locator('.mo-instance .mo-status')).toHaveText('Online');
+});
+
+test('chart preserves reporting gaps, distinct units, scopes and keyboard access',async({page})=>{
+  const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:46,rx:0,ramUsed:2**30};
+  const data={...registry,revision:7,rows:[registry.rows[0],{...registry.rows[1],
+    pair:{node:'@machine',version:'0.15.0',scope:'vm'}}],
+    standalone:{guest:{eligible:true,configured:true,latest:sample}}};
+  const samples=Array.from({length:25},(_,i)=>({...sample,t:sample.t-(24-i)*30000,cpu:i%5*12}));
+  samples[3]!.scope='host';
+  const replies=[...samples.slice(0,10),{...samples[10],error:'Agent unavailable',cpu:null},...samples.slice(11,15),...samples.slice(17)];
+  const calls=await open(page,fleet,data,Promise.resolve(),replies);
+  const chart=page.locator('.mt-chart');
+  await expect(chart.locator('svg path[stroke]')).toHaveCount(4);
+  await expect(page.locator('.mo-summary b')).toHaveText(['2','1','1 / 1','0']);
+  await expect(page.locator('.mt-metrics')).toContainText('1 GiB');
+  await expect(page.locator('.mt-metrics')).toContainText('0 MiB/s');
+  const slider=chart.getByRole('slider');
+  await slider.focus();
+  await slider.press('Home');
+  await expect(chart.locator('output')).toContainText('0%');
+  for(let i=0;i<3;i++)await slider.press('ArrowRight');
+  await expect(chart.locator('output')).toContainText('No data');
+  await page.getByRole('button',{name:/RAM/}).click();
+  await expect(chart).toContainText('1 GiB');
+  await page.setViewportSize({width:320,height:800});
+  const compact=page.getByLabel('Select machine');
+  await compact.selectOption('host');
+  await expect(page.locator('.mt-panel')).toBeHidden();
+  await compact.selectOption('guest');
+  await expect(chart).toBeVisible();
+  expect(calls).toEqual([['POST',{action:'list'}],['POST',{action:'telemetry',id:'guest',revision:7}]]);
 });

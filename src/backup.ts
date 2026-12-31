@@ -63,6 +63,24 @@ export async function copyDatabase(action: 'backup' | 'restore', source: string,
       if (action === 'restore') {
         db.prepare("INSERT OR REPLACE INTO setting VALUES ('restoreReview', ?)").run(JSON.stringify(Date.now()));
         db.exec("DELETE FROM setting WHERE key IN ('backupSchedule','backupOwner','backupRun','lastBackup')");
+        // A restored console must not start polling previously trusted peers.
+        const registry = db.prepare("SELECT value FROM setting WHERE key='machineRegistry'").get();
+        if (registry) {
+          const state = JSON.parse(String(registry['value']));
+          let changed = false;
+          for (const machine of state.rows) {
+            if (machine.pair?.node === '@machine' && !machine.pair.suspended) {
+              machine.pair.suspended = true;
+              changed = true;
+            }
+          }
+          if (changed) {
+            state.revision++;
+            db.prepare("UPDATE setting SET value=? WHERE key='machineRegistry'").run(JSON.stringify(state));
+            db.prepare('INSERT INTO change(t, what, who) VALUES(?, ?, NULL)').run(Date.now(),
+              'Restored machine telemetry suspended pending identity review');
+          }
+        }
         for (const server of servers) {
           delete server.commands;
           delete server.backendCommands;

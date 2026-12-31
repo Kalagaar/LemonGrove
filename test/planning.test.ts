@@ -49,8 +49,9 @@ test('registry rejects ambiguous, unsafe or stale associations before saving', t
 });
 
 test('shared capacity is counted once, conflicts and stale evidence never authorize a path', async t => {
-  const {store,fleet,servers} = fixture();
+  const {store,fleet,servers,row} = fixture();
   t.after(() => store.close());
+  saveRegistry(fleet,{revision:0,rows:[row]},'demo');
   let age = 0, secondTotal = 100;
   const calls: string[] = [];
   const bound = servers.map(({id,url},i) => {
@@ -63,13 +64,17 @@ test('shared capacity is counted once, conflicts and stale evidence never author
     return {node:id,url,repositories:[],call};
   });
   assert.deepEqual((await storageOverview(fleet,bound)).pools,[{id:'pool',conflict:false,total:100,free:59}]);
+  const current=(await storageOverview(fleet,bound)).evidence[0]!;
+  assert.equal(current.state,'pool-reported');
+  assert.equal(current.verified,false);
   secondTotal = 110;
   assert.deepEqual((await storageOverview(fleet,bound)).pools,[{id:'pool',conflict:true,total:null,free:null}]);
   age = 360000;
   const stale = await storageOverview(fleet,bound);
+  assert.equal(stale.evidence[0]?.state,'declared');
   assert.equal(stale.pools[0]!.free,null);
   assert(stale.servers.every(s => s.status === 'stale'));
-  assert.deepEqual(calls,Array(6).fill('inventory'));
+  assert.deepEqual(calls,Array(8).fill('inventory'));
 });
 
 test('profiles report only observed chat options, never invent a slot count', async t => {
@@ -99,7 +104,8 @@ test('block declarations stay separate from file shares and cannot create storag
   assert.throws(()=>save(row,{...lun,pool:row.pool,root:'disk'}),/distinct/);
   const fc={...lun,pool:'lun02',protocol:'FC',path:'/vol/two'};
   save(row,lun,fc);
-  const {rows}=await storageOverview(fleet);
+  const {rows,evidence}=await storageOverview(fleet);
+  assert.deepEqual(evidence,[row,lun,fc].map(r=>({protocol:r.protocol,state:'declared',verified:false,at:null})));
   assert.deepEqual(rows,[row,lun,fc]);
   assert.ok(fleet.nodes.every(n=>!n.modelPlacement && !n.modelDownloads));
 });

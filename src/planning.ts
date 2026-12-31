@@ -106,7 +106,16 @@ export async function storageOverview(fleet: Fleet, bindings: Binding[] = []) {
     return { id, conflict, total: conflict ? null : reports[0]?.shared?.total ?? null,
       free: conflict || !reports.length ? null : Math.min(...reports.map(s => s.shared!.free)) };
   });
-  return { ...registry, servers, pools };
+  // Protocol 1 identifies an inventory volume, never a mount, local device or LUN.
+  // Keep the evidence parallel to rows so it cannot round-trip as a declaration.
+  const evidence=registry.rows.map(row=>{
+    const report=servers.find(s=>s.node===row.node && s.endpoint===row.endpoint);
+    const matching=isShare(row) && report?.status==='ready' && report.pool===row.pool;
+    const state=!report?'detached':!matching?'declared':
+      pools.some(p=>p.id===row.pool && p.conflict)?'conflict':'pool-reported';
+    return {state,protocol:row.protocol,verified:false,at:matching?report.at:null};
+  });
+  return { ...registry, servers, pools, evidence };
 }
 
 export function profiles(fleet: Fleet) {

@@ -72,6 +72,15 @@ test('extracted Linux agent runs inventory and refuses missing identity, grants 
       assert.equal(run(patch),1);
     }
     assert.equal(run({},'prepare'),1);
+    const standalone={protocol:2,agentId:'1c810765-85d5-45a8-8462-d1dced91b45a',node:undefined,volume:undefined,
+      view:undefined,shared:undefined,models:undefined,reads:undefined,moves:undefined};
+    assert.equal(run(standalone),0);
+    const sample=JSON.parse(readFileSync(output,'utf8'));
+    assert.equal(sample.protocol,2);
+    assert.equal(sample.version,release);
+    assert.equal(sample.agentId,standalone.agentId);
+    assert.equal(sample.metrics.cpu,null);
+    assert.equal(run({...standalone,reads:true}),1);
     const module: typeof import('../src/agent-inventory.ts') = await import(pathToFileURL(join(cwd,'src/agent.ts')).href);
     const handle = module.inventoryHandler({ ...config, scope: 'unknown' });
     for (const action of ['read','plan','sample','prepare','progress','commit','install']) {

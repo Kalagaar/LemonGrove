@@ -12,7 +12,7 @@ import { createApp } from '../../src/http.ts';
 import { agentPackage } from '../../src/agent-package.ts';
 import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" }>({
+const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
   enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
@@ -54,7 +54,7 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
     });
     const access = new Access(store);
     await access.setup({ code: access.setupCode, name: 'demo', password: 'testing-only' }, '', '');
-    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url,enrollmentLab==="upgrade") : null;
+    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url,enrollmentLab==="upgrade",enrollmentLab==="standalone") : null;
     const previous = process.env.LEMON_GROVE_ENROLLMENT;
     if (lab) process.env.LEMON_GROVE_ENROLLMENT = lab.file;
     else delete process.env.LEMON_GROVE_ENROLLMENT;
@@ -73,7 +73,8 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
       await expect(page.getByRole('link', { name: 'Availability' })).toBeVisible();
       await use(page);
       expect(errors).toEqual([]);
-      if (lab) expect(lab.calls).toEqual(Array(enrollmentLab==='upgrade'?5:4).fill('inventory'));
+      if(lab&&enrollmentLab==='standalone')expect(lab.calls).toEqual(['telemetry','telemetry']);
+      else if (lab) expect(lab.calls).toEqual(Array(enrollmentLab==='upgrade'?5:4).fill('inventory'));
     } finally {
       lab?.close();
       settings.notifications.stop();
@@ -965,4 +966,54 @@ test('NAS dashboard has a safe initial state with no providers',async ({page})=>
   await expect(page.locator('main a[href^="#nas/"]')).toHaveCount(0);
   await page.getByRole('link',{name:'Storage settings'}).click();
   await expect(page.locator('[data-nas]')).toContainText('No companions configured');
+});
+
+test.describe('Machine agent',()=>{
+  test.use({enrollmentLab:'standalone'});
+  test('pair via mutual TLS, keep history on link, suspend without affecting the instance',async({page})=>{
+    await page.locator('#tomachines').click();
+    const modal=page.getByRole('dialog');
+    await page.getByRole('button',{name:'Add machine'}).click();
+    await modal.getByText('Existing agent',{exact:true}).click();
+    await modal.getByLabel('Machine name').fill('Studio');
+    await modal.getByLabel('Machine ID').fill('studio');
+    await modal.getByLabel('Machine type').selectOption('vm');
+    await modal.getByRole('button',{name:'Register machine'}).click();
+    await modal.getByRole('button',{name:'Verify agent'}).click();
+    await expect(modal).toContainText('Certificate SHA-256');
+    await modal.getByRole('checkbox').check();
+    await modal.getByRole('button',{name:'Confirm pairing'}).click();
+    const panel=page.locator('.mt-panel');
+    await expect(panel).toContainText('Connected');
+    await expect(panel).toContainText('31%');
+    await expect(panel).toContainText('4 GiB');
+    await expect(panel).toContainText('0 MiB/s');
+    await expect(panel.locator('.mt-plot')).toBeVisible();
+    await expect(page.locator('.mo-group:visible')).toContainText('No Lemonade instance linked');
+    await page.getByRole('button',{name:'Link Lemonade'}).click();
+    await modal.getByRole('button',{name:'Link instance'}).click();
+    await expect(page.locator('.mo-group:visible .mo-instance')).toContainText('Alpha');
+    await expect(panel.locator('.mt-plot')).toBeVisible();
+    await panel.getByRole('button',{name:'24 hours'}).click();
+    await panel.getByRole('button',{name:/GPU/}).click();
+    await expect(panel).toContainText('No GPU samples');
+    await panel.getByRole('button',{name:/CPU/}).click();
+    for(const width of [1440,768,390,320]){
+      await page.setViewportSize({width,height:890});
+      expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(width);
+    }
+    await page.goto(new URL('/#settings-machines',page.url()).href);
+    await page.locator('[data-select="studio"]').click();
+    await page.locator('[data-tab="Agent"]').click();
+    await expect(page.locator('.mc-content')).toContainText('Protocol 2');
+    await page.locator('[data-life="suspend"]').click();
+    await modal.getByRole('checkbox').check();
+    await modal.locator('.main').click();
+    await expect(modal).not.toBeVisible();
+    await page.locator('#tomachines').click();
+    await expect(panel).toContainText('Suspended');
+    await expect(panel.locator('.mt-metrics')).not.toContainText('31%');
+    await expect(panel.locator('.mt-plot')).toBeVisible();
+    await expect(page.locator('.mo-instance:visible')).toContainText('Alpha');
+  });
 });

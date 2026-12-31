@@ -53,7 +53,7 @@ With Docker, start from `compose.example.yaml`.
 
 An administrator can open **Set up your fleet** on an empty Fleet page or **Fleet setup** on an existing fleet. The four starting points are also available at `#setup` and through **+ Add**. See the [onboarding and verification guide](docs/onboarding.md).
 
-- **Start with a machine** opens Settings → Machines. Register the host or guest and leave the instance list empty until Lemonade is installed separately. Setup lists machines that still need a current instance link.
+- **Start with a machine** opens Machines. Choose Add machine to register the host or guest. An agent and a Lemonade instance can be linked separately. Setup lists machines that still need a current instance link.
 - **Adopt existing servers** accepts up to ten explicit addresses. Paste one per line to suggest editable names locally. Pasting never contacts a server. Add any API key separately and describe production use for protected workloads.
 - **Monitor only** connects one server without installing an agent. A test needs just the server address. Supply a name before previewing.
 - **Start with storage** opens NAS setup. You can prepare storage before adding Lemonade instances. Server mappings require separate confirmation.
@@ -214,6 +214,26 @@ are required unless you choose to provision a new candidate. Inventory checks
 are manual. They grant no model operations. Protect database backups, which
 include machine names, instance associations and reviewed certificate fingerprints.
 The database remains at schema 6 and the dependency set is unchanged.
+
+## Machine telemetry in 0.15.0
+
+Open **Machines → Add machine** as an administrator. Register a new machine,
+adopt an existing agent or start with a running Lemonade server. Save an unfinished
+identity on the current page or finish registration and return later to connect the
+agent. Trust decisions are never saved in a draft. Link eligible Lemonade instances
+without replacing the machine ID. Use **Settings → Machines** for certificates,
+suspension and revocation. Viewer and public access remain unchanged.
+
+The optional [read-only machine agent](docs/machine-telemetry.md) runs on Linux x64
+with Node.js 24.2+ in the 24 series. Verify the archive and provision mutual TLS
+outside the browser. Confirming a protocol 2 identity enables independent sampling
+every 30 seconds. No model storage or Lemonade server is required. Select a machine
+to explore up to 24 hours of CPU, memory, accelerator, disk and network readings.
+Missing values and interruptions leave gaps. Do not combine physical and guest totals.
+
+Existing inventory-only agents remain on protocol 1. No automatic installation,
+new grants, dependency changes or schema migration are required. Restoring a backup
+suspends standalone collection until an administrator verifies and resumes it.
 
 ## Upgrading to 0.9.0
 

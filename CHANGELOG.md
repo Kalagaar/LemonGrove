@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0
+
+- Register hosts and guests before adding a service, adopt a machine agent or start with a running Lemonade server.
+- Review mutual TLS identity separately from registration. Keep existing storage bindings and operational permissions unchanged.
+- Track scoped machine metrics independently of Lemonade for up to 24 hours. Display missing readings and interruptions explicitly.
+- Keep telemetry history when linking services and suspend automatic sampling after a backup restore.
+- Distinguish declared storage mappings from pool reports and unverified LUNs.
+
 ## 0.14.1
 
 - Connect each current storage agent to the selected volume in Models → Storage. Links follow the diagram when it resizes or scrolls. Stale, conflicting or unverified reports do not draw a connection.

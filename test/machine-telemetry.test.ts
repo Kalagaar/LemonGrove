@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { telemetryHandler, emptyMetrics } from '../src/agent-inventory.ts';
+import { Machines } from '../src/machines.ts';
+import { Fleet } from '../src/collector.ts';
+import { Store } from '../src/store.ts';
+import { parseConfig } from '../src/config.ts';
+import { standaloneNode as node, type Candidate, type Evidence } from '../src/enrollment.ts';
+
+const machine='guest', agentId='1c810765-85d5-45a8-8462-d1dced91b45a';
+const config={machine,agentId,protocol:2,scope:'vm',gpu:'card0',npu:'accel0',interface:'eth0',device:'vda'};
+const input={machine,action:'telemetry'};
+
+test('machine agent samples selected Linux counters, warming up rates and dropping resets and gaps',async()=>{
+  let t=0;
+  const read=async(path:string)=>{
+    const files:Record<string,string>={
+      '/proc/stat':'cpu '+(10+t)+' 0 0 '+(30+3*t)+' 0 0 0 0 10 10',
+      '/proc/meminfo':'MemTotal: 1024 kB\nMemAvailable: 100 kB',
+      '/sys/class/block/vda/stat':'0 0 '+t+' 0 0 0 '+2*t+' 0',
+      '/sys/class/net/eth0/statistics/rx_bytes':String(t*5),
+      '/sys/class/net/eth0/statistics/tx_bytes':String(t*10),
+      '/sys/class/drm/card0/device/gpu_busy_percent':'7',
+      '/sys/class/drm/card0/device/mem_info_vram_total':'8192',
+      '/sys/class/drm/card0/device/mem_info_vram_used':'400',
+      '/sys/class/accel/accel0/device/npu_busy_percent':'18',
+    };
+    return files[path]??'';
+  };
+  const handle=telemetryHandler(config,read,()=>t*1000);
+  assert.equal((await handle(input)).metrics.cpu,null);
+  t=30;
+  assert.deepEqual((await handle(input)).metrics,{cpu:25,ramTotal:1048576,ramUsed:946176,
+    gpu:7,gpuTotal:8192,gpuUsed:400,npu:18,rx:5,tx:10,read:512,write:1024,diskUsed:null,diskTotal:null});
+  t=200;
+  assert.equal((await handle(input)).metrics.tx,null);
+  t=220;
+  const reset=telemetryHandler(config,async path=>path.endsWith('rx_bytes')?String(500-t):'',()=>t*1000);
+  await reset(input);
+  t+=10;
+  assert.deepEqual((await reset(input)).metrics,emptyMetrics());
+  for(const patch of [{reads:true},{models:[]},{device:'../dev'},{gpu:'card1/foo'},{agentId:'bad'},{scope:'guest'}])
+    assert.throws(()=>telemetryHandler({...config,...patch}));
+  for(const patch of [{machine:'other'},{device:'sda'},{action:'inventory'},{action:'commit'}])
+    await assert.rejects(handle({...input,...patch}));
+});
+
+test('container uses finite cgroup limits only and unknown scope touches no sensors',async()=>{
+  let time=0;
+  const read=async(path:string)=>{
+    assert.match(path,/^\/sys\/fs\/cgroup\//);
+    if(path.endsWith('cpu.stat')) return 'usage_usec '+time*1000;
+    if(path.endsWith('cpu.max')) return '200000 100000';
+    return path.endsWith('memory.max')?'200':'100';
+  };
+  const handle=telemetryHandler({...config,scope:'container',interface:undefined},read,()=>time);
+  await handle(input);
+  time=30000;
+  assert.deepEqual((await handle(input)).metrics,{...emptyMetrics(),cpu:50,ramTotal:200,ramUsed:100});
+  const unknown=telemetryHandler({...config,scope:'unknown'},async()=>assert.fail());
+  assert.deepEqual((await unknown(input)).metrics,emptyMetrics());
+});
+
+const add={id:machine,action:'add',revision:0,os:'Linux',kind:'vm',name:'Guest',links:[]};
+const req=(action:string,revision:number)=>({action,revision,id:machine,node});
+function fixture(store:Store) {
+  const fleet=new Fleet(parseConfig({servers:[]}),store);
+  const proof={ok:true as const,protocol:2 as const,agentId,scope:'vm',at:Date.now(),version:'0.15.0',
+    expires:Date.now()+3600000,volume:'',count:0,fingerprint:'b'.repeat(64),metrics:{...emptyMetrics(),cpu:12}};
+  let calls=0;
+  const candidate:Candidate={node,machine,agentId,url:'',verify:async()=>{calls++;return proof;}};
+  const api=new Machines(fleet,[],[candidate]);
+  const run=(input:Record<string,unknown>,admin=()=>true)=>api.request(input,'session','admin',admin);
+  async function pair() {
+    await run(add);
+    await api.poll();
+    assert.equal(calls,0);
+    const check=await run(req('verify',1));
+    assert('ticket' in check && check.proof.ok);
+    await run({...req('confirm',1),ticket:check.ticket,inventoryOnly:true});
+  }
+  async function series(revision:number) {
+    const data=await run(req('telemetry',revision));
+    assert('samples' in data);
+    return data.samples;
+  }
+  return {api,run,proof,candidate,fleet,pair,series,calls:()=>calls};
+}
+
+test('standalone survives reopen with no servers, records gaps, pauses, forgets and isolates administrator history',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'grove-telemetry-'));
+  const file=join(dir,'history.db');
+  let store=new Store(file);
+  t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});
+  await fixture(store).pair();
+  store.close();
+  store=new Store(file);
+  const {api,run,candidate,proof,series,calls,fleet}=fixture(store);
+  assert.equal((await series(2))[0]?.cpu,12);
+  await assert.rejects(run(req('telemetry',2),()=>false),/session/);
+  const list=await run({action:'list'});
+  assert('standalone' in list && list.standalone[machine]?.latest?.source==='agent');
+  assert.equal(list.rows[0]?.pair?.agentId,agentId);
+  assert.equal(fleet.nodes.length,0);
+  assert.equal(store.setting('storageRegistry'),null);
+  proof.at+=1000;
+  await api.poll();
+  assert.equal(calls(),1);
+  assert.equal((await series(2)).at(-1)?.cpu,12);
+  const verify=candidate.verify;
+  candidate.verify=async()=>({...proof,at:proof.at+1,fingerprint:'a'.repeat(64)});
+  await api.poll();
+  const gap=(await series(2)).at(-1)!;
+  assert.match(gap.error!,/identity/);
+  assert.equal(gap.cpu,null);
+  candidate.verify=async()=>{throw Error('private file');};
+  await api.poll();
+  assert.equal((await series(2)).at(-1)?.error,'Agent unavailable');
+  candidate.verify=verify;
+  await run(req('suspend',2));
+  await api.poll();
+  assert.equal(calls(),1);
+  await run(req('resume',3));
+  assert.equal((await series(4)).at(-1)?.cpu,12);
+  await run({...req('revoke',4),confirmed:true});
+  await api.poll();
+  assert.equal(calls(),2);
+  await run(req('unpair',5));
+  assert.deepEqual(await series(6),[]);
+  assert.equal(store.setting('machineLatest:'+machine),null);
+});
+
+test('pairing binds scope and identity, rejects stale approvals and drops in-flight results after suspension',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {api,proof,candidate,run,pair,series,fleet}=fixture(store);
+  await pair();
+  proof.scope='host';
+  await assert.rejects(run(req('inspect',2)),/scope/);
+  proof.scope='vm';
+  const original=proof.agentId;
+  proof.agentId='other';
+  await assert.rejects(run(req('inspect',2)),/identity/);
+  proof.agentId=original;
+  fleet.configure(parseConfig({servers:[{id:'one',url:'http://192.0.2.1:13305'}]}).servers,30);
+  const linked=fleet.nodes[0]!;
+  const edit={...add,action:'edit',revision:2,links:[{node:'one',endpoint:linked.endpointId}]};
+  linked.state.production='service';
+  await assert.rejects(run(edit),/Production/);
+  linked.state.production=null;
+  await run(edit);
+  const pending=Promise.withResolvers<Evidence>();
+  candidate.verify=()=>pending.promise;
+  const work=api.poll();
+  await run(req('suspend',3));
+  pending.resolve(proof);
+  await work;
+  assert.equal((await series(4)).at(-1)?.error,'Agent suspended');
+  assert.equal(linked.modelDownloads,false);
+  assert.equal(linked.modelPlacement,false);
+});
+
+test('filesystem usage is optional, scoped to a fixed local selection and reveals no directory',async()=>{
+  const read=async()=>'', diskPath=join(tmpdir(),'example');
+  const handle=telemetryHandler({...config,diskPath},read,()=>0,async path=>{
+    assert.equal(path,diskPath);
+    return {blocks:100,bfree:60,bsize:1024};
+  });
+  const result=await handle(input);
+  assert.equal(result.metrics.diskTotal,102400);
+  assert.equal(result.metrics.diskUsed,40960);
+  assert(!JSON.stringify(result).includes(diskPath));
+  const missing=telemetryHandler({...config,diskPath},read,()=>0,async()=>{throw Error(diskPath);});
+  assert.equal((await missing(input)).metrics.diskUsed,null);
+  await assert.rejects(handle({...input,diskPath}));
+});
+
+test('polling starts independently of fleet collection and stops accepting work after shutdown',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {api,candidate,proof,pair,series,fleet}=fixture(store);
+  await pair();
+  const pending=Promise.withResolvers<Evidence>();
+  let calls=0;
+  candidate.verify=()=>{calls++;return pending.promise;};
+  const stop=api.start();
+  try {
+    assert.equal(calls,1);
+    assert.equal(fleet.running,false);
+  } finally { stop(); }
+  pending.resolve({...proof,at:proof.at+1});
+  await fleet.drain();
+  assert.equal((await series(2)).length,1);
+});
+
+test('fixed history slots bound manual samples, expire old data and never replay a stale reading',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const {api,run,proof,pair,series}=fixture(store);
+  await pair();
+  await api.poll();
+  await api.poll();
+  assert.match((await series(2)).at(-1)!.error!,/Repeated/);
+  for(let i=0;i<122;i++) {
+    proof.at=now;
+    await run(req('inspect',2));
+  }
+  assert.equal((await series(2)).length,120);
+  now+=86400001;
+  assert.deepEqual(await series(2),[]);
+  const list=await run({action:'list'});
+  assert('standalone' in list && list.standalone[machine]?.latest===null);
+});
+
+test('restoring a snapshot preserves samples but requires explicit verified resume',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'grove-restore-'));
+  const original=join(dir,'original.db'), snapshot=join(dir,'snapshot.db'), restored=join(dir,'restored.db');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const store=new Store(original);
+  try {
+    store.saveSettings({servers:[]},Date.now(),[]);
+    const {pair,run}=fixture(store);
+    await pair();
+    const {copyDatabase}=await import('../src/backup.ts');
+    await copyDatabase('backup',original,snapshot);
+    await copyDatabase('restore',snapshot,restored);
+    const before=await run({action:'list'});
+    assert('rows' in before&&!before.rows[0]?.pair?.suspended);
+  } finally {store.close();}
+  const copy=new Store(restored);
+  try {
+    const {api,calls,run,series,proof}=fixture(copy);
+    await api.poll();
+    assert.equal(calls(),0);
+    const after=await run({action:'list'});
+    assert('rows' in after&&after.rows[0]?.pair?.suspended);
+    assert.equal((await series(after.revision))[0]?.cpu,12);
+    proof.at+=1000;
+    await run(req('resume',after.revision));
+    assert.equal(calls(),1);
+    const resumed=await run({action:'list'});
+    assert('rows' in resumed&&!resumed.rows[0]?.pair?.suspended);
+  } finally {copy.close();}
+});

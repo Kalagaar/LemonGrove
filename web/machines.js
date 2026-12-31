@@ -1,5 +1,6 @@
 import { lifecyclePanel, lifecycleAction, activity } from './agent-life.js';
 import { send } from './login.js';
+import { onboard } from './machine-onboarding.js';
 import { icon } from './icons.js';
 
 const esc = v => String(v).replace(/[&<>"']/g,c => `&#${c.charCodeAt(0)};`);
@@ -37,8 +38,8 @@ function editor(dialog, data, m, saved) {
     <label>Name<input name="label" maxlength="64" required value="${esc(m?.name||'')}"></label>
     <label>Machine ID<input name="machineId" maxlength="64" required ${m?'readonly':''} value="${esc(m?.id||'')}">
     <span class="sub">Permanent ID. Letters, digits, underscores, dots and hyphens. Match the agent configuration.</span></label>
-    <label>Operating system<select name="os">${['Linux','Windows','Other'].map(k=>option(k,k,m?.os)).join('')}</select></label>
-    <label>Machine type<select name="kind">${Object.entries(kinds).map(([id,k])=>option(id,k,m?.kind)).join('')}</select></label>
+    <label>Operating system<select name="os" ${m?.pair?'disabled':''}>${['Linux','Windows','Other'].map(k=>option(k,k,m?.os)).join('')}</select></label>
+    <label>Machine type<select name="kind" ${m?.pair?'disabled':''}>${Object.entries(kinds).map(([id,k])=>option(id,k,m?.kind)).join('')}</select></label>
     <label data-parent>Parent host<select name="parent"><option value="">Unknown</option>${hosts.map(h=>option(h.id,h.name,m?.parent)).join('')}</select></label>
     <fieldset><legend>Lemonade instances</legend>
     ${stale?'<p class="warn">Missing or changed instances will be detached. Check the addresses in Servers before linking replacements.</p>':''}
@@ -58,7 +59,7 @@ function editor(dialog, data, m, saved) {
     submit.disabled = true;
     try {
       const result = await call({action:m?'edit':'add',revision:data.revision,id,name:input.get('label').trim(),
-        kind:input.get('kind'),os:input.get('os'),parent:input.get('kind')==='bare-metal'?'':input.get('parent'),links});
+        kind:f.elements.kind.value,os:f.elements.os.value,parent:f.elements.kind.value==='bare-metal'?'':input.get('parent'),links});
       d.close();
       saved(result,id);
     } catch (error) { f.querySelector('[role=alert]').textContent = error.message; }
@@ -183,9 +184,12 @@ export async function machinesView(root,dialog) {
         ${hint('Session snapshot. One report per registered bare metal identity. Guest limits are excluded. Host identity is declared by the administrator. Check inventory under Agent.')}
         <h3>Selected machine</h3>${agents(m).map(n=>lineReport(n)).join('')||'<p>No linked instance.</p>'}<p><a href="#settings-storage">Storage registry</a></p>`;
     }
+    if(tab==='Agent'&&m.pair?.node==='@machine')return lifecyclePanel(m,data,agents(m))+
+      hint('Read-only machine telemetry. No storage or service permissions.')+
+      '<div class="acts"><a class="btn" href="#machines">View telemetry</a>'+action('unpair','Forget pairing')+'</div>';
     if (tab==='Agent') return `${lifecyclePanel(m,data,agents(m))}
-      ${m.pair?action('unpair','Forget pairing'):''}
-      ${agents(m).map(n=>agent(m,n)).join('')||'<p>Link an existing instance before pairing.</p>'}
+      ${m.pair?action('unpair','Forget pairing'):!m.unassigned&&m.os==='Linux'&&!agents(m).some(n=>n.production||n.reserved)?action('connect','Connect machine agent'):''}
+      ${agents(m).map(n=>agent(m,n)).join('')||'<p>Instance inventory is optional. Standalone telemetry requires Linux x64 and a machine enrollment.</p>'}
       ${hint('This page can only request inventory metadata. Existing permissions elsewhere are unchanged.')}`;
     return `<div class="mc-summary"><div>Agent<b>${state(m)}</b></div><div>Inventory<b>${agents(m).some(n=>reports.has(n.node))?'Checked':'Not checked'}</b></div><div>New grants<b>None</b></div></div>
       ${m.unassigned?hint('Register a machine or edit an existing one to link this instance.'):facts([['Machine ID',m.id],['Parent host',data.rows.find(h=>h.id===m.parent)?.name || (m.kind==='bare-metal'?'Not applicable':'Unknown')]])}
@@ -193,7 +197,7 @@ export async function machinesView(root,dialog) {
         const n=lookup(l);
         return `<p class="mc-row"><b>${esc(n?.name||l.node)}</b><span class="sub">${!n?'Detached · endpoint changed or missing':(n.online?'Online':'No fresh data')+(n.production?' · Production':'')}</span></p>`;
       }).join('')||'<p>No instances linked. Edit this machine to link a configured server.</p>'}
-      <div class="acts">${m.unassigned?action('register','Register machine'):m.pair?'':action('edit','Edit machine')+action('remove','Remove')}
+      <div class="acts">${m.unassigned?action('register','Register machine'):m.pair?(m.pair.node==='@machine'?action('edit','Edit machine'):''):action('edit','Edit machine')+action('remove','Remove')}
       ${action('agent','Agent details')}</div>`;
   }
   function lineReport(n) {
@@ -226,6 +230,7 @@ export async function machinesView(root,dialog) {
     if (!button) return;
     const {mc,select,tab:next,check,node}=button.dataset;
     const m=choices().find(r=>r.id===selected);
+    if(mc==='connect')return onboard(dialog,data,saved,'pair',m);
     if (button.dataset.life) {
       const current=data;
       const clear=()=>{reports.delete(m.pair?.node);list();};
@@ -257,7 +262,7 @@ export async function machinesView(root,dialog) {
     }
     if (mc==='unpair'||mc==='remove') {
       const d=dialog(`<h2>${mc==='unpair'?'Forget pairing':'Remove machine'} · ${esc(m.name)}</h2>
-        <p>Only console metadata will change. Servers, agent certificates and models are untouched.</p>
+        <p>${mc==='unpair'&&m.pair?.node==='@machine'?'This also deletes the machine telemetry history.':'Only console metadata will change.'} Servers, agent certificates and models are untouched.</p>
         <p role="alert" class="bad"></p><div class="acts"><button class="btn" data-cancel>Cancel</button>${action('yes','Confirm',true)}</div>`);
       d.querySelector('.main').onclick=async()=>{
         try { const result=await call({revision:data.revision,id:m.id,action:mc});d.close();saved(result,m.id); }

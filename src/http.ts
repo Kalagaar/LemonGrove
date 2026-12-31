@@ -46,6 +46,8 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/nas.js': ['nas.js', 'text/javascript; charset=utf-8'],
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
   '/agent-life.js': ['agent-life.js', 'text/javascript; charset=utf-8'],
+  '/machine-telemetry.js': ['machine-telemetry.js', 'text/javascript; charset=utf-8'],
+  '/machine-onboarding.js': ['machine-onboarding.js', 'text/javascript; charset=utf-8'],
   '/machine-overview.js': ['machine-overview.js', 'text/javascript; charset=utf-8'],
   '/machine-overview.css': ['machine-overview.css', 'text/css; charset=utf-8'],
   '/storage-overview.js': ['storage-overview.js', 'text/javascript; charset=utf-8'],
@@ -398,6 +400,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   const server = tls ? createEncrypted(tls, (host) => hostAllowed(host, allowedHosts), handler) : createServer(handler);
   server.once('listening', () => {
     server.once('close', dashboard.start());
+    server.once('close', machines.start());
     server.once('close', snapshots.start(fleet));
     server.once('close', probes.start());
     server.once('close', models.start());

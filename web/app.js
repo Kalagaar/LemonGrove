@@ -349,7 +349,7 @@ function current() {
   const h = location.hash.slice(1);
   return {
     models: h === 'models',
-    setup: session.user?.role === 'admin' && (h === 'setup' || h === 'nas-setup') ? h : '',
+    setup: session.user?.role === 'admin' && (h === 'setup' || h === 'setup-monitor' || h === 'nas-setup') ? h : '',
     infrastructure: session.user?.role === 'admin' && /^(machines|storage|nas(?:\/[\w.-]+)?)$/.test(h) ? h : '',
     backends: /^backends(-|$)/.test(h) && session.user?.role === 'admin',
     settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined,
@@ -376,7 +376,7 @@ function render() {
       updateMachines = undefined;
       if (machines) {
         box.id = 'machine-overview';
-        updateMachines = machineOverview(box, fleet);
+        updateMachines = machineOverview(box, fleet, dialog);
       } else if (infrastructure === 'storage') {
         box.id = 'storage-overview';
         void storageView(box, () => fleet);
@@ -409,12 +409,12 @@ function render() {
   if (shape !== drawn) {
     if (setup) {
       const container = document.createElement('div');
-      container.id = setup;
+      container.id = setup === 'setup-monitor' ? 'setup' : setup;
       $('#main').replaceChildren(container);
       if (setup === 'nas-setup') {
         container.className = 'nas';
         void nasSetup(container);
-      } else void setupView(container);
+      } else void setupView(container, setup === 'setup-monitor');
     } else if (backends) {
       // Give each visit a fresh mount so a late response or poll sees a detached view.
       $('#main').innerHTML = '<div class="head"><h1>Backends</h1></div><div id="backend-manager"></div>';
@@ -436,6 +436,7 @@ async function refresh() {
   const id = ++refreshId;
   if (!fleet || paused) return;
   if (refreshHistory) return refreshHistory();
+  if (updateMachines) return updateMachines.poll();
   const { models, node, settings, backends, setup } = current();
   if (setup || settings || backends || current().infrastructure) return;
   fetching = location.hash;
