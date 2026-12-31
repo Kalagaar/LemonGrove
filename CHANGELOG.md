@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+
+- Fix missing capacity for nested TrueNAS datasets. Query configured dataset IDs and their ancestors for lock checks. Report incomplete coverage without inventing quota values.
+
 ## 0.13.0
 
 - Add an optional administrator portal for the NAS companion. Review mounted model folders, identify NFS and SMB exports, choose a primary cache and set a display name.

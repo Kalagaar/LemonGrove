@@ -79,6 +79,8 @@ test('discovery groups protocols without granting access, preview binds identity
   await assert.rejects(apply(plan));
   obs.datasets = [{ id:'tank/models',locked:true }];
   await assert.rejects(preview());
+  obs.datasets = [{ id:'tank',locked:true }];
+  await assert.rejects(preview());
   obs.datasets = [];
   control.partial = true;
   await assert.rejects(preview());
@@ -98,7 +100,8 @@ test('discovery groups protocols without granting access, preview binds identity
 
 test('TrueNAS JSON-RPC keeps partial evidence and returns only selected labels and host metrics',async t => {
   const calls:string[] = [];
-  let login = true, narrow = false;
+  let login = true, narrow = false, access = false, missing = false;
+  const datasetFilters:unknown[] = [];
   class Socket {
     onopen?:()=>void;
     onmessage?:(event:{ data:string })=>void;
@@ -118,8 +121,16 @@ test('TrueNAS JSON-RPC keeps partial evidence and returns only selected labels a
         'core.subscribe':'sub'
       };
       const emit = (obj:object) => queueMicrotask(() => this.onmessage?.({ data:JSON.stringify({ jsonrpc:'2.0',...obj }) }));
-      if (method === 'pool.dataset.query') assert.deepEqual(params[1].extra,{ flat:true,retrieve_children:false });
-      if (method === 'pool.dataset.query' || (method === 'system.info' && narrow)) emit({ id,error:{ message:'private' } });
+      if (method === 'pool.dataset.query') {
+        assert.deepEqual(params[1].extra,{ flat:true,retrieve_children:false });
+        datasetFilters.push(params[0]);
+        // TrueNAS returns only pool roots without an explicit filter in non-recursive mode.
+        const ids:string[] = params[0][0]?.[2] ?? ['tank'];
+        results[method] = ids.filter(name => !missing || name !== 'tank/models/cache').map(name => ({
+          id:name,locked:name === 'tank/models',used:{ parsed:123 },available:{ parsed:456 },quota:{ rawvalue:'0' }
+        }));
+      }
+      if ((method === 'pool.dataset.query' && !access) || (method === 'system.info' && narrow)) emit({ id,error:{ message:'private' } });
       else emit({ id,result:results[method] });
       if (method === 'core.subscribe') {
         assert.deepEqual(params,['reporting.realtime']);
@@ -133,7 +144,7 @@ test('TrueNAS JSON-RPC keeps partial evidence and returns only selected labels a
   const original = globalThis.WebSocket;
   t.after(() => { globalThis.WebSocket = original; });
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
-  const result = await observe(api,'fixture');
+  const result = await observe(api,'fixture',parseNasConfig(raw).roots);
   assert.deepEqual(result.shares.get('/mnt/tank/models')?.protocols,['NFS','SMB']);
   assert.equal(result.permissions.datasets,false);
   const status = asStatus(parseNasConfig(raw),'Garden','hub',result);
@@ -153,6 +164,25 @@ test('TrueNAS JSON-RPC keeps partial evidence and returns only selected labels a
   assert.equal(limited.system.version,'25.10.1');
   assert.equal(limited.metrics?.rx,10);
   assert.equal(limited.metrics?.tx,2);
+  access = true;
+  datasetFilters.length = 0;
+  const mapped = parseNasConfig({ ...raw,roots:roots.map(r => ({ ...r,dataset:'tank/models/cache' })) });
+  const nested = await observe(api,'fixture',mapped.roots);
+  const dataset = asStatus(mapped,'Garden','hub',nested).datasets[0]!;
+  assert.equal(dataset.used,123);
+  assert.equal(dataset.available,456);
+  assert.equal(dataset.quota,null);
+  assert.equal(nested.permissions.datasets,true);
+  assert.equal(nested.datasets.find(d => d.id === 'tank/models')?.locked,true);
+  assert.deepEqual(datasetFilters,[[['id','in',['tank/models/cache','tank/models','tank']]]]);
+  missing = true;
+  const partial = await observe(api,'fixture',mapped.roots);
+  assert.equal(partial.permissions.datasets,false);
+  assert.equal(asStatus(mapped,'Garden','hub',partial).datasets[0]?.used,null);
+  datasetFilters.length = 0;
+  const unmapped = mapped.roots.map(r => ({ ...r,dataset:undefined,source:undefined }));
+  await observe(api,'fixture',unmapped);
+  assert.deepEqual(datasetFilters,[]);
   login = false;
   calls.length = 0;
   assert.equal((await observe(api,'fixture')).permissions.login,false);

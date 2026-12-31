@@ -72,7 +72,7 @@ export function asStatus(config:Config, name:string, primary:string, obs:Observa
 }
 
 // One bounded JSON-RPC session per sample. No generic RPC bridge or caller-provided methods.
-export function observe(api:TrueNas, secret:string):Promise<Observation> {
+export function observe(api:TrueNas, secret:string, roots:Config['roots'] = []):Promise<Observation> {
   const out = emptyObservation();
   return new Promise(resolve => {
     const socket = new WebSocket(api.endpoint);
@@ -117,6 +117,15 @@ export function observe(api:TrueNas, secret:string):Promise<Observation> {
       if (closed) return;
       out.permissions.login = auth === true;
       if (!out.permissions.login) return finish();
+      // A non-recursive, unfiltered query returns only pool roots. Include parents for lock checks.
+      const datasets = new Set(roots.flatMap(r => r.dataset ? [r.dataset] : []));
+      for (const id of [...datasets]) {
+        let parent = id;
+        while (parent.includes('/')) {
+          parent = parent.slice(0,parent.lastIndexOf('/'));
+          datasets.add(parent);
+        }
+      }
       const queries = [
         ['nfs','sharing.nfs.query',['path','locked','enabled']],
         ['smb','sharing.smb.query',['path','locked','enabled']],
@@ -137,13 +146,20 @@ export function observe(api:TrueNas, secret:string):Promise<Observation> {
           out.system = { hostname,version,uptime_seconds:info.uptime_seconds,cores:info.cores };
         }),
         ...queries.map(async ([key,method,select]) => {
+          if (key === 'datasets' && !datasets.size) return;
+          const filters = key === 'datasets' ? [['id','in',[...datasets].slice(0,256)]] : [];
           const options = key === 'datasets' ? { extra:{ flat:true,retrieve_children:false } } : {};
-          const result = await call(method,[[],{ limit:257,select,...options }]);
+          const result = await call(method,[filters,{ limit:257,select,...options }]);
           if (closed) return;
           out.permissions[key] = Array.isArray(result) && result.length <= 256;
           if (!Array.isArray(result)) return;
           const items = result.slice(0,256).map(row);
-          if (key === 'pools' || key === 'datasets') { out[key] = items; return; }
+          if (key === 'datasets') {
+            out.datasets = items.filter(d => typeof d.id === 'string' && datasets.has(d.id));
+            out.permissions.datasets &&= new Set(out.datasets.map(d => d.id)).size === datasets.size;
+            return;
+          }
+          if (key === 'pools') { out.pools = items; return; }
           for (const item of items) {
             if (!safeSource(item.path) || item.enabled === false) continue;
             const share = out.shares.get(item.path) ?? { protocols:[] as Protocol[],locked:false };
@@ -165,7 +181,7 @@ export function observe(api:TrueNas, secret:string):Promise<Observation> {
   });
 }
 
-export function sampler(api?:TrueNas) {
+export function sampler(api?:TrueNas, roots:Config['roots'] = []) {
   if (!api) return async () => emptyObservation();
   const raw = readFileSync(api.secret,'utf8').trim();
   if (!raw || raw.length > 4096 || /\s/.test(raw) || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw Error('Invalid API configuration');
@@ -173,7 +189,7 @@ export function sampler(api?:TrueNas) {
   return async (force = false) => {
     if (!force && last && Date.now()-last.at >= 0 && Date.now()-last.at < 15000) return last;
     if (force && active) await active;
-    active ??= observe(api,raw).catch(emptyObservation).finally(() => { active = undefined; });
+    active ??= observe(api,raw,roots).catch(emptyObservation).finally(() => { active = undefined; });
     return last = await active;
   };
 }

@@ -79,7 +79,7 @@ function choices(config:Config, report:NasReport, obs:Observation) {
   return shares;
 }
 
-export async function companion(config:Config, sample = sampler(config.truenas), inventory = nasInventory) {
+export async function companion(config:Config, sample = sampler(config.truenas,config.roots), inventory = nasInventory) {
   const portal = config.portal;
   const store = portal && await storage(config);
   const initial = portal?.initial ?? config.roots.map(r => r.rootId);
