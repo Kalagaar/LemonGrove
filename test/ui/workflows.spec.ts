@@ -343,3 +343,101 @@ test.describe('Empty fleet',()=>{
     await expect(page.getByRole('heading',{name:'Monitor only'})).toBeVisible();
   });
 });
+
+test('guided machine setup builds local templates and never submits device or credential data',async({page})=>{
+  const requests:string[]=[];
+  page.on('request',req=>{if(req.postData())requests.push(req.postData()!);});
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Add machine'}).click();
+  const d=page.getByRole('dialog');
+  const step=(name:string)=>d.getByRole('button',{name,exact:true});
+  await d.getByText('New machine',{exact:true}).click();
+  await d.getByLabel('Machine name').fill('Atlas');
+  await d.getByLabel('Machine ID').fill('atlas');
+  await d.getByLabel('Machine type').selectOption('lxc');
+  await step('Register machine').click();
+  await expect(d).toContainText('Prerequisites');
+  await step('Review preflight').click();
+  await expect(d).toContainText('preflight.json');
+  await step('Back').click();
+  await step('Configure agent').click();
+  await expect(d.getByLabel('GPU device')).toHaveCount(0);
+  await d.getByLabel('Network interface').fill('ens1234');
+  await d.getByLabel('Agent UUID').fill('bad-value');
+  await step('Preview files').click();
+  await expect(d.getByRole('alert')).toContainText('UUID');
+  const uuid='c8831551-b27a-4518-8fb2-6af663d59024';
+  await d.getByLabel('Agent UUID').fill(uuid);
+  await step('Preview files').click();
+  const pre=d.locator('pre');
+  const agent=JSON.parse(await pre.first().innerText());
+  expect(agent).toMatchObject({machine:'atlas',scope:'container',interface:'ens1234',agentId:uuid,protocol:2});
+  expect(agent).not.toHaveProperty('device');
+  expect(JSON.parse(await pre.nth(1).innerText())[0].agentId).toBe(uuid);
+  await expect(d).toContainText('preflight');
+  const upload=d.locator('[data-report]');
+  const file=(report:unknown)=>({name:'preflight.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(report))});
+  await upload.setInputFiles(file({machine:'private-field',key:'private-file'}));
+  await expect(d.locator('[data-local]')).toContainText('Choose a preflight JSON');
+  await expect(d).not.toContainText('private-file');
+  const checks=['platform','runtime','config','tls','scope','cpu','ram','gpu','npu','disk','network'].map(id=>({
+    id,state:id==='cpu'?'warn':'pass',observed:'Offline observation',expected:'Local reading',remediation:id==='cpu'?'Check quota':'',
+  }));
+  await upload.setInputFiles(file({checkedAt:Date.now(),checks}));
+  await expect(d.locator('[data-local]')).toContainText('Check quota');
+  expect(requests.join('')).not.toContain('Offline observation');
+  expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
+  await step('Save and exit').click();
+  await page.getByRole('button',{name:'Resume draft'}).click();
+  await expect(d.getByLabel('Network interface')).toHaveValue('ens1234');
+  await expect(d.getByLabel('Agent UUID')).toHaveValue('');
+  expect(requests.join('')).not.toContain('ens1234');
+  expect(requests.join('')).not.toContain(uuid);
+});
+
+test('explicit machine diagnostics distinguish missing telemetry from connection and trust',async({page})=>{
+  const now=Date.now();
+  const pair={node:'@machine',version:'0.16.0',scope:'vm'};
+  const row={id:'unit',name:'Unit',kind:'vm',os:'Linux',parent:'',links:[],pair};
+  const latest={t:now,at:now,source:'agent',scope:'vm',error:null,cpu:null,ramUsed:null};
+  const data={revision:7,rows:[row],instances:[],standalone:{unit:{eligible:true,configured:true,latest}}};
+  const checks=[{id:'connection',state:'pass',observed:'Reachable',expected:'HTTPS',remediation:''},
+    {id:'cpu',state:'warn',observed:'No CPU',expected:'CPU ticks',remediation:'Check the guest quota.'}];
+  const probes:unknown[]=[];
+  await page.route('**/api/settings/machines',route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='list')return route.fulfill({json:data});
+    if(body.action==='telemetry')return route.fulfill({json:{samples:[latest]}});
+    probes.push(body);
+    return route.fulfill({json:{checkedAt:now,checks}});
+  });
+  await page.locator('#tomachines').click();
+  await expect(page.locator('.mt-quality')).toContainText('No metrics');
+  await page.getByRole('button',{name:'Diagnostics'}).click();
+  const d=page.getByRole('dialog');
+  expect(probes).toHaveLength(0);
+  await d.getByRole('button',{name:'Run diagnostics'}).click();
+  await expect(d).toContainText('Check the guest quota.');
+  expect(probes).toEqual([{action:'diagnose',revision:7,id:'unit'}]);
+  await expect(d.getByRole('button',{name:'Confirm pairing'})).toHaveCount(0);
+});
+
+test('suspended machine keeps diagnostics local and cannot be probed',async({page})=>{
+  const pair={node:'@machine',version:'0.15.0',scope:'vm',suspended:true};
+  const row={id:'saved',name:'Saved',kind:'vm',os:'Linux',parent:'',links:[],pair};
+  const data={revision:8,rows:[row],instances:[],standalone:{saved:{eligible:false,configured:true}}};
+  const other:string[]=[];
+  await page.route('**/api/settings/machines',route=>{
+    const {action}=route.request().postDataJSON();
+    if(action==='list')return route.fulfill({json:data});
+    if(action!=='telemetry')other.push(action);
+    return route.fulfill({json:{samples:[]}});
+  });
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Diagnostics'}).click();
+  const d=page.getByRole('dialog');
+  await expect(d).toContainText('Verify & resume');
+  await expect(d.getByRole('button',{name:'Run diagnostics'})).toHaveCount(0);
+  expect(other).toEqual([]);
+});

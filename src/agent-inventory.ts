@@ -1,3 +1,7 @@
+import { X509Certificate } from 'node:crypto';
+import { createSecureContext } from 'node:tls';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import filesystem, { lstat, readFile, readdir, realpath, stat, statfs } from 'node:fs/promises';
 import { createServer } from 'node:https';
@@ -241,10 +245,95 @@ export function telemetryHandler(raw:Request, read=proc, clock=()=>performance.n
   };
 }
 
-// The standalone distribution contains this module only. No operational RPC is linked.
-if (import.meta.main) {
+export type Check={id:string;state:'pass'|'warn'|'fail'|'skip';observed:string;expected:string;remediation:string};
+export function check(id:string,state:Check['state'],observed:string,expected:string,remediation=''):Check {
+  return {id,state,observed,expected,remediation};
+}
+export function sensorChecks(m?:Metrics,local=false):Check[] {
+  const sensors:[string,boolean,string,string][]=[
+    ['cpu',m?.cpu!=null,'CPU utilization','Check CPU counters or the cgroup v2 quota.'],
+    ['ram',m?.ramTotal!=null && m.ramUsed!=null,'Memory usage and limit','Check memory counters and the guest memory limit.'],
+    ['gpu',m?.gpu!=null || m?.gpuUsed!=null,'GPU utilization or memory','Check the selected DRM device and driver.'],
+    ['npu',m?.npu!=null,'NPU utilization','Check the selected accelerator and driver.'],
+    ['disk',m?.diskUsed!=null || m?.read!=null || m?.write!=null,local?'Block device rates':'Filesystem usage or device rates',
+      local?'Check the block device. Offline checks omit filesystem paths.':'Check the selected device or filesystem.'],
+    ['network',m?.rx!=null && m?.tx!=null,'Interface rates','Check the interface in this network namespace.'],
+  ];
+  return sensors.map(([id,available,expected,help])=>!m?check(id,'skip','Not checked',expected):
+    available?check(id,'pass','Available',expected):check(id,'warn','No reading',expected,help));
+}
+
+function listener(raw:Request) {
+  return [raw.ca,raw.cert,raw.key].every(v=>typeof v==='string' && v.trim()) &&
+    (raw.port===undefined || (typeof raw.port==='number' && Number.isInteger(raw.port) && raw.port>=1 && raw.port<=65535)) &&
+    (raw.bind===undefined || (typeof raw.bind==='string' && !!raw.bind.trim()));
+}
+function localTLS(raw:Request):Check {
+  const expected='Valid server key pair and client CA';
   try {
-    if (process.platform !== 'linux' || process.arch !== 'x64' || !process.versions.node.startsWith('24.')) {
+    const ca=readFileSync(raw.ca as string),cert=readFileSync(raw.cert as string),key=readFileSync(raw.key as string);
+    createSecureContext({ca,cert,key});
+    const leaf=new X509Certificate(cert);
+    const roots=ca.toString().match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)?.map(v=>new X509Certificate(v));
+    if (!roots?.length || roots.some(c=>!c.ca) || leaf.ca || !leaf.subjectAltName)
+      return check('tls','fail','Invalid certificate roles or missing SAN',expected,'Use a server leaf with a SAN and dedicated client CA certificates.');
+    const now=Date.now();
+    if ([leaf,...roots].some(c=>c.validFromDate.getTime()>now || c.validToDate.getTime()<=now))
+      return check('tls','fail','Certificate outside validity period',expected,'Check the clock and renew expired certificates.');
+    return check('tls','pass','Local material valid',expected);
+  } catch {
+    return check('tls','fail','Unavailable or mismatched TLS material',expected,'Check local PEM files, service account access and key pairing.');
+  }
+}
+function supportedRuntime() {
+  const [major,minor]=process.versions.node.split('.').map(Number);
+  return major===24 && minor!==undefined && minor>=2;
+}
+
+export async function preflight(raw:Request,read=proc) {
+  const platform=process.platform==='linux' && process.arch==='x64', runtime=supportedRuntime();
+  const checks=[
+    check('platform',platform?'pass':'fail',process.platform+' '+process.arch,'Linux x64',platform?'':'Use a supported Linux x64 machine.'),
+    check('runtime',runtime?'pass':'fail',process.versions.node,'Node.js 24.2+ in 24.x',runtime?'':'Install a supported Node.js 24 release.'),
+  ];
+  let handle:ReturnType<typeof telemetryHandler>|undefined;
+  try {
+    // Validate the full config, then deliberately exclude diskPath. It may be a network mount.
+    telemetryHandler(raw,read);
+    handle=telemetryHandler({...raw,diskPath:undefined},read);
+  } catch { /* Never echo configuration or parser errors. */ }
+  const valid=!!handle && listener(raw);
+  checks.push(check('config',valid?'pass':'fail',valid?'Valid':'Invalid or unreadable','Protocol 2 read-only configuration',
+    valid?'':'Check JSON, machine ID, UUIDv4, scope, listener and TLS fields. Remove grants and unknown fields.'));
+  checks.push(valid?localTLS(raw):check('tls','skip','Not checked','Local TLS material'));
+  const scope=handle?String(raw.scope):'';
+  checks.push(check('scope',!handle?'skip':scope==='unknown'?'warn':'pass',scope||'Not checked','Declared host, VM or container',
+    scope==='unknown'?'Choose the actual scope to enable counters.':scope?'Confirm the service namespace matches the declared scope.':''));
+  let values:Metrics|undefined;
+  if (platform && runtime && valid && handle && scope!=='unknown') {
+    const request={action:'telemetry',machine:raw.machine};
+    try {
+      await handle(request);
+      await delay(1050);
+      values=(await handle(request)).metrics;
+    } catch { values=emptyMetrics(); }
+  }
+  checks.push(...sensorChecks(values,true));
+  return {checkedAt:Date.now(),checks};
+}
+
+// The standalone distribution contains this module only. No operational RPC is linked.
+// Earlier Node versions may support TypeScript but lack import.meta.main.
+const invoked=import.meta.main ?? (!!process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url));
+if (invoked && process.argv[2]==='preflight') {
+  let raw:Request={};
+  try { raw=JSON.parse(readFileSync(process.argv[3]!, 'utf8')); } catch { /* Report a configuration failure. */ }
+  const report=await preflight(raw);
+  console.log(JSON.stringify(report));
+  if (report.checks.some(c=>c.state==='fail')) process.exitCode=1;
+} else if (invoked) {
+  try {
+    if (process.platform !== 'linux' || process.arch !== 'x64' || !supportedRuntime()) {
       throw Error();
     }
     const raw = JSON.parse(readFileSync(process.argv[3]!, 'utf8'));
@@ -252,9 +341,7 @@ if (import.meta.main) {
     if (process.argv[2] === 'inventory') {
       console.log(JSON.stringify(await handle(raw.protocol === 2 ? { machine: raw.machine, action: 'telemetry' } : { node: raw.node, action: 'inventory' })));
     } else if (process.argv[2] === 'serve') {
-      if (![raw.ca, raw.cert, raw.key].every(v => typeof v === 'string' && v.trim()) ||
-          (raw.port !== undefined && (!Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535)) ||
-          (raw.bind !== undefined && (typeof raw.bind !== 'string' || !raw.bind.trim()))) throw Error();
+      if (!listener(raw)) throw Error();
       serve(raw, handle);
     } else throw Error();
   } catch {

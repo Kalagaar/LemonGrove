@@ -25,12 +25,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.15.0-linux-x64.tar
+archive=lemon-grove-agent-0.16.0-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.15.0
-tar --no-same-owner -xf "$archive" -C agent-0.15.0
-(cd agent-0.15.0 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.16.0
+tar --no-same-owner -xf "$archive" -C agent-0.16.0
+(cd agent-0.16.0 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 
@@ -52,6 +52,9 @@ signatures or manage signing keys.
 For a machine without Lemonade or storage use [machine telemetry](machine-telemetry.md).
 The manifest retains protocol 1 as the baseline for archive compatibility. Starting with
 0.15.0 the same inventory-only executable supports a separate protocol 2 configuration.
+From 0.16.0, use the [local preflight](machine-telemetry.md#local-preflight)
+before starting a protocol 2 service. Run it from the verified extracted directory
+as the intended service account. It has no remote RPC equivalent.
 Choose one mode per installation. Do not roll back a machine agent to an inventory-only
 protocol 1 release. The following installation example is for the original node mode.
 

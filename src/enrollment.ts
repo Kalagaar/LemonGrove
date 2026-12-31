@@ -162,10 +162,12 @@ function telemetry(raw:unknown,machine:string,id:string,leaf:X509Certificate):Ev
   if (!current(leaf,now)) return failed('Agent certificate expired or not yet valid');
   if (r.protocol!==2) return failed('Machine telemetry protocol required');
   if (r.machine!==machine || r.agentId!==id) return failed('Agent identity mismatch');
-  if (typeof r.version!=='string' || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(r.version) ||
-      typeof r.scope!=='string' || !['host','vm','container','unknown'].includes(r.scope)) return failed(invalid);
+  if (typeof r.version!=='string' || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(r.version)) return failed(invalid);
+  if (typeof r.scope!=='string' || !['host','vm','container','unknown'].includes(r.scope)) return failed('Invalid telemetry scope');
   if (r.inventoryOnly!==true || r.moves!==false || r.reads!==false || !Array.isArray(r.models) ||
-      r.models.length || Object.keys(r).length!==11) return failed('Inventory-only permissions required');
+      r.models.length || ['grants','downloads','repositories','modelDownloads','modelPlacement'].some(k=>Object.hasOwn(r,k)))
+    return failed('Inventory-only permissions required');
+  if (Object.keys(r).length!==11) return failed(invalid);
   if (typeof r.at!=='number'|| !Number.isSafeInteger(r.at)||now-r.at>90000||r.at-now>30000)
     return failed('Stale telemetry or clock skew');
   const data=r.metrics as Record<string,unknown>;

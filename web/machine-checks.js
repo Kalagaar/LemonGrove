@@ -1,0 +1,106 @@
+// Diagnostics are observations only. Never send local files or use them as a pairing ticket.
+import { icon } from './icons.js';
+
+export const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const esc=escapeText;
+const label={platform:'Linux x64',runtime:'Node.js',config:'Configuration',enrollment:'Enrollment',
+  identity:'Agent identity',connection:'Connection',tls:'Mutual TLS',protocol:'Protocol',grants:'Permissions',
+  time:'Report time',scope:'Measurement scope',trust:'Approved identity',cpu:'CPU',ram:'RAM',gpu:'GPU',
+  npu:'NPU',disk:'Disk',network:'Network'};
+const result={pass:'Passed',fail:'Blocked',warn:'Limited',skip:'Not checked'};
+const localIds=['platform','runtime','config','tls','scope','cpu','ram','gpu','npu','disk','network'];
+const invalid='Choose a preflight JSON report from the machine agent. Keep configuration and certificate files private.';
+
+export function renderChecks(report,local=false){
+  const checks=report?.checks;
+  if(!Number.isSafeInteger(report?.checkedAt)||!Number.isFinite(new Date(report.checkedAt).getTime())||
+    !Array.isArray(checks)||!checks.length||checks.length>24||new Set(checks.map(c=>c?.id)).size!==checks.length||
+    (local&&!localIds.every(id=>checks.some(c=>c?.id===id)))||
+    checks.some(c=>!c||typeof c.id!=='string'||typeof c.state!=='string'||!Object.hasOwn(label,c.id)||!Object.hasOwn(result,c.state)||
+      !['observed','expected','remediation'].every(k=>typeof c[k]==='string'&&c[k].length<=512)))throw Error(invalid);
+  const state=['fail','warn','skip','pass'].find(s=>checks.some(c=>c.state===s));
+  const title={fail:'Action required',warn:'Review limitations',skip:'Some checks unavailable',pass:'Checks passed'}[state];
+  return `<div class="join-result" data-outcome="${state}"><b>${title}</b><span>${local?'Local file':'Console'} · ${esc(new Date(report.checkedAt).toLocaleString())}</span></div>
+    ${checks.map(c=>`<details class="join-check" data-outcome="${c.state}" ${['fail','warn'].includes(c.state)?'open':''}>
+      <summary><b>${label[c.id]}</b><span>${result[c.state]}</span></summary>
+      <p>${esc(c.observed)}</p><p class="sub">Expected · ${esc(c.expected)}</p>
+      ${c.remediation?`<p>${esc(c.remediation)}</p>`:''}</details>`).join('')}`;
+}
+
+export function localInstructions(){
+  return `<p>From the extracted 0.16.0 package, run the local check as the service account.</p>
+    <code>node src/agent.ts preflight /etc/grove/machine.json &gt; preflight.json</code>
+    <label>Review local preflight JSON<input type="file" accept=".json" data-report></label>
+    <p class="sub">Optional. Select only the generated report. This file stays in the browser. Results are advisory and cannot authorize pairing.</p>
+    <div data-local role="status"></div>`;
+}
+
+export function localReport(root) {
+  const field=root.querySelector('[data-report]'),out=root.querySelector('[data-local]');
+  field.onchange=async()=>{
+    const file=field.files[0];
+    out.replaceChildren();
+    if(!file)return;
+    try{
+      if(file.size>32768)throw Error();
+      const data=JSON.parse(await file.text());
+      if(field.files[0]===file)out.innerHTML=renderChecks(data,true);
+    }catch{if(field.files[0]===file)out.textContent=invalid;}
+  };
+}
+
+export const scopeFor=kind=>kind==='bare-metal'?'host':kind==='vm'?'vm':'container';
+export function steps(n){
+  const titles=['Machine','Prerequisites','Configuration','Identity','Telemetry'];
+  return `<ol class="join-progress" aria-label="Connection steps">${titles.map((name,i)=>
+    `<li class="${i+1<n?'complete':''}" ${i+1===n?'aria-current="step"':''}><span>${i+1}</span>${name}</li>`).join('')}</ol>`;
+}
+export function summary(machine){
+  const scope=scopeFor(machine.kind);
+  const note={host:'Host counters only. Keep guest totals separate.',vm:'Only the resources allocated to this guest.',
+    container:'Use a dedicated namespace and finite cgroup v2 limits. Host accelerators and disk rates are excluded.'};
+  return `<aside class="join-summary"><div>${icon(machine.kind)}<b>${esc(machine.name)}</b></div>
+    <p>${esc(machine.id)} · ${esc(machine.os)} · ${scope}</p><p class="sub">${note[scope]}</p>
+    <div>${icon('key')}<b>Read-only telemetry</b></div>
+    <p class="sub">No model access, commands or storage permissions.</p></aside>`;
+}
+
+export function configuration(machine,values){
+  const input=(key,title,hint='')=>`<label>${title}<input autocomplete="off" name="${key}" maxlength="${key==='diskPath'?256:64}" value="${esc(values[key])}" placeholder="${hint}"></label>`;
+  return `<p>Use a unique UUIDv4 per installation. Keep the existing UUID when adopting an agent.</p>
+    <div class="join-config">${input('agentId','Agent UUID')}
+    ${input('interface','Network interface','eth0')}${input('diskPath','Filesystem directory','/data')}
+    ${scopeFor(machine.kind)==='container'?'':input('device','Block device','vda')+input('gpu','GPU device','card0')+input('npu','NPU device','accel0')}</div>
+    <p class="sub">All sensors are optional. Use names from this machine. Check the mount separately and omit shared network interfaces. Disk rates use a block device, independently of the directory.</p>
+    <div data-preview></div>`;
+}
+
+export function templates(machine,registry,fields){
+  const {agentId,device,diskPath,gpu,npu}=fields;
+  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(agentId))
+    throw Error('Enter a lowercase UUIDv4 for this agent.');
+  if(registry.rows.some(r=>r.id!==machine.id && r.pair?.agentId===agentId)||
+     Object.entries(registry.standalone??{}).some(([id,info])=>id!==machine.id&&info?.agentId===agentId))
+    throw Error('Duplicate UUID. Give the clone its own UUID, key and certificate.');
+  const configured=registry.standalone?.[machine.id]?.agentId;
+  if(configured&&configured!==agentId)throw Error('UUID differs from enrollment. Check the existing identity first.');
+  if([device,fields.interface].some(n=>n&&!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(n))||
+    (gpu&&!/^card\d{1,4}$/.test(gpu))||(npu&&!/^accel\d{1,4}$/.test(npu)))
+    throw Error('Use a device name such as vda, eth0, card0 or accel0.');
+  if(diskPath&&diskPath!=='/'&&(!diskPath.startsWith('/')||diskPath.slice(1).split('/').some(s=>!s||s==='.'||s==='..')))
+    throw Error('Use a canonical absolute directory without relative segments.');
+  const common={machine:machine.id,agentId};
+  const agent={protocol:2,...common,scope:scopeFor(machine.kind),bind:'192.0.2.10',port:9443,
+    ca:'/etc/grove/console-ca.pem',cert:'/etc/grove/agent.pem',key:'/etc/grove/agent.key'};
+  for(const key of ['interface','diskPath','device','gpu','npu'])if(fields[key])agent[key]=fields[key];
+  const entry={...common,endpoint:'https://192.0.2.10:9443',ca:'/etc/grove/agent-ca.pem',
+    cert:'/etc/grove/console.pem',key:'/etc/grove/console.key'};
+  const json=data=>`<pre>${esc(JSON.stringify(data,null,2))}</pre>`;
+  return `<p class="warn">Templates only. Replace the example address and paths locally. Use a matching certificate SAN and allow only the console.</p>
+    <h3>1 · Agent</h3><p>Save as <code>/etc/grove/machine.json</code> on the machine. Keep keys outside the package.</p>${json(agent)}
+    ${localInstructions()}
+    <p>Resolve blocking checks, then start the agent under its dedicated account.</p>
+    <code>node src/agent.ts serve /etc/grove/machine.json</code>
+    <h3>2 · Console</h3><p>Append only this entry to the private <code>LEMON_GROVE_ENROLLMENT</code> array. Keep other entries.</p>
+    ${json([entry])}<p>Restart the console after changing the file. Reopen Machines and choose Connect agent.</p>`;
+}

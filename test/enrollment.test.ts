@@ -234,6 +234,9 @@ test('machine-only mTLS binds the provisioned UUID and rejects extra rights, inv
   const request=(action:string,revision:number,data:Record<string,unknown>={})=>
     registry.request({action,revision,id:machine,node:candidate.node,...data},'session','admin');
   await request('add',0,{name:'Guest',kind:'vm',os:'Linux',links:[]});
+  const diagnostic=await registry.request({action:'diagnose',id:machine,revision:1},'session','admin');
+  assert('checks' in diagnostic && diagnostic.checks.some(c=>c.id==='tls' && c.state==='pass'));
+  assert.equal(store.setting('machineLatest:'+machine),null);
   const check=await request('verify',1);
   assert('ticket' in check);
   const paired=await request('confirm',1,{ticket:check.ticket,inventoryOnly:true});

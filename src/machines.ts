@@ -1,3 +1,4 @@
+import { diagnostics } from './agent-diagnostics.ts';
 import { randomUUID } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectAgent, type Binding } from './agent-client.ts';
@@ -26,6 +27,9 @@ function requireRow(rows: Machine[], id: unknown) {
   const row = rows.find(m => m.id === id);
   if (!row) throw new Refused('Select a registered machine');
   return row;
+}
+function machineScope(row:Machine) {
+  return row.kind==='bare-metal'?'host':row.kind==='vm'?'vm':'container';
 }
 function current(n: NodeCollector, link: Link) {
   return !n.retired && n.state.id === link.node && n.endpointId === link.endpoint;
@@ -76,15 +80,18 @@ export class Machines {
 
   #read(): Registry { return this.#fleet.store.setting<Registry>(key) ?? {revision:0, rows:[]}; }
 
-  #standalone(row: Machine) {
-    const pair=row.pair, configured=this.#candidates.some(c=>c.node===standaloneNode && c.machine===row.id);
+  #standalone(row: Machine,rows:Machine[]) {
+    const pair=row.pair, candidate=this.#candidates.find(c=>c.node===standaloneNode && c.machine===row.id);
+    const agentId=candidate?.agentId??null;
+    const duplicate=!!agentId && rows.some(r=>r.id!==row.id && r.pair?.agentId===agentId);
     let reason:string|null=null;
     try {
       this.#target(row,standaloneNode);
-      if (pair?.suspended) reason='Agent suspended';
+      if (duplicate) reason='Agent identity already paired';
+      else if (pair?.suspended) reason='Agent suspended';
       else if (pair && this.#log.blocked(pair.fingerprint)) reason='Certificate revocation recorded';
     } catch (e) { reason=e instanceof Refused?e.message:'Agent unavailable'; }
-    return {configured,eligible:!reason,reason,latest:pair?.node===standaloneNode?latest(this.#fleet.store,row.id):null};
+    return {configured:!!candidate,agentId,duplicate,eligible:!reason,reason,latest:pair?.node===standaloneNode?latest(this.#fleet.store,row.id):null};
   }
 
   start() {
@@ -102,7 +109,7 @@ export class Machines {
 
   async poll(active=()=>true) {
     const {revision,rows}=this.#read();
-    const queue=rows.filter(row=>row.pair?.node===standaloneNode && this.#standalone(row).eligible);
+    const queue=rows.filter(row=>row.pair?.node===standaloneNode && this.#standalone(row,rows).eligible);
     const authorized=()=>active() && !this.#fleet.stopping;
     const worker=async()=>{
       while (queue.length && authorized()) {
@@ -133,7 +140,7 @@ export class Machines {
       try {target=this.#target(r,r.pair!.node).candidate;} catch { /* detached or protected */ }
       return [r.id,this.#log.status(r.id,r.pair!,target)];
     }));
-    const standalone=Object.fromEntries(rows.map(row=>[row.id,this.#standalone(row)]));
+    const standalone=Object.fromEntries(rows.map(row=>[row.id,this.#standalone(row,rows)]));
     return {revision,rows,instances,changes,status,standalone,packages:this.#packages.map(metadata)};
   }
 
@@ -234,6 +241,22 @@ export class Machines {
     const row = requireRow(state.rows,input.id);
     const action=input.action, pair=row.pair, log=this.#log;
     const store=this.#fleet.store;
+    if (action==='diagnose') {
+      if (Object.keys(input).some(k=>!['action','id','revision'].includes(k))) throw new Refused('Invalid diagnostic request');
+      const status=this.#standalone(row,state.rows);
+      if (status.reason) return diagnostics(status.reason,status.duplicate);
+      const {candidate}=this.#target(row,standaloneNode);
+      return this.#exclusive(standaloneNode+':'+row.id,async()=>{
+        const result=await candidate.verify().catch(()=>({ok:false as const,reason:'Agent unavailable'}));
+        if (!authorized() || this.#fleet.stopping || this.#read().revision!==state.revision ||
+            this.#standalone(row,state.rows).reason) throw new Refused('Machine or session changed. Check again');
+        return diagnostics(null,false,result,{
+          pair,agentId:candidate.agentId!,scope:machineScope(row),last:lastObservation(store,row.id),
+          blocked:result.ok && !!log.blocked(result.fingerprint),
+          reused:result.ok && state.rows.some(r=>r!==row && r.pair?.fingerprint===result.fingerprint),
+        });
+      });
+    }
     if (action==='telemetry') return pair?.node===standaloneNode ? history(store,row.id) : {intervalMs,samples:[]};
     if (action==='history') return {events:log.entries(row.id)};
     if (action==='remove') {
@@ -298,7 +321,7 @@ export class Machines {
         if (!result.ok) throw new Refused(result.reason);
         checkProof(result);
         if (standalone) {
-          const scope=row.kind==='bare-metal'?'host':row.kind==='vm'?'vm':'container';
+          const scope=machineScope(row);
           if (result.protocol!==2 || !result.metrics || !result.agentId || result.agentId!==candidate.agentId ||
               (pair && pair.agentId!==result.agentId) || state.rows.some(r=>r!==row && r.pair?.agentId===result.agentId))
             throw new Refused('Agent identity mismatch');

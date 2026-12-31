@@ -191,6 +191,7 @@ export function machineOverview(container,fleet,dialog) {
         const controls=add(bar,'div','acts');
         const command=(name,fn)=>{add(controls,'button','btn',name).onclick=fn;};
         if(!machine.pair && machine.os==='Linux' && !machine.links.some(l=>instances.get(l.node)?.reserved||instances.get(l.node)?.production)) command('Connect agent',()=>open('pair',machine));
+        if(machine.pair?.node==='@machine')command('Diagnostics',()=>open('diagnostics',machine));
         if(!machine.pair||machine.pair.node==='@machine')command('Link Lemonade',()=>open('link',machine));
         if(machine.pair?.node==='@machine'){
           c.panel=add(c.card,'div','mt-panel');

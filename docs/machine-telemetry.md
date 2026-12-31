@@ -39,13 +39,39 @@ Example private agent configuration with illustrative values only
 }
 ```
 
-From the **extracted package** run the local check and then start the listener.
-In a source checkout the corresponding file is `src/agent-inventory.ts`.
+## Local preflight
+
+From the verified **extracted package** run the following command as the service
+account. In a source checkout use `src/agent-inventory.ts`. Keep the configuration
+and PEM files on local storage.
 
 ```sh
-node src/agent.ts inventory /etc/grove/machine.json
+node src/agent.ts preflight /etc/grove/machine.json
+```
+
+This protocol 2 command prints a JSON report with `checkedAt` in epoch milliseconds
+and a list of `checks`. Each check gives an ID, state, observation, expectation and
+remediation. A failure exits with status 1. Warnings and skipped checks alone exit
+with status 0. A runtime unable to load TypeScript may fail before producing JSON.
+Review the report locally. Never paste configuration, credentials or inventory into
+the console. The report cannot approve an agent.
+
+The command checks Linux x64, Node 24.2+ in 24.x, configuration shape, local PEM
+material, key pairing, certificate dates, server SAN presence and client CA roles.
+It does not start a listener, perform DNS lookup or contact another service. It
+cannot establish endpoint reachability, verify the remote trust chain or prove
+the declared namespace. It samples local counters twice about one second apart.
+The disk check uses block counters only and deliberately avoids `diskPath`, which
+could refer to a remote filesystem. Missing optional sensors produce warnings.
+Unknown scope suppresses all readings.
+
+After resolving blocking issues, start the listener separately.
+
+```sh
 node src/agent.ts serve /etc/grove/machine.json
 ```
+
+## Console diagnostics and approval
 
 Do not add node, model, inventory root or operational permission fields.
 On the console add an entry to the private JSON array named by
@@ -64,6 +90,19 @@ without a path, credentials or query. Restart the console to load the file and T
   }
 ]
 ```
+
+The administrator can check whether an enrollment exists and compare its UUID
+with existing pairs without contacting an agent. The console rejects duplicate UUIDs
+in the configuration file at startup. Resolve conflicts before restarting.
+
+Run diagnostics explicitly to make one read-only request to the configured endpoint.
+An unavailable stage stays unchecked. A failed stage includes a recovery action.
+A disconnected service may prevent a more specific TLS or protocol diagnosis.
+Suspension, recorded revocation, protected instances and static bindings prevent
+this request. A successful response for an unpaired machine still requires review.
+Diagnostics issue no approval, write no sample or audit entry, and do not start a
+polling job. For an approved agent they leave the existing schedule and trust intact.
+Like other telemetry requests, a check may advance the agent's in-memory rate baseline.
 
 Verify from the machine registry. Compare the ID, UUID, scope, version and SHA-256
 server leaf fingerprint through an independent channel. Confirm read-only access

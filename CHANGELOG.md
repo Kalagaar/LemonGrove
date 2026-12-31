@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0
+
+- Guide Linux machine onboarding with scoped sensor choices, private configuration templates and resumable page-local drafts.
+- Check the standalone agent locally with the packaged preflight command. Review the report in the browser without uploading it.
+- Run one-time diagnostics on configured machine agents without approving a pairing or recording a sample.
+- Separate connection, identity and measurement quality in Machines. Flag duplicate UUIDs before collecting data.
+- Keep existing inventory agents, storage permissions and SQLite schema 6 unchanged.
+
 ## 0.15.0
 
 - Add first-run instructions and simulated screenshots for Fleet, machine telemetry, setup and model loading. Move detailed configuration to the [operator guide](docs/guide.md).

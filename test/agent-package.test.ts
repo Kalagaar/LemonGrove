@@ -130,3 +130,38 @@ test('manual rollback requires a strictly older compatible archive and an indepe
   writeFileSync(file,Buffer.alloc(1048577));
   reject(old.sha256);
 });
+
+test('packaged offline preflight validates TLS and config without disclosing paths or opening a listener',
+  {skip:process.platform!=='linux'||process.arch!=='x64'},t=>{
+    const cwd=folder(t), p=agentPackage();
+    writeFileSync(join(cwd,p.filename),p.bytes);
+    execFileSync('tar',['-xf',p.filename],{cwd,stdio:'ignore'});
+    const cert=join(cwd,'test.crt'),key=join(cwd,'test.key'),ca=join(cwd,'test.ca');
+    execFileSync('openssl',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes',
+      '-days','2','-keyout',join(cwd,'ca.key'),'-out',ca,'-subj','/CN=private-ca','-addext','basicConstraints=critical,CA:TRUE'],
+      {cwd,stdio:'ignore'});
+    execFileSync('openssl',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes',
+      '-days','2','-keyout',key,'-out',cert,'-subj','/CN=private-test','-addext','basicConstraints=critical,CA:FALSE','-addext','subjectAltName=DNS:example.invalid'],
+      {cwd,stdio:'ignore'});
+    const config={protocol:2,machine:'guest',scope:'unknown',agentId:'1c810765-85d5-45a8-8462-d1dced91b45a',ca,cert,key};
+    function run(patch:object,status:number) {
+      writeFileSync(join(cwd,'agent.json'),JSON.stringify({...config,...patch}));
+      const file=join(cwd,'report.json'),fd=openSync(file,'w');
+      try {
+        const output=spawnSync(process.execPath,['src/agent.ts','preflight','agent.json'],{cwd,timeout:6000,stdio:['ignore',fd,fd]});
+        assert.ifError(output.error);
+        assert.equal(output.status,status);
+      } finally { closeSync(fd); }
+      const text=readFileSync(file,'utf8');
+      assert.doesNotMatch(text,/private-test|test.key|test.crt|BEGIN |grove-package|1c810765/);
+      const data=JSON.parse(text);
+      assert(Number.isSafeInteger(data.checkedAt));
+      return Object.fromEntries(data.checks.map((c:{id:string;state:string})=>[c.id,c.state]));
+    }
+    const result=run({},0);
+    assert.equal(result.scope,'warn');
+    assert.equal(result.tls,'pass');
+    assert.equal(run({key:cert},1).tls,'fail');
+    assert.equal(run({moves:true},1).config,'fail');
+    assert.equal(run({protocol:1},1).config,'fail');
+  });

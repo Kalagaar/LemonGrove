@@ -244,7 +244,21 @@ Administrator access is required. All registry paths are private descriptive lab
 Administrator-only `POST /api/settings/machines` also accepts the following JSON actions.
 Use `list` to obtain the registry revision, eligible instances, package metadata and
 per-machine status. Pass the current `revision`, registered `id` and linked `node`
-on subsequent requests. All certificate fingerprints are SHA-256 of DER certificates.
+on subsequent requests unless specified below. All certificate fingerprints are SHA-256 of DER certificates.
+
+For standalone machine agents, `list` also reports the configured UUID or null as
+`standalone[id].agentId` and flags UUID conflicts with another pairing via `duplicate`.
+Reading the list does not contact an agent.
+
+Send exactly `{"action":"diagnose","id":"guest-01","revision":2}` for an explicit
+read-only check of the registered enrollment. Omit `node`. The console checks
+eligibility before making at most one authenticated request. The response includes
+`checkedAt` in epoch milliseconds and an ordered `checks` array. Each check has
+`id`, `state` (`pass`, `warn`, `fail` or `skip`), `observed`, `expected` and `remediation`.
+A skipped stage has no evidence. Inspect individual checks even when HTTP succeeds.
+No history entry, review ticket or approval is issued. An agent may advance its
+volatile counter baseline when queried. Use the existing verify and confirm steps
+for pairing. See [machine telemetry](machine-telemetry.md) for the offline procedure.
 
 | Action | Additional input and result |
 | --- | --- |

@@ -47,6 +47,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
   '/agent-life.js': ['agent-life.js', 'text/javascript; charset=utf-8'],
   '/machine-telemetry.js': ['machine-telemetry.js', 'text/javascript; charset=utf-8'],
+  '/machine-checks.js': ['machine-checks.js', 'text/javascript; charset=utf-8'],
   '/machine-onboarding.js': ['machine-onboarding.js', 'text/javascript; charset=utf-8'],
   '/machine-overview.js': ['machine-overview.js', 'text/javascript; charset=utf-8'],
   '/machine-overview.css': ['machine-overview.css', 'text/css; charset=utf-8'],

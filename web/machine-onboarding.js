@@ -2,7 +2,7 @@ import { download } from './agent-life.js';
 import { icon } from './icons.js';
 import { send } from './login.js';
 
-const esc=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+import { configuration, escapeText as esc, localInstructions, localReport, renderChecks, steps, summary, templates } from './machine-checks.js';
 const request=body=>send('POST','api/settings/machines',body);
 const button=(key,title,primary=false)=>`<button type="button" class="btn${primary?' main':''}" data-step="${key}">${title}</button>`;
 const option=(id,label,selected)=>`<option value="${esc(id)}" ${id===selected?'selected':''}>${esc(label)}</option>`;
@@ -24,6 +24,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   function page(title,body,controls) {
     box.innerHTML=`<h2 tabindex="-1" id="join-heading">${esc(title)}</h2>${body}
       <p class="bad" role="alert"></p><div class="acts">${controls}</div>`;
+    d.scrollTop=0;
     get('h2').focus();
     if(action('cancel')) action('cancel').onclick=()=>d.close();
     for(const a of box.querySelectorAll('a')) a.onclick=()=>d.close();
@@ -49,7 +50,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   function identity(values){
     const hosts=registry.rows.filter(m=>m.kind==='bare-metal');
     const adopt=values.path==='existing';
-    page(adopt?'Adopt agent':'New machine',`<p class="sub">1 · Identity. Registration saves metadata only. Pairing is a separate decision.</p>
+    page(adopt?'Adopt agent':'New machine',steps(1)+`<p class="sub"> Registration saves metadata only. Pairing is a separate decision.</p>
       <form class="fields">
         <label>Machine name<input name="name" required maxlength="64" value="${esc(values.name)}"></label>
         <label>Machine ID<input name="id" required maxlength="64" value="${esc(values.id)}">
@@ -79,27 +80,102 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   }
   function prepare(adopt=true){
     const info=registry.standalone?.[machine.id];
-    const available=machine.os==='Linux'&&info?.configured&&info.eligible;
-    const pkg=machine.os==='Linux'&&registry.packages?.[0];
-    const platform=machine.os==='Linux'?'Use Node.js 24 on Linux x64. Check the architecture before installing. ARM is not supported by this package.':
-      'Standalone telemetry currently requires Linux x64. You can register this machine and monitor Lemonade separately.';
-    page('Connect agent · '+machine.name,`<p class="sub">2 · ${adopt?'Check the installed agent':'Manual installation'} · ${esc(machine.os)} · ${esc(kinds[machine.kind])}</p>
-      ${machine.os==='Linux'?`<ol><li>${platform}</li>
-      <li>Use protocol 2, machine ID <b>${esc(machine.id)}</b> and a unique agent UUID. Match the scope to the host or guest.</li>
-      <li>Configure mutual TLS and the matching entry in <code>LEMON_GROVE_ENROLLMENT</code> outside this browser. Restart the console after changing that file.</li></ol>
-      ${pkg?`<details><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
-      ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}
-      <p class="sub">Check the digest independently before installation.</p></details>`:''}
-      <p class="sub">See docs/machine-telemetry.md. No Lemonade server, model directory or write access required.</p>
-      ${available?'':`<p class="warn">${info?.configured?esc(info.reason||'Check eligibility in Settings.'):
-        'No enrollment for this ID. Finish later and return to Machines after provisioning.'}</p>`}`:`<p>${platform}</p>`}`,
-      button('cancel','Finish later')+(available?button('verify','Verify agent',true):''));
+    const linux=machine.os==='Linux';
+    const available=linux&&info?.configured&&info.eligible&&!info.duplicate;
+    const pkg=linux&&registry.packages?.[0];
+    const issue=info?.duplicate?'Duplicate UUID. Check cloned installations.':info?.configured?
+      info.reason||'Check eligibility in Settings.':'No enrollment for this ID. Return here after provisioning.';
+    page('Connect agent · '+machine.name,steps(2)+`<div class="join-layout"><div>
+      <h3>${adopt?'Check the installed agent':'Manual installation'}</h3>
+      ${linux?`<ol class="join-list">
+        <li>Use Linux x64 and Node.js 24.2 or newer in the 24 series.</li>
+        <li>${adopt?'Check the installed package and service account. Keep the existing UUID.':'Verify the package digest independently and install with an unprivileged account.'}</li>
+        <li>Configure protocol 2, a unique agent UUID and mutual TLS. Use the local preflight with the 0.16.0 package.</li>
+      </ol>
+      ${pkg?`<details class="join-package"><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
+      ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}</details>`:''}
+      ${button('report','Review preflight')}
+      <p class="${available?'sub':'warn'}">${available?'Enrollment found. Run a one-time check or verify the existing agent.':esc(issue)}</p>`:
+      '<p>The standalone agent currently requires Linux x64. You can still link a Lemonade service.</p>'}
+      </div>${summary(machine)}</div>`,
+      button('cancel','Finish later')+(linux?button('config','Configure agent',!available):'')+
+      (available?button('diagnose','Diagnostics')+button('verify','Verify agent',true):''));
     if(action('download'))action('download').onclick=()=>run(async()=>{
       await download({id:machine.id,revision:registry.revision,node:standalone},pkg);
       action('download').textContent='Digest checked · Download again';
     });
-    if(available) action('verify').onclick=()=>run(async()=>{
+    if(linux){
+      action('config').onclick=()=>configure({});
+      action('report').onclick=()=>{
+        page('Local preflight · '+machine.name,steps(2)+localInstructions(),
+          button('cancel','Finish later')+button('back','Back',true));
+        localReport(box);
+        action('back').onclick=()=>prepare(adopt);
+      };
+    }
+    if(available){
+      action('diagnose').onclick=diagnostics;
+      action('verify').onclick=verify;
+    }
+  }
+
+  function configure(saved){
+    const configured=registry.standalone?.[machine.id]?.agentId;
+    page('Configure agent · '+machine.name,steps(3)+configuration(machine,{...saved,agentId:configured}),
+      button('back','Back')+button('exit','Save and exit')+
+      (!configured&&globalThis.crypto?.randomUUID?button('generate','Generate UUID'):'')+button('preview','Preview files',true));
+    const fields=()=>Object.fromEntries([...box.querySelectorAll('input[name]')].map(f=>[f.name,f.value.trim()]));
+    const out=get('[data-preview]');
+    function clear(){out.replaceChildren();get('[role=alert]').textContent='';}
+    for(const f of box.querySelectorAll('input[name]'))f.oninput=clear;
+    if(configured)get('[name=agentId]').readOnly=true;
+    if(action('generate'))action('generate').onclick=()=>{
+      clear();get('[name=agentId]').value=crypto.randomUUID();
+    };
+    action('back').onclick=()=>prepare();
+    action('exit').onclick=()=>{
+      const values=fields();
+      delete values.agentId;
+      draft={path:'config',id:machine.id,revision:registry.revision,values};
+      d.close();done(registry,machine.id,'Sensor choices saved until reload. Enter any unregistered UUID again.');
+    };
+    action('preview').onclick=()=>{
+      clear();
+      try{
+        out.innerHTML=templates(machine,registry,fields())+button('return','Return to prerequisites');
+        localReport(out);
+        action('return').onclick=()=>prepare();
+        out.scrollIntoView({block:'start'});
+      }catch(error){get('[role=alert]').textContent=error.message;}
+    };
+  }
+
+  function diagnostics(){
+    const paired=machine.pair?.node===standalone;
+    const info=registry.standalone?.[machine.id];
+    const allowed=!machine.pair?.suspended&&info?.configured&&info.eligible&&!info.duplicate;
+    page('Diagnostics · '+machine.name,`<p>Check this agent once using the configured enrollment. No changes to trust, polling or history.</p>
+      ${allowed?'':`<p class="warn">${machine.pair?.suspended?'Collection suspended. Check certificate revocation and use Verify & resume in Settings.':esc(info?.reason||'Review enrollment and identity in Settings.')}</p>`}
+      <div role="status" data-checks></div>`,
+      button('cancel','Close')+(!paired?button('back','Back'):'<a class="btn" href="#settings-machines">Manage agent</a>')+
+      (allowed?button('diagnose','Run diagnostics',true):''));
+    if(!paired)action('back').onclick=()=>prepare();
+    if(allowed)action('diagnose').onclick=()=>run(async()=>{
+      const out=get('[data-checks]');
+      out.replaceChildren();
+      get('[role=alert]').textContent='';
+      action('diagnose').textContent='Checking…';
+      try{
+        const report=await request({action:'diagnose',id:machine.id,revision:registry.revision});
+        out.innerHTML=renderChecks(report);
+      }finally{action('diagnose').textContent='Run diagnostics';}
+    });
+  }
+
+  function verify(){
+    void run(async()=>{
       action('verify').textContent='Checking…';
+      get('[role=alert]').textContent='';
       try {
         const check=await request({action:'verify',revision:registry.revision,id:machine.id,node:standalone});
         review(check);
@@ -108,10 +184,11 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   }
   function review({proof,ticket,until}){
     if(proof.protocol!==2||!proof.fingerprint||!proof.agentId||!ticket)throw Error('Check the machine agent protocol and identity.');
-    page('Review identity',`<p class="sub">3 · ${esc(machine.name)} · ${esc(machine.id)}</p>
+    page('Review identity',steps(4)+`<p class="sub"> ${esc(machine.name)} · ${esc(machine.id)}</p>
       <dl class="mc-facts">${[['Agent UUID',proof.agentId],['Version',proof.version],['Scope',proof.scope],
         ['Certificate expiry',date(proof.expires)],['Certificate SHA-256',proof.fingerprint],
         ['Client SHA-256',proof.clientFingerprint||'Unknown']].map(([key,v])=>`<div><dt>${key}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      ${proof.scope==='unknown'?'<p class="warn">Unknown scope. The agent cannot report any machine metrics.</p>':''}
       <p>Confirm by ${esc(date(until))}. The console checks again before collecting telemetry.</p>
       <label class="inline"><input type="checkbox"> I checked the fingerprint independently and approve read-only telemetry.</label>`,
       button('cancel','Cancel')+button('back','Back')+button('confirm','Confirm pairing',true));
@@ -122,7 +199,8 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     accept.onclick=()=>run(async()=>{
       try {
         const next=await request({action:'confirm',revision:registry.revision,id:machine.id,node:standalone,ticket,inventoryOnly:true});
-        d.close();done(next,machine.id,'Read-only machine telemetry paired.');
+        if(draft?.id===machine.id)draft=undefined;
+        d.close();done(next,machine.id,'Machine paired. Allow two readings about 30 seconds apart for rates.');
       } catch(error) {prepare();throw error;}
     });
   }
@@ -140,7 +218,15 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       d.close();done(result,id,'Lemonade linked. Agent permissions unchanged.');
     });
   }
-  if(mode==='pair') prepare();
+  if(mode==='diagnostics') diagnostics();
+  else if(mode==='resume'&&draft?.path==='config'){
+    machine=registry.rows.find(row=>row.id===draft.id);
+    if(!machine||machine.pair||registry.revision!==draft.revision){
+      draft=undefined;
+      d.close();done(registry,null,'Registration changed. Reopen the current machine to continue.');
+    }else configure(draft.values);
+  }
+  else if(mode==='pair') prepare();
   else if(mode==='link') link();
   else if(mode==='resume'&&draft) identity(draft);
   else choose();

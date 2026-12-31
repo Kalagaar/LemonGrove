@@ -247,3 +247,123 @@ test('restoring a snapshot preserves samples but requires explicit verified resu
     assert('rows' in resumed&&!resumed.rows[0]?.pair?.suspended);
   } finally {copy.close();}
 });
+
+test('one-shot diagnostics are admin-only, keep reviews and never change trust, history or samples',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,proof,series,calls,api}=fixture(store);
+  await run(add);
+  const input={action:'diagnose',revision:1,id:machine};
+  const list=await run({action:'list'});
+  assert('standalone' in list && list.standalone[machine]?.agentId===agentId);
+  await assert.rejects(run(input,()=>false),/session/);
+  await assert.rejects(run({...input,endpoint:'https://example.invalid'}));
+  assert.equal(calls(),0);
+  const data=await run(input);
+  assert('checks' in data && data.checks.some(c=>c.id==='trust' && c.state==='warn'));
+  await api.poll();
+  assert.equal(calls(),1);
+  assert.deepEqual(await run({action:'list'}),list);
+  const review=await run(req('verify',1));
+  assert('ticket' in review);
+  await run(input);
+  await run({...req('confirm',1),ticket:review.ticket,inventoryOnly:true});
+  input.revision=2;
+  const before=await run({action:'list'}), history=await run(req('history',2));
+  const replay=await run(input);
+  assert('checks' in replay && replay.checks.some(c=>c.id==='time' && c.state==='fail'));
+  proof.at+=1000;
+  const ok=await run(input);
+  assert('checks' in ok && ok.checks.some(c=>c.id==='trust' && c.state==='pass'));
+  assert(ok.checks.some(c=>c.id==='cpu' && c.state==='pass'));
+  assert(ok.checks.some(c=>c.id==='ram' && c.state==='warn'));
+  proof.version='1.0.0';
+  const drift=await run(input);
+  assert('checks' in drift && drift.checks.some(c=>c.id==='trust' && c.state==='fail'));
+  assert(drift.checks.some(c=>c.id==='cpu' && c.state==='skip'));
+  assert.deepEqual(await run({action:'list'}),before);
+  assert.deepEqual(await run(req('history',2)),history);
+  assert.equal((await series(2)).length,1);
+  await run(req('suspend',2));
+  const count=calls();
+  const suspended=await run({...input,revision:3});
+  assert('checks' in suspended && suspended.checks.some(c=>c.state==='fail'));
+  assert.equal(calls(),count);
+});
+
+test('diagnostic failures are staged and sanitized, including concurrent authorization changes',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,candidate,proof}=fixture(store);
+  await run(add);
+  const input={action:'diagnose',revision:1,id:machine};
+  for (const [reason,id] of [['Agent certificate name mismatch','tls'],['Agent unavailable','connection'],
+      ['Inventory-only permissions required','grants'],['Machine telemetry protocol required','protocol'],
+      ['Stale telemetry or clock skew','time'],['Agent identity mismatch','identity'],['/private-file','connection']] as const) {
+    candidate.verify=async()=>({ok:false,reason});
+    const result=await run(input);
+    assert('checks' in result && result.checks.some(c=>c.id===id && c.state==='fail' && c.remediation));
+    assert(!JSON.stringify(result).includes('private-file'));
+  }
+  candidate.verify=async()=>({...proof,scope:'host'});
+  const mismatch=await run(input);
+  assert('checks' in mismatch && mismatch.checks.some(c=>c.id==='scope' && c.state==='fail'));
+  let active=true;
+  candidate.verify=async()=>{active=false;return proof;};
+  await assert.rejects(run(input,()=>active),/session/);
+});
+
+test('registered UUID collisions are visible offline and prevent diagnostics',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {fleet,pair,run,candidate,calls}=fixture(store);
+  await pair();
+  await run({...add,revision:2,id:'clone',name:'Clone'});
+  const registry=new Machines(fleet,[],[{...candidate,machine:'clone'}]);
+  const list=await registry.request({action:'list'},'s','admin');
+  assert('standalone' in list && list.standalone.clone?.duplicate && !list.standalone.clone.eligible);
+  const count=calls();
+  const report=await registry.request({action:'diagnose',revision:3,id:'clone'},'s','admin');
+  assert('checks' in report && report.checks.some(c=>c.id==='identity' && c.state==='fail'));
+  assert.equal(calls(),count);
+});
+
+test('offline preflight samples synthetic guest counters only and respects missing container quotas',
+  {skip:process.platform!=='linux'||process.arch!=='x64'},async()=>{
+    const {preflight}=await import('../src/agent-inventory.ts');
+    let reads=0;
+    const paths=new Set<string>();
+    const report=await preflight({...config,scope:'container',diskPath:'/example',
+      ca:join(tmpdir(),'missing-test-ca'),cert:'unavailable',key:'unavailable'},async path=>{
+      paths.add(path);
+      if (path.endsWith('memory.max')) return '2048';
+      if (path.endsWith('memory.current')) return '100';
+      if (path.endsWith('_bytes')) return String(++reads);
+      return 'max';
+    });
+    assert(paths.size>0 && [...paths].every(p=>p.startsWith('/sys/fs/cgroup/')||p.startsWith('/sys/class/net/')));
+    const states=Object.fromEntries(report.checks.map(c=>[c.id,c.state]));
+    assert.equal(states.cpu,'warn');
+    assert.equal(states.ram,'pass');
+    assert.equal(states.network,'pass');
+    assert(!JSON.stringify(report).includes('/example'));
+  });
+
+test('diagnostic guards block protected machines, static bindings and missing enrollment before transport',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {fleet,candidate,run,calls}=fixture(store);
+  const url='http://192.0.2.1:13305';
+  fleet.configure(parseConfig({servers:[{id:'one',url}]}).servers,30);
+  const instance=fleet.nodes[0]!;
+  await run({...add,links:[{node:'one',endpoint:instance.endpointId}]});
+  const input={action:'diagnose',revision:1,id:machine};
+  for(const registry of [new Machines(fleet),new Machines(fleet,[{node:'one',url,repositories:[]}],[candidate])]) {
+    const report=await registry.request(input,'session','admin');
+    assert('checks' in report && report.checks[0]?.state==='fail');
+  }
+  instance.state.production='service';
+  const report=await run(input);
+  assert('checks' in report && report.checks[0]?.state==='fail');
+  assert.equal(calls(),0);
+});

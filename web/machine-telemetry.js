@@ -22,7 +22,7 @@ export function machineState(machine,info,now){
   if(!info?.eligible)return 'Unavailable';
   const s=info.latest;
   if(!s)return 'Waiting';
-  if(s.error)return 'Check failed';
+  if(s.error||s.source!=='agent'||s.scope!==machine.pair.scope)return 'Check failed';
   if(!has(s.t)||s.t>now+30000||now-s.t>90000||!has(s.at)||s.at>now+30000||now-s.at>90000)return 'Stale';
   return 'Connected';
 }
@@ -84,6 +84,7 @@ export function telemetry(root,machine,revision) {
   let index=0,windowMs=period,samples=[],lastRead=-Infinity,pending=false,latest,clock,failed=false,loaded=false;
   root.innerHTML=`<div class="mo-line"><h3>Machine telemetry</h3>
     <div class="mt-period">${['15 min','1 hour','24 hours'].map(t=>`<button type="button">${t}</button>`).join('')}</div></div>
+    <div class="mt-quality">${['Connection','Identity','Telemetry'].map(name=>`<div>${name}<b></b></div>`).join('')}</div>
     <p class="sub mt-source"></p><div class="mt-metrics"></div><div class="mt-chart"></div>
     <p class="sub mt-note"></p>`;
   const source=root.querySelector('.mt-source'), chart=root.querySelector('.mt-chart');
@@ -101,13 +102,26 @@ export function telemetry(root,machine,revision) {
   function draw(){
     const state=machineState(machine,latest,clock);
     const sample=latest?.latest;
-    const current=state==='Connected'?sample:null;
+    const current=state==='Connected'&&sample.scope!=='unknown'?sample:null;
+    const noMetrics=!current||!metrics.some(([key])=>has(current[key]));
+    const partial=!has(current?.cpu)||!has(current?.ramUsed);
+    const previous=current&&samples.findLast(s=>s.t<current.t);
+    const ready=previous&&!previous.error&&previous.scope===current.scope&&previous.source==='agent'&&current.t-previous.t<=90000;
+    const quality=state!=='Connected'?'No current data':noMetrics?'No metrics':partial?'Partial':ready?'Active':'First reading';
+    const trust=machine.pair.suspended?'Review before resume':state==='Connected'?'Verified':state==='Waiting'?'Paired':'Check required';
+    const labels=[state,trust,quality];
+    root.querySelectorAll('.mt-quality b').forEach((el,i)=>{
+      el.textContent=labels[i];
+      el.dataset.ok=String(i===2?quality==='Active':!!current);
+    });
     const capacity=has(current?.diskTotal)?'Filesystem · '+show(current.diskUsed,'GiB')+' used of '+show(current.diskTotal,'GiB')+' · Mount unverified.':'';
     const last=samples.findLast(s=>!s.error&&s.scope===machine.pair.scope);
     source.textContent=['Machine agent '+machine.pair.version,machine.pair.scope,state,
       current?'Sample '+time(current.at):last?'Last reading '+new Date(last.t).toLocaleString():''].filter(Boolean).join(' · ');
     note.textContent=[failed&&loaded?'History unavailable. Showing previous samples.':'',
       latest?.reason||sample?.error||(state==='Stale'?'No recent sample. Check the agent and clock.':''),
+      state==='Connected'&&(noMetrics?'Check the declared scope and available counters.':partial?'Check guest limits and sensor access.':
+        !ready?'Rates may need two consecutive readings about 30 seconds apart.':''),
       capacity,'A dash means no current value.'].filter(Boolean).join(' ');
     periods.forEach((b,i)=>b.setAttribute('aria-pressed',String(period*[1,4,96][i]===windowMs)));
     tiles.forEach((b,i)=>{
