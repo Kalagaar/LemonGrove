@@ -23,4 +23,4 @@ Flaws in Lemonade itself go to [its own project](https://github.com/lemonade-sdk
 ## Run it safely
 
 Turn on HTTPS before you open the console to a network, and do not put it on the public Internet. See
-[Users and login](README.md#users-and-login) and [HTTPS](README.md#https).
+[Users and login](docs/guide.md#users-and-login) and [HTTPS](docs/guide.md#https).

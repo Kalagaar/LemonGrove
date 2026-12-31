@@ -2,6 +2,7 @@
 
 ## 0.15.0
 
+- Add first-run instructions and simulated screenshots for Fleet, machine telemetry, setup and model loading. Move detailed configuration to the [operator guide](docs/guide.md).
 - Register hosts and guests before adding a service, adopt a machine agent or start with a running Lemonade server.
 - Review mutual TLS identity separately from registration. Keep existing storage bindings and operational permissions unchanged.
 - Track scoped machine metrics independently of Lemonade for up to 24 hours. Display missing readings and interruptions explicitly.
@@ -85,7 +86,7 @@
 - Compare real chat benchmark measurements by placement and profile, including estimated copy payback.
 - Preview temporary llama.cpp context and parallel request settings.
 - Record model operations in SQLite schema 6. Restore clears both new permissions.
-- Read the [upgrade instructions](README.md#upgrading-to-060) and [storage requirements](docs/model-placement.md).
+- Read the [upgrade instructions](docs/guide.md#upgrading-to-060) and [storage requirements](docs/model-placement.md).
 
 ## 0.5.0
 
@@ -121,4 +122,4 @@
 - Upgrade unversioned databases transactionally to schema version 2. Restoring to a separate file disables automatic backups.
 - Run end-to-end Chromium tests locally and on GitHub Actions with simulated servers.
 
-Before upgrading, keep a verified copy of the database. See [upgrade and rollback instructions](README.md#upgrading-to-030).
+Before upgrading, keep a verified copy of the database. See [upgrade and rollback instructions](docs/guide.md#backup-and-restore).

@@ -57,7 +57,7 @@ Settings, backups, user management and command execution remain restricted.
 
 `GET speeds` includes `tpsP95`, `tpsP99` (tokens/s), `ttftP95`, `ttftP99` (seconds) and
 `trend.speed` and `trend.latency` with recent and baseline medians and percent change when available.
-Latency percentiles use only reported nonnegative timings. See [sample criteria](../README.md#compare-servers).
+Latency percentiles use only reported nonnegative timings. See [sample criteria](guide.md#compare-servers).
 
 Test results use milliseconds for `duration` and `ttft`. A successful HTTP request to run tests
 can include individual failed or skipped results. Inspect each `outcome` and `reason`.
@@ -89,7 +89,7 @@ To authorize automatic commands also include `confirm` equal to the exact server
 to its saved address, `models` equal to its ordered requiredModels array and a `recovery` object.
 Use mode reload or pin, delay of 10–86400 seconds, attempts of 1–5 per hour and an optional boolean
 shared. Setting shared to true accepts the risk of losing other resident models if a load fails.
-Review [recovery and backup behavior](../README.md#automatic-model-recovery) before enabling writes.
+Review [recovery and backup behavior](guide.md#automatic-model-recovery) before enabling writes.
 
 ## Bulk operations
 
