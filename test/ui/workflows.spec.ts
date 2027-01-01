@@ -255,6 +255,161 @@ test('storage distinguishes observed, declared and disconnected volumes without 
   expect(scans).toBe(0);
 });
 
+async function storageTopology(page:import('@playwright/test').Page) {
+  const state={conflict:false,stale:false,mismatch:false,declared:false,detached:false,
+    provider:'unique' as 'unique'|'duplicate'|'offline'|'behind'};
+  const forbidden:string[]=[];
+  const endpoint='a'.repeat(64), other='b'.repeat(64), pool='tank', root='hub';
+  // Keep the block mapping first to catch indexing evidence after filtering shares.
+  const mappings=()=>[
+    {node:'alpha',pool:'archive',root:'lun01',mode:'block',protocol:'iSCSI',endpoint,path:'/mnt/archive'},
+    {node:'alpha',pool,root,mode:'filtered',protocol:'NFS',endpoint:state.detached?'c'.repeat(64):endpoint,path:'/mnt/view'},
+    {node:'beta',pool,root,mode:'direct',protocol:'NFS',endpoint:other,path:'/mnt/shared'}
+  ];
+  await page.route(/\/api\/settings\/(?:storage|nas)(?:[/?].*)?$/,route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    const body=req.postData()?req.postDataJSON():null;
+    const at=Date.now(),revision=7,rows=mappings(),total=8*2**30,free=2**30;
+    if(req.method()==='POST' && path==='/api/settings/storage' && JSON.stringify(body)==='{}'){
+      const ready=!state.stale, known=!state.conflict && (ready||!state.declared);
+      return route.fulfill({json:{revision,rows,servers:[
+        {node:'alpha',name:'Alpha',endpoint,declared:pool,status:ready?'ready':'stale',pool,
+          kind:state.mismatch?'direct':'view',at:ready?at:at-600000,
+          shared:ready?{total,free}:null,local:ready&&!state.mismatch?{total:2**30,free:0}:null},
+        {node:'beta',name:'Beta',endpoint:other,declared:pool,status:state.declared?'unbound':'ready',
+          pool:state.declared?null:pool,kind:state.declared?null:'direct',at:state.declared?null:at,
+          shared:state.declared?null:{total:state.conflict?total*2:total,free},local:null}],
+        pools:[{id:'archive',conflict:false,total:null,free:null},
+          {id:pool,conflict:state.conflict,total:known?total:null,free:known?free:null}],
+        evidence:rows.map(({protocol,node})=>{
+          const detached=node==='alpha' && protocol==='NFS' && state.detached;
+          const reported=protocol==='NFS' && !detached && (node==='alpha'?ready:!state.declared);
+          return {protocol,verified:false,at:reported?at:null,
+            state:detached?'detached':!reported?'declared':state.conflict?'conflict':'pool-reported'};
+        })}});
+    }
+    const configured=state.provider==='unique'?['orchard']:['orchard','grove'];
+    const id=body?.id??'orchard';
+    if(req.method()==='POST' && path==='/api/settings/nas/dashboard' && body?.action==='show' &&
+      configured.includes(id) && Object.keys(body).every(k=>k==='action'||k==='id')){
+      const second=id==='grove';
+      return route.fulfill({json:{configured,device:{id,now:at,enabled:true,at,
+        revision:second && state.provider==='behind'?revision-1:revision,
+        mappings:rows.filter(r=>r.protocol==='NFS').map(({node,pool,root,mode,protocol})=>({node,pool,root,mode,protocol})),
+        status:second && state.provider==='offline'?null:{protocol:1,applianceId:id,at,name:second?'Grove NAS':'Orchard NAS',
+          hostname:null,version:null,uptime:null,cores:null,primary:root,metrics:null,
+          pools:[{poolId:second && state.provider==='behind'?'backup':pool,health:'online',total,free}],datasets:[]}}}});
+    }
+    forbidden.push(path);
+    return route.abort();
+  });
+  await page.locator('#tonas').click();
+  const panel=page.locator('#storage-overview'), map=panel.locator('[data-topology]');
+  const select=map.getByLabel('Inspect volume',{exact:true});
+  await expect(map.getByRole('heading',{name:'Storage topology'})).toBeVisible();
+  const refresh=async()=>{
+    await panel.getByRole('button',{name:'Refresh',exact:true}).click();
+    await expect(select).toBeVisible();
+  };
+  return {state,forbidden,refresh,map,select,source:map.locator('.resource-map'),
+    links:map.locator('.volume-members a[data-linked]'),uncertain:map.locator('.volume-members a[data-unverified]'),
+    paths:map.locator('.volume-links path')};
+}
+
+test('storage topology prioritizes the shared root and redraws only its members on resize and selection',async({page})=>{
+  const {map,select,source,links,paths,forbidden}=await storageTopology(page);
+  const selected=select.locator('option:checked');
+  for(const label of ['tank','hub','NFS']) await expect(selected).toContainText(label);
+  await expect(select).toHaveJSProperty('selectedIndex',0);
+  await expect(source).toContainText('Orchard NAS');
+  await expect(source.locator('svg:not(.volume-links)').first()).toBeVisible();
+  await expect(links).toHaveCount(2);
+  await expect(links.filter({hasText:'Shared + local'})).toHaveAttribute('href','#node-alpha');
+  await expect(links.filter({hasText:'Direct share'})).toHaveAttribute('href','#node-beta');
+  for(const width of [1280,390,1100]){
+    await page.setViewportSize({width,height:820});
+    await expect(links.filter({visible:true})).toHaveCount(2);
+    await expect(paths).toHaveCount(2);
+    await expect.poll(()=>paths.evaluateAll(items=>items.filter(p=>
+      (p as unknown as {getTotalLength():number}).getTotalLength()>0).length)).toBe(2);
+    await expect.poll(()=>map.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  const options=await select.locator('option').allTextContents();
+  const lun=options.findIndex(label=>label.includes('iSCSI'));
+  expect(lun).toBeGreaterThan(0);
+  await select.selectOption({index:lun});
+  await expect(source).not.toContainText('Orchard NAS');
+  await expect(links).toHaveCount(0);
+  await expect(paths).toHaveCount(0);
+  await select.selectOption({index:0});
+  await expect(paths).toHaveCount(2);
+  expect(forbidden).toEqual([]);
+});
+
+test('storage refresh clears stale paths and never assigns an ambiguous or outdated NAS',async({page})=>{
+  const {state,refresh,source,links,uncertain,paths,forbidden}=await storageTopology(page);
+  await expect(source).toContainText('Orchard NAS');
+  await expect(paths).toHaveCount(2);
+  for(const provider of ['duplicate','offline','behind'] as const){
+    state.provider=provider;
+    await refresh();
+    await expect(source).not.toHaveText(/Orchard NAS|Grove NAS/);
+  }
+  state.provider='unique';
+  state.conflict=true;
+  await refresh();
+  await expect(uncertain).toHaveCount(2);
+  await expect(links).toHaveCount(0);
+  await expect(paths).toHaveCount(0);
+  state.conflict=false;
+  state.stale=state.declared=true;
+  await refresh();
+  await expect(uncertain).toHaveCount(2);
+  await expect(paths).toHaveCount(0);
+  state.stale=state.declared=false;
+  state.mismatch=true;
+  await refresh();
+  await expect(uncertain).toHaveAttribute('href','#node-alpha');
+  await expect(links).toHaveAttribute('href','#node-beta');
+  await expect(paths).toHaveCount(1);
+  state.mismatch=false;
+  state.detached=true;
+  await refresh();
+  await expect(uncertain).toHaveCount(0);
+  await expect(links).toHaveAttribute('href','#node-beta');
+  await expect(paths).toHaveCount(1);
+  expect(forbidden).toEqual([]);
+});
+
+test('storage keeps distinct share roots and local cache selection without a companion',async({page})=>{
+  const servers=['alpha','beta'].map(node=>({node,name:node,endpoint:node,status:'ready',pool:'tank',
+    kind:node==='alpha'?'view':'direct',local:node==='alpha'?{total:2**30,free:0}:null}));
+  const rows=servers.map(({node,endpoint,kind})=>({node,endpoint,pool:'tank',root:node+'-root',protocol:'SMB',
+    mode:kind==='view'?'mixed':'direct',path:'/mnt/'+node}));
+  let empty=false;
+  await page.route('**/api/settings/nas/dashboard',r=>r.fulfill({json:{configured:[],device:null}}));
+  await page.route('**/api/settings/storage',r=>r.fulfill({json:empty?{servers:[],rows:[],pools:[]}:
+    {servers,rows,revision:1,pools:[{id:'tank',conflict:false}],evidence:rows.map(r=>({protocol:r.protocol,state:'pool-reported'}))}}));
+  await page.locator('#tonas').click();
+  const panel=page.locator('#storage-overview'), map=panel.locator('[data-topology]');
+  const select=map.getByLabel('Inspect volume');
+  await expect(select.locator('option')).toHaveCount(3);
+  await expect(map.locator('.volume-members a')).toHaveAttribute('href','#node-alpha');
+  await expect(map.locator('a[href^="#nas/"]')).toHaveCount(0);
+  await select.selectOption({label:'SMB · tank / beta-root'});
+  await expect(map.locator('.volume-members a')).toHaveAttribute('href','#node-beta');
+  await select.selectOption({label:'Local cache · alpha'});
+  const refresh=panel.getByRole('button',{name:'Refresh',exact:true});
+  await refresh.click();
+  await expect(select.locator('option:checked')).toHaveText('Local cache · alpha');
+  await expect(map.locator('.volume-links path')).toHaveCount(1);
+  await expect(map).toContainText('0 GiB free');
+  empty=true;
+  await refresh.click();
+  await expect(panel).toContainText('No storage reported or mapped yet');
+  await expect(map).toHaveCount(0);
+});
+
 test('machine-first onboarding can stop before trust and link an existing service later',async({page})=>{
   await page.locator('#tomachines').click();
   const button=(name:string)=>page.getByRole('button',{name,exact:true});

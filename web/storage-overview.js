@@ -1,4 +1,5 @@
 import { send } from './login.js';
+import { connectVolume, volumeMap } from './volume-map.js';
 import { icon } from './icons.js';
 
 const esc = v => String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -19,6 +20,81 @@ async function devices() {
   const show = id => send('POST','api/settings/nas/dashboard',{action:'show',id});
   const first = await show();
   return Promise.all(first.configured.map(async id => first.device?.id===id ? first.device : (await show(id)).device));
+}
+
+// The registry describes a root. Protocol 1 agents can corroborate only its pool.
+function topologyVolumes(data, links, owner, provider) {
+  if (!data) return [];
+  const groups = new Map();
+  for (const r of links) {
+    const key = JSON.stringify([r.pool,r.root]);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(r);
+  }
+  const volumes = [];
+  for (const [key,group] of groups) {
+    const {pool,root,mode} = group[0];
+    const share = mode!=='local' && mode!=='block';
+    const capacity = data.pools?.find(p=>p.id===pool);
+    const nas = share && provider(pool);
+    const protocols = [...new Set(group.map(r=>r.protocol))];
+    const ordered = [...group].sort((a,b)=>data.servers.indexOf(owner(a))-data.servers.indexOf(owner(b)));
+    const members = ordered.map(r=>{
+      const s = owner(r), report = data.evidence?.[data.rows.indexOf(r)];
+      const consistent = r.mode==='direct' ? s.kind==='direct' : s.kind==='view';
+      const conflict = capacity?.conflict || report?.state==='conflict';
+      const linked = share && !conflict && consistent && s.status==='ready' && s.pool===pool &&
+        report?.state==='pool-reported' && report.protocol===r.protocol;
+      let label='Declared only';
+      if (!share) label=mode==='block'?'LUN declared':'Local disk declared';
+      else if (conflict) label='Conflicting reports';
+      else if (s.status==='stale') label='Stale';
+      else if (s.status==='offline') label='Offline';
+      else if (s.status==='ready' && (!consistent || s.pool!==pool)) label='Check mapping';
+      else if (linked) label=s.kind==='direct'?'Direct share':'Shared + local';
+      return {server:s,linked,label:protocols.length>1?label+' · '+r.protocol:label};
+    });
+    volumes.push({key,share,nas,capacity:share?capacity:null,members,
+      title:nas?nas.status.name||nas.id:pool,detail:nas?pool+' / '+root:root,
+      option:protocols.join(' / ')+' · '+pool+' / '+root,
+      note:share?'Lines show matching agent pool reports. Mounts and paths are unverified.':
+        mode==='block'?'LUN identity is unverified.':'The local disk is declared in Storage settings.'});
+  }
+  // An agent's separate cache is not the same as a declared local disk.
+  for (const s of data.servers) {
+    if (s.status!=='ready' || s.kind!=='view' || !s.local) continue;
+    volumes.push({key:JSON.stringify(['cache',s.node,s.endpoint]),title:s.name,detail:'Local cache',
+      option:'Local cache · '+s.name,capacity:s.local,members:[{server:s,linked:true,label:'Local cache'}],
+      note:'Local model cache space reported by the storage agent.'});
+  }
+  return volumes.sort((a,b)=>Number(!!b.share)-Number(!!a.share));
+}
+
+function showTopology(root, volumes, selected) {
+  if (!volumes.length) return;
+  const section=document.createElement('section');
+  section.dataset.topology='';
+  section.className='resource-box';
+  section.innerHTML=`<div class="resource-line"><h2>Storage topology</h2>
+    <select aria-label="Inspect volume">${volumes.map(v=>`<option value="${esc(v.key)}">${esc(v.option)}</option>`).join('')}</select></div>
+    <div class="vol-inspect"></div>`;
+  root.prepend(section);
+  const select=section.querySelector('select'), panel=section.querySelector('.vol-inspect');
+  if (volumes.some(v=>v.key===selected)) select.value=selected;
+  const paint=()=>{
+    const v=volumes[select.selectedIndex];
+    const nodes=v.members.map(({server,linked,label})=>`<a class="btn" href="#node-${encodeURIComponent(server.node)}"
+      ${linked?'data-linked':'data-unverified'}>${icon('system')}<span>${esc(server.name)}<small>${esc(label)}</small></span></a>`).join('');
+    const count=v.members.filter(m=>m.linked).length;
+    panel.innerHTML=volumeMap(!!v.nas,esc(v.title),esc(v.detail),nodes)+
+      `<div class="vol-reading"><h3>${count} of ${v.members.length} matching ${v.members.length===1?'report':'reports'}</h3>
+        <p class="sub">${v.note}</p>${capacity(v.capacity)}
+        ${v.nas?`<a class="btn" href="#nas/${encodeURIComponent(v.nas.id)}">NAS dashboard</a>`:
+          v.share?'<span class="sub">NAS identity unconfirmed</span>':''}</div>`;
+    connectVolume(panel.querySelector('.resource-map'));
+  };
+  select.onchange=paint;
+  paint();
 }
 
 function overview(data, appliances, fleet) {
@@ -55,12 +131,18 @@ function overview(data, appliances, fleet) {
   }
   // An ID match alone does not establish a mount. Only associate nodes with a
   // unique reporting pool when every provider has returned current telemetry.
+  const certain=appliances.every(x=>x.status && Number.isInteger(x.revision) && x.revision===data?.revision);
+  const provider=id=>{
+    if (!certain) return null;
+    const matches=appliances.filter(a=>a.status.pools.some(p=>p.poolId===id));
+    return matches.length===1?matches[0]:null;
+  };
+  const volumes=topologyVolumes(data,links,owner,provider);
   const devices = appliances.map(d=>{
     const status=d.status;
     const pools=status?.pools ?? [];
-    const certain=appliances.every(x=>x.status && x.revision===data?.revision);
     const details=pools.map(pool=>{
-      const unique=certain && appliances.filter(a=>a.status.pools.some(p=>p.poolId===pool.poolId)).length===1;
+      const unique=provider(pool.poolId)===d;
       const mapped=new Set(shares.filter(r=>r.pool===pool.poolId).map(owner));
       return `<div class="vol-map"><strong>${esc(pool.poolId)} · ${esc(pool.health)}</strong>${capacity(pool)}
         ${unique && mapped.size ? `<div class="vol-links"><span>Mapped nodes</span>${[...mapped].map(nodeLink).join('')}</div>` : ''}
@@ -85,24 +167,27 @@ function overview(data, appliances, fleet) {
   }
   const content=section('Network storage',devices)+section('Shares',shared)+section('Local storage',local)+
     section('Block storage',block)+section('Other reported volumes',unclassified);
-  return (rows.length!==links.length ? '<p class="warn">Disconnected mappings are hidden. Review them in Storage settings.</p>' : '')+
-    (content || (!data ? '' : '<p class="card">No storage reported or mapped yet.</p>'));
+  return {volumes,html:(rows.length!==links.length ? '<p class="warn">Disconnected mappings are hidden. Review them in Storage settings.</p>' : '')+
+    (content || (!data ? '' : '<p class="card">No storage reported or mapped yet.</p>'))};
 }
 
-export async function storageView(box,getFleet) {
+export async function storageView(box,getFleet,selected) {
   box.innerHTML=`<div class="head"><div><h1>Storage</h1><p class="sub" role="status">Reading storage…</p></div>
     <div class="plan-actions"><button class="btn" disabled>Refresh</button>
     <a class="btn" href="#settings-storage">Storage settings</a><a class="btn main" href="#nas-setup">Set up NAS</a></div></div>
     <div data-volumes></div>`;
   const status=box.querySelector('[role=status]'), refresh=box.querySelector('button');
-  refresh.onclick=()=>storageView(box,getFleet);
+  refresh.onclick=()=>storageView(box,getFleet,box.querySelector('[data-topology] select')?.value);
   const [inventory,nas]=await Promise.allSettled([send('POST','api/settings/storage',{}),devices()]);
-  if (!box.isConnected) return;
+  if (!status.isConnected) return;
   const warnings=[];
   if (inventory.status==='rejected') warnings.push('Storage registry unavailable.');
   if (nas.status==='rejected') warnings.push('Appliance list unavailable.');
   if (inventory.value?.servers.some(s=>['offline','stale','incomplete'].includes(s.status))) warnings.push('Some agent readings are missing or stale.');
   status.textContent=['Snapshot at '+new Date().toLocaleTimeString()+'.',...warnings].join(' ');
-  box.querySelector('[data-volumes]').innerHTML=overview(inventory.value,nas.value??[],getFleet());
+  const root=box.querySelector('[data-volumes]');
+  const {html,volumes}=overview(inventory.value,nas.value??[],getFleet());
+  root.innerHTML=html;
+  showTopology(root,volumes,selected);
   refresh.disabled=false;
 }

@@ -55,7 +55,7 @@ The helper checks the fixed headers, paths, metadata, hashes and padding
 before writing any release files. It never imports downloaded code.
 
 ```sh
-archive=lemon-grove-agent-0.18.0-linux-x64.tar
+archive=lemon-grove-agent-0.18.1-linux-x64.tar
 node agent-service.ts plan "$archive" "$archive.sig"
 node agent-service.ts stage "$archive" "$archive.sig" --apply
 node agent-service.ts status

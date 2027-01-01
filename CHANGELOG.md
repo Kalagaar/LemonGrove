@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.1
+
+- Show the graphical topology on the main Storage page. Switch between share roots, local caches, declared disks and block storage. Open connected servers and the matching NAS dashboard.
+- Reuse the Models map on desktop and mobile. Keep uncertain mappings distinct from matching agent reports and avoid ambiguous NAS attribution.
+- Keep existing agents, permissions and SQLite schema 6 unchanged.
+
 ## 0.18.0
 
 - Prepare read-only protocol 2 machine services locally on Debian and Ubuntu x64 with systemd. Verify a detached release signature and use a separate trusted helper.

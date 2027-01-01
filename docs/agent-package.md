@@ -28,12 +28,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.18.0-linux-x64.tar
+archive=lemon-grove-agent-0.18.1-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.18.0
-tar --no-same-owner -xf "$archive" -C agent-0.18.0
-(cd agent-0.18.0 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.18.1
+tar --no-same-owner -xf "$archive" -C agent-0.18.1
+(cd agent-0.18.1 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 

@@ -129,6 +129,15 @@ including pinned ones. Checks and commands are separate requests. External chang
 
 ## Model library and storage
 
+Open **Storage** as an administrator. The topology groups mappings by pool and root.
+Choose a share, local cache, declared disk or LUN. Select a node to open its details.
+A NAS name and dashboard link appear only when current provider reports identify a
+single appliance for that pool at the registry revision. A line to a share means
+the agent reports the matching pool and access mode. The agent cannot verify the
+mount path, individual root or LUN identity. Local cache lines use current agent
+readings. Stale, conflicting or declared-only entries have no line. Refresh to
+recheck the snapshot. This view never requests a repository scan or changes storage.
+
 Administrators can search the server catalog, download registered models, monitor jobs and
 compare inference on shared and local storage in **Models**. File switching is optional and
 supports [managed single-file routes](model-placement.md) and an optional

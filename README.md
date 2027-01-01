@@ -2,7 +2,9 @@
 
 Monitor [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one console. See which models are answering, where memory is running low and which services need attention.
 
-**0.18.0** · [Run a permanent machine agent on Debian or Ubuntu](docs/agent-service.md) with a signed archive, local systemd controls and read-only reporting. Check service status and boot changes separately from authenticated telemetry.
+**0.18.1** · Open **Storage** to see how agents report shared volumes and local caches. Select a share to inspect the mapped servers, then open a node or its NAS dashboard.
+
+[Run a permanent machine agent on Debian or Ubuntu](docs/agent-service.md) with a signed archive, local systemd controls and read-only reporting. Check service status and boot changes separately from authenticated telemetry.
 
 Use **Machines → Manage** to manage the selected machine and return to its telemetry. [Set up a Linux machine](docs/machine-telemetry.md) with a guided local installation or adopt its existing agent. Choose [dedicated issuers or enterprise PKI](docs/agent-setup.md), check both fingerprints and track renewals under Machines → Certificates. Private keys stay on their respective systems.
 
