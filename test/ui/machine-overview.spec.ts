@@ -113,7 +113,7 @@ test('chart preserves reporting gaps, distinct units, scopes and keyboard access
   await expect(chart.locator('svg path[stroke]')).toHaveCount(4);
   await expect(page.locator('.mo-summary b')).toHaveText(['2','1','1 / 1','0']);
   await expect(page.locator('.mt-metrics')).toContainText('1 GiB');
-  await expect(page.locator('.mt-metrics')).toContainText('0 MiB/s');
+  await expect(page.locator('.mt-metrics')).toContainText('0 B/s');
   const slider=chart.getByRole('slider');
   await slider.focus();
   await slider.press('Home');
@@ -129,4 +129,36 @@ test('chart preserves reporting gaps, distinct units, scopes and keyboard access
   await compact.selectOption('guest');
   await expect(chart).toBeVisible();
   expect(calls).toEqual([['POST',{action:'list'}],['POST',{action:'telemetry',id:'guest',revision:7}]]);
+});
+
+test('small guest rates use adaptive units in tiles, axes and accessible chart values',async({page})=>{
+  const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:0,ramUsed:2**30,
+    rx:275,tx:1024,read:0,write:2**30};
+  const data={...registry,revision:7,rows:[registry.rows[0],{...registry.rows[1],
+    pair:{node:'@machine',version:'0.16.0',scope:'vm'}}],
+    standalone:{guest:{eligible:true,configured:true,latest:sample}}};
+  await open(page,fleet,data,Promise.resolve(),[{...sample,t:sample.t-30000,rx:2**20},sample]);
+  const tiles=page.locator('.mt-metrics');
+  for(const text of ['275 B/s','1 KiB/s','0 B/s','1 GiB/s'])await expect(tiles).toContainText(text);
+  await tiles.getByRole('button',{name:/Network in/}).click();
+  const chart=page.locator('.mt-chart');
+  await expect(chart.locator('b')).toHaveText('Network in · MiB/s');
+  await expect(chart.locator('output')).toContainText('275 B/s');
+  await chart.getByRole('slider').press('Home');
+  await expect(chart.getByRole('slider')).toHaveAttribute('aria-valuetext',/1 MiB\/s$/);
+  await tiles.getByRole('button',{name:/Network out/}).click();
+  await expect(chart.locator('b')).toHaveText('Network out · KiB/s');
+  await expect(chart.locator('.mt-plot span').first()).toHaveText('1');
+});
+
+for(const first of [true,false])test('missing guest rates '+(first?'wait for a second reading':'remain unknown after two readings'),async({page})=>{
+  const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:null,rx:null,ramUsed:2**30};
+  const data={...registry,revision:7,rows:[registry.rows[0],{...registry.rows[1],
+    pair:{node:'@machine',version:'0.16.0',scope:'vm'}}],
+    standalone:{guest:{eligible:true,configured:true,latest:sample}}};
+  await open(page,fleet,data,Promise.resolve(),first?[sample]:[{...sample,t:sample.t-30000},sample]);
+  await expect(page.locator('.mt-quality')).toContainText(first?'Waiting for second sample':'Partial');
+  await expect(page.locator('.mt-note')).toContainText(first?'30 seconds':'sensor access');
+  await expect(page.locator('.mt-metrics')).not.toContainText('0 B/s');
+  await expect(page.locator('.mt-chart')).toContainText(first?'Waiting for second sample':'No CPU samples');
 });

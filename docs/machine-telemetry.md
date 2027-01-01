@@ -62,8 +62,10 @@ It does not start a listener, perform DNS lookup or contact another service. It
 cannot establish endpoint reachability, verify the remote trust chain or prove
 the declared namespace. It samples local counters twice about one second apart.
 The disk check uses block counters only and deliberately avoids `diskPath`, which
-could refer to a remote filesystem. Missing optional sensors produce warnings.
-Unknown scope suppresses all readings.
+could refer to a remote filesystem. Unconfigured optional devices and interfaces
+are marked **Optional**. A selected accelerator without a reading produces a
+warning on a host or VM. Container scope excludes host accelerator and block
+device counters. Unknown scope suppresses all readings.
 
 After resolving blocking issues, start the listener separately.
 
@@ -100,6 +102,19 @@ An unavailable stage stays unchecked. A failed stage includes a recovery action.
 A disconnected service may prevent a more specific TLS or protocol diagnosis.
 Suspension, recorded revocation, protected instances and static bindings prevent
 this request. A successful response for an unpaired machine still requires review.
+When all rate counters are empty, **Waiting for a second sample** indicates
+that the console has no recent comparable observation. Run diagnostics again
+after two seconds and within 90 seconds. Missing CPU or network rates after
+that interval between samples require review. Zero is a valid measurement.
+The console uses the last recorded agent timestamp or a temporary in-memory
+diagnostic baseline. The first reading after a long gap can require another
+sample. No automatic retry occurs.
+
+Protocol 2 reports readings without sensor selections. A missing remote GPU or
+NPU reading is informational. It cannot establish whether a device is present,
+selected or working. Run local preflight with the intended service configuration
+to distinguish an unconfigured accelerator from a missing reading.
+
 Diagnostics issue no approval, write no sample or audit entry, and do not start a
 polling job. For an approved agent they leave the existing schedule and trust intact.
 Like other telemetry requests, a check may advance the agent's in-memory rate baseline.

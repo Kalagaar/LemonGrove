@@ -26,16 +26,16 @@ const failures=new Map<string,Stage>([
 ]);
 
 export function diagnostics(reason:string|null,duplicate:boolean,result?:Evidence,context?:{
-  pair?:Pair;agentId:string;scope:string;last:number;blocked:boolean;reused:boolean;
+  pair?:Pair;agentId:string;scope:string;last:number;baseline?:number;blocked:boolean;reused:boolean;
 }) {
   const values=new Map<Stage,Check>();
   function set(id:Stage,state:Check['state'],observed:string) {
     const [expected,help]=stages[id];
     values.set(id,check(id,state,observed,expected,state==='pass'?'':help));
   }
-  function report(metrics?:Metrics) {
+  function report(metrics?:Metrics,waiting=false) {
     const checks=(Object.keys(stages) as Stage[]).map(id=>values.get(id)??check(id,'skip','Not checked',stages[id][0]));
-    return {checkedAt:Date.now(),checks:[...checks,...sensorChecks(metrics)]};
+    return {checkedAt:Date.now(),checks:[...checks,...sensorChecks(metrics,undefined,waiting)]};
   }
   if (duplicate) set('identity','fail','UUID already paired to another machine');
   if (reason) {
@@ -79,5 +79,9 @@ export function diagnostics(reason:string|null,duplicate:boolean,result?:Evidenc
   const drift=pair && change(pair,result)!=='unchanged';
   set('trust',blocked||drift?'fail':pair?'pass':'warn',blocked?'Certificate blocked':drift?'Approved pins changed':
     pair?'Approved pins matched':'Pending independent verification');
-  return report(stale || mismatch || blocked || drift || result.scope==='unknown'?undefined:result.metrics);
+  if (stale || mismatch || blocked || drift || result.scope==='unknown') return report();
+  const elapsed=result.at-Math.max(last,context.baseline??0);
+  const m=result.metrics;
+  const noRates=[m.cpu,m.read,m.write,m.rx,m.tx].every(value=>value===null);
+  return report(m,noRates && (elapsed<1000 || elapsed>90000));
 }

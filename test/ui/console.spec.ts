@@ -987,7 +987,7 @@ test.describe('Machine agent',()=>{
     await expect(panel).toContainText('Connected');
     await expect(panel).toContainText('31%');
     await expect(panel).toContainText('4 GiB');
-    await expect(panel).toContainText('0 MiB/s');
+    await expect(panel).toContainText('0 B/s');
     await expect(panel.locator('.mt-plot')).toBeVisible();
     await expect(page.locator('.mo-group:visible')).toContainText('No Lemonade instance linked');
     await page.getByRole('button',{name:'Link Lemonade'}).click();

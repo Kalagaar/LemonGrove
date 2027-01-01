@@ -402,7 +402,7 @@ test('explicit machine diagnostics distinguish missing telemetry from connection
   const row={id:'unit',name:'Unit',kind:'vm',os:'Linux',parent:'',links:[],pair};
   const latest={t:now,at:now,source:'agent',scope:'vm',error:null,cpu:null,ramUsed:null};
   const data={revision:7,rows:[row],instances:[],standalone:{unit:{eligible:true,configured:true,latest}}};
-  const checks=[{id:'connection',state:'pass',observed:'Reachable',expected:'HTTPS',remediation:''},
+  const checks:Array<Record<string,string>>=[{id:'connection',state:'pass',observed:'Reachable',expected:'HTTPS',remediation:''},
     {id:'cpu',state:'warn',observed:'No CPU',expected:'CPU ticks',remediation:'Check the guest quota.'}];
   const probes:unknown[]=[];
   await page.route('**/api/settings/machines',route=>{
@@ -420,6 +420,14 @@ test('explicit machine diagnostics distinguish missing telemetry from connection
   await d.getByRole('button',{name:'Run diagnostics'}).click();
   await expect(d).toContainText('Check the guest quota.');
   expect(probes).toEqual([{action:'diagnose',revision:7,id:'unit'}]);
+  checks[1]={id:'cpu',state:'skip',observed:'First reading',expected:'Two samples',remediation:'Retry shortly.',note:'waiting'};
+  checks.push({id:'gpu',state:'skip',observed:'No reading',expected:'GPU',remediation:'',note:'optional'});
+  await d.getByRole('button',{name:'Run diagnostics'}).click();
+  await expect(d.locator('.join-result')).toContainText('Waiting for a second sample');
+  await expect(d.getByText('Optional',{exact:true})).toBeVisible();
+  checks[1]={id:'cpu',state:'pass',observed:'0%',expected:'Two samples',remediation:''};
+  await d.getByRole('button',{name:'Run diagnostics'}).click();
+  await expect(d.locator('.join-result')).toContainText('Checks passed');
   await expect(d.getByRole('button',{name:'Confirm pairing'})).toHaveCount(0);
 });
 

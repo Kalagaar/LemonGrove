@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.1
+
+- Show small transfer rates in B/s or KiB/s and scale the chart axis to the selected period.
+- Explain the wait for a second reading before reporting missing CPU or network rates.
+- Distinguish optional sensors from failures in local checks and agent diagnostics.
+
 ## 0.16.0
 
 - Guide Linux machine onboarding with scoped sensor choices, private configuration templates and resumable page-local drafts.

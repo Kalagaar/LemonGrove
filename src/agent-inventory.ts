@@ -245,11 +245,11 @@ export function telemetryHandler(raw:Request, read=proc, clock=()=>performance.n
   };
 }
 
-export type Check={id:string;state:'pass'|'warn'|'fail'|'skip';observed:string;expected:string;remediation:string};
+export type Check={id:string;note?:'optional'|'waiting';state:'pass'|'warn'|'fail'|'skip';observed:string;expected:string;remediation:string};
 export function check(id:string,state:Check['state'],observed:string,expected:string,remediation=''):Check {
   return {id,state,observed,expected,remediation};
 }
-export function sensorChecks(m?:Metrics,local=false):Check[] {
+export function sensorChecks(m?:Metrics,local?:Request,waiting=false):Check[] {
   const sensors:[string,boolean,string,string][]=[
     ['cpu',m?.cpu!=null,'CPU utilization','Check CPU counters or the cgroup v2 quota.'],
     ['ram',m?.ramTotal!=null && m.ramUsed!=null,'Memory usage and limit','Check memory counters and the guest memory limit.'],
@@ -259,8 +259,26 @@ export function sensorChecks(m?:Metrics,local=false):Check[] {
       local?'Check the block device. Offline checks omit filesystem paths.':'Check the selected device or filesystem.'],
     ['network',m?.rx!=null && m?.tx!=null,'Interface rates','Check the interface in this network namespace.'],
   ];
-  return sensors.map(([id,available,expected,help])=>!m?check(id,'skip','Not checked',expected):
-    available?check(id,'pass','Available',expected):check(id,'warn','No reading',expected,help));
+  return sensors.map(([id,available,expected,help]):Check=>{
+    if (!m) return check(id,'skip','Not checked',expected);
+    if (available) return check(id,'pass','Available',expected);
+    const accelerator=id==='gpu'||id==='npu';
+    if (local) {
+      if (local.scope==='container' && (accelerator || id==='disk'))
+        return {...check(id,'skip','Excluded in container scope',expected),note:'optional'};
+      const key=id==='network'?'interface':id==='disk'?'device':id;
+      if ((accelerator || id==='disk' || id==='network') && local[key]===undefined)
+        return {...check(id,'skip','Optional sensor not configured',expected),note:'optional'};
+    } else if (accelerator) {
+      // Protocol 2 reports readings only. Null does not describe the hardware or driver.
+      return {...check(id,'skip','No reading. Sensor selection unknown.',expected,
+        'Use local preflight to check the optional sensor configuration.'),note:'optional'};
+    } else if (waiting && (id==='cpu' || id==='network' || id==='disk')) {
+      return {...check(id,'skip','Waiting for a second sample',expected,
+        'Rates need two readings. Run diagnostics again in 2–90 seconds.'),note:'waiting'};
+    }
+    return check(id,'warn','No reading',expected,help);
+  });
 }
 
 function listener(raw:Request) {
@@ -318,7 +336,7 @@ export async function preflight(raw:Request,read=proc) {
       values=(await handle(request)).metrics;
     } catch { values=emptyMetrics(); }
   }
-  checks.push(...sensorChecks(values,true));
+  checks.push(...sensorChecks(values,raw));
   return {checkedAt:Date.now(),checks};
 }
 

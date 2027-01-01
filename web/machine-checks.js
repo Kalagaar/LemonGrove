@@ -18,17 +18,19 @@ export function renderChecks(report,local=false){
     (local&&!localIds.every(id=>checks.some(c=>c?.id===id)))||
     checks.some(c=>!c||typeof c.id!=='string'||typeof c.state!=='string'||!Object.hasOwn(label,c.id)||!Object.hasOwn(result,c.state)||
       !['observed','expected','remediation'].every(k=>typeof c[k]==='string'&&c[k].length<=512)))throw Error(invalid);
-  const state=['fail','warn','skip','pass'].find(s=>checks.some(c=>c.state===s));
-  const title={fail:'Action required',warn:'Review limitations',skip:'Some checks unavailable',pass:'Checks passed'}[state];
+  const optional=c=>c.state==='skip'&&c.note==='optional'&&['gpu','npu','disk','network'].includes(c.id);
+  const waiting=c=>c.state==='skip'&&c.note==='waiting'&&['cpu','disk','network'].includes(c.id);
+  const state=['fail','warn','skip','pass'].find(s=>checks.some(c=>c.state===s&&!optional(c)))??'skip';
+  const title={fail:'Action required',warn:'Review limitations',skip:checks.some(waiting)?'Waiting for a second sample':'Some checks unavailable',pass:'Checks passed'}[state];
   return `<div class="join-result" data-outcome="${state}"><b>${title}</b><span>${local?'Local file':'Console'} · ${esc(new Date(report.checkedAt).toLocaleString())}</span></div>
-    ${checks.map(c=>`<details class="join-check" data-outcome="${c.state}" ${['fail','warn'].includes(c.state)?'open':''}>
-      <summary><b>${label[c.id]}</b><span>${result[c.state]}</span></summary>
+    ${checks.map(c=>`<details class="join-check" data-outcome="${c.state}" ${['fail','warn'].includes(c.state)||waiting(c)?'open':''}>
+      <summary><b>${label[c.id]}</b><span>${optional(c)?'Optional':waiting(c)?'Waiting':result[c.state]}</span></summary>
       <p>${esc(c.observed)}</p><p class="sub">Expected · ${esc(c.expected)}</p>
       ${c.remediation?`<p>${esc(c.remediation)}</p>`:''}</details>`).join('')}`;
 }
 
 export function localInstructions(){
-  return `<p>From the extracted 0.16.0 package, run the local check as the service account.</p>
+  return `<p>From the extracted agent package, run the local check as the service account.</p>
     <code>node src/agent.ts preflight /etc/grove/machine.json &gt; preflight.json</code>
     <label>Review local preflight JSON<input type="file" accept=".json" data-report></label>
     <p class="sub">Optional. Select only the generated report. This file stays in the browser. Results are advisory and cannot authorize pairing.</p>

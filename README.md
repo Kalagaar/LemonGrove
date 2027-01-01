@@ -2,11 +2,11 @@
 
 Monitor [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one console. See which models are answering, where memory is running low and which services need attention.
 
-**New in 0.16.0** · Prepare a Linux machine before installing Lemonade. Check prerequisites locally, review sensor choices and diagnose an agent connection before approving read-only monitoring. [Follow the machine setup guide](docs/machine-telemetry.md).
+**New in 0.16.1** · Track low network and disk activity in B/s and KiB/s. Guided Linux setup now explains the first sample and optional sensors. Check prerequisites locally, review sensor choices and diagnose an agent connection before approving read-only monitoring. [Follow the machine setup guide](docs/machine-telemetry.md).
 
 ![Fleet showing a missing required model, live resource usage and request progress](docs/fleet.png)
 
-*All screenshots show the 0.15.0 interface with simulated machines and workloads.*
+*All screenshots show the 0.16.1 interface with simulated machines and workloads.*
 
 ## Install
 
@@ -88,7 +88,7 @@ The standalone agent currently targets Linux x64 with Node.js 24.2 or newer in t
 
 ## Roadmap
 
-The next priorities are assisted Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
+The next priorities are assisted agent and Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
 
 [Operator guide](docs/guide.md) · [HTTP API](docs/api.md) · [Development](docs/guide.md#development) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 

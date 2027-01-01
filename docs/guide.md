@@ -170,9 +170,9 @@ are manual. They grant no model operations. Protect database backups, which
 include machine names, instance associations and reviewed certificate fingerprints.
 The database remains at schema 6 and the dependency set is unchanged.
 
-## Machine telemetry in 0.15.0
+## Machine telemetry
 
-Open **Machines → Add machine** as an administrator. Register a new machine,
+Open **Machines → Add machine** as an administrator. A first sample establishes a baseline for CPU, network and disk rates. Allow about 30 seconds for the next reading. Throughput uses binary units chosen for the value. The chart axis uses the peak in the selected window. Register a new machine,
 adopt an existing agent or start with a running Lemonade server. Save an unfinished
 identity on the current page or finish registration and return later to connect the
 agent. Trust decisions are never saved in a draft. Link eligible Lemonade instances

@@ -367,3 +367,52 @@ test('diagnostic guards block protected machines, static bindings and missing en
   assert('checks' in report && report.checks[0]?.state==='fail');
   assert.equal(calls(),0);
 });
+
+test('optional accelerator checks distinguish missing configuration and unreadable devices offline',
+  {skip:process.platform!=='linux'||process.arch!=='x64'},async()=>{
+    const {preflight}=await import('../src/agent-inventory.ts');
+    for (const selected of ['gpu','npu']) {
+      const report=await preflight({...config,gpu:undefined,npu:undefined,[selected]:selected==='gpu'?'card0':'accel0',
+        ca:join(tmpdir(),'missing-test-ca'),cert:'unavailable',key:'unavailable'},async()=> '');
+      const other=report.checks.find(c=>c.id===(selected==='gpu'?'npu':'gpu'))!;
+      assert.equal(other.state,'skip');
+      assert.equal(other.note,'optional');
+      assert.match(other.observed,/not configured/i);
+      assert.equal(report.checks.find(c=>c.id===selected)?.state,'warn');
+      assert.equal(report.checks.find(c=>c.id==='cpu')?.state,'warn');
+    }
+  });
+
+test('protocol 2 one-shot checks distinguish rate warm-up, persistent gaps and valid zero readings',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,proof,calls}=fixture(store);
+  await run(add);
+  const diagnose=async()=>{
+    const result=await run({action:'diagnose',revision:1,id:machine});
+    assert('checks' in result);
+    return Object.fromEntries(result.checks.map(c=>[c.id,c]));
+  };
+  Object.assign(proof.metrics,emptyMetrics(),{diskUsed:10,diskTotal:100,ramUsed:5,ramTotal:10});
+  const first=await diagnose();
+  assert.equal(first.cpu?.note,'waiting');
+  assert.equal(first.network?.note,'waiting');
+  assert.equal(first.disk?.state,'pass');
+  assert.equal(first.gpu?.note,'optional');
+  assert.equal(first.npu?.state,'skip');
+  assert.doesNotMatch(JSON.stringify(first.gpu),/driver|absent|not configured/i);
+  assert.equal(calls(),1);
+  proof.at+=300;
+  assert.equal((await diagnose()).cpu?.note,'waiting');
+  proof.at+=800;
+  const second=await diagnose();
+  assert.equal(second.cpu?.state,'warn');
+  assert.equal(second.network?.state,'warn');
+  assert.equal(second.gpu?.note,'optional');
+  proof.at+=1200;
+  Object.assign(proof.metrics,{cpu:0,rx:0,tx:0,gpu:0,npu:0});
+  const third=await diagnose();
+  for(const id of ['cpu','network','gpu','npu']) assert.equal(third[id]?.state,'pass');
+  assert.equal(store.setting('machineLatest:'+machine),null);
+  assert.equal(calls(),4);
+});

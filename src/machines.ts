@@ -69,6 +69,9 @@ export class Machines {
   #candidates: Candidate[];
   #reviews = new Map<string, Review>();
   #busy = new Set<string>();
+  // A diagnostic is never stored as telemetry. Remember only the last comparable
+  // check per configured candidate to distinguish a retry from the first reading.
+  #baselines=new WeakMap<Candidate,{fingerprint:string;scope:string;at:number}>();
 
   constructor(fleet: Fleet, bindings: Binding[] = [], candidates: Candidate[] = [], packages: AgentPackage[] = []) {
     this.#fleet = fleet;
@@ -250,11 +253,20 @@ export class Machines {
         const result=await candidate.verify().catch(()=>({ok:false as const,reason:'Agent unavailable'}));
         if (!authorized() || this.#fleet.stopping || this.#read().revision!==state.revision ||
             this.#standalone(row,state.rows).reason) throw new Refused('Machine or session changed. Check again');
-        return diagnostics(null,false,result,{
+        const previous=this.#baselines.get(candidate);
+        const baseline=result.ok && previous?.fingerprint===result.fingerprint && previous.scope===result.scope?
+          previous.at:undefined;
+        const report=diagnostics(null,false,result,{
+          baseline,
           pair,agentId:candidate.agentId!,scope:machineScope(row),last:lastObservation(store,row.id),
           blocked:result.ok && !!log.blocked(result.fingerprint),
           reused:result.ok && state.rows.some(r=>r!==row && r.pair?.fingerprint===result.fingerprint),
         });
+        if (result.ok && result.scope!=='unknown' && !report.checks.some(c=>c.state==='fail') &&
+            (baseline===undefined || result.at-baseline>=1000)) {
+          this.#baselines.set(candidate,{fingerprint:result.fingerprint,scope:result.scope,at:result.at});
+        }
+        return report;
       });
     }
     if (action==='telemetry') return pair?.node===standaloneNode ? history(store,row.id) : {intervalMs,samples:[]};

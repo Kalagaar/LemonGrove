@@ -90,7 +90,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       ${linux?`<ol class="join-list">
         <li>Use Linux x64 and Node.js 24.2 or newer in the 24 series.</li>
         <li>${adopt?'Check the installed package and service account. Keep the existing UUID.':'Verify the package digest independently and install with an unprivileged account.'}</li>
-        <li>Configure protocol 2, a unique agent UUID and mutual TLS. Use the local preflight with the 0.16.0 package.</li>
+        <li>Configure protocol 2, a unique agent UUID and mutual TLS. Use the local preflight with version 0.16.0 or later.</li>
       </ol>
       ${pkg?`<details class="join-package"><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
       ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}</details>`:''}

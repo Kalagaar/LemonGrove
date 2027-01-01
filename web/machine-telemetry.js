@@ -1,19 +1,29 @@
 import { icon } from './icons.js';
 import { send } from './login.js';
 
-const GiB=2**30, MiB=2**20;
+const GiB=2**30;
 const number=n=>n.toLocaleString('en',{maximumFractionDigits:2});
 const time=t=>new Date(t).toLocaleTimeString('en-GB');
 const has=n=>Number.isFinite(n)&&n>=0;
 const metrics=[
   ['cpu','CPU','cpu','%'],['ramUsed','RAM','ram','GiB','ramTotal'],
   ['gpu','GPU','gpu','%'],['npu','NPU','npu','%'],
-  ['diskUsed','Disk','disk','GiB','diskTotal'],['rx','Network in','read','MiB/s'],
-  ['gpuUsed','GPU memory','gpuMem','GiB','gpuTotal'],['read','Disk read','read','MiB/s'],
-  ['write','Disk write','disk','MiB/s'],['tx','Network out','up','MiB/s']
+  ['diskUsed','Disk','disk','GiB','diskTotal'],['rx','Network in','read','rate'],
+  ['gpuUsed','GPU memory','gpuMem','GiB','gpuTotal'],['read','Disk read','read','rate'],
+  ['write','Disk write','disk','rate'],['tx','Network out','up','rate']
 ];
-const scale=unit=>unit==='GiB'?GiB:unit==='MiB/s'?MiB:1;
-const show=(n,unit)=>!has(n)?'—':number(n/scale(unit))+(unit==='%'?'%':' '+unit);
+const rateUnits=['B/s','KiB/s','MiB/s','GiB/s','TiB/s','PiB/s'];
+function display(n,unit){
+  if(unit!=='rate')return [number(unit==='GiB'?n/GiB:n),unit];
+  let i=0;
+  while(n>=1024&&i<rateUnits.length-1){n/=1024;i++;}
+  return [number(n),rateUnits[i]];
+}
+function show(n,unit){
+  if(!has(n))return '—';
+  const [value,label]=display(n,unit);
+  return value+(label==='%'?'':' ')+label;
+}
 const period=900000;
 export function machineState(machine,info,now){
   if(!machine.pair)return info?.configured?'Ready to verify':'Not paired';
@@ -40,6 +50,7 @@ function plot(root,samples,now,windowMs,metric,scope) {
     return;
   }
   const ceiling=unit==='%'?100:Math.max(1,...valid.map(s=>Math.max(s[key],has(s[total])?s[total]:0)));
+  const [maximum,axisUnit]=display(ceiling,unit);
   const x=p=>1000*(p.t-start)/windowMs;
   const y=p=>150-150*p[key]/ceiling;
   const runs=[];
@@ -55,8 +66,8 @@ function plot(root,samples,now,windowMs,metric,scope) {
     return `<path d="${d} V150 H${x(run[0])}Z" fill="var(--fill)"/>
       <path d="${d}${run.length===1?'v.01':''}" fill="none" stroke="var(--series)" stroke-width="${run.length===1?6:2}" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
   }).join('');
-  root.innerHTML=`<div class="mo-line"><b>${key==='rx'?'Network in':key==='diskUsed'?'Filesystem used':label} · ${unit}</b><output class="num"></output></div>
-    <div class="mt-plot"><span>${number(ceiling/scale(unit))}</span><span>0</span>
+  root.innerHTML=`<div class="mo-line"><b>${key==='rx'?'Network in':key==='diskUsed'?'Filesystem used':label} · ${axisUnit}</b><output class="num"></output></div>
+    <div class="mt-plot"><span>${maximum}</span><span>0</span>
       <svg viewBox="0 0 1000 150" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
       <i></i><input aria-label="Explore ${label} samples" type="range" min="0" max="${points.length-1}" value="${points.length-1}"></div>
     <div class="mt-axis sub num">${[0,.5,1].map(f=>`<span>${time(start+windowMs*f)}</span>`).join('')}</div>`;
@@ -107,7 +118,9 @@ export function telemetry(root,machine,revision) {
     const partial=!has(current?.cpu)||!has(current?.ramUsed);
     const previous=current&&samples.findLast(s=>s.t<current.t);
     const ready=previous&&!previous.error&&previous.scope===current.scope&&previous.source==='agent'&&current.t-previous.t<=90000;
-    const quality=state!=='Connected'?'No current data':noMetrics?'No metrics':partial?'Partial':ready?'Active':'First reading';
+    const waiting=loaded&&!failed&&current&&!noMetrics&&!ready&&clock-current.t<60000&&
+      has(current.ramUsed)&&['cpu','rx','tx','write','read'].every(key=>!has(current[key]));
+    const quality=state!=='Connected'?'No current data':noMetrics?'No metrics':waiting?'Waiting for second sample':partial?'Partial':ready?'Active':'First reading';
     const trust=machine.pair.suspended?'Review before resume':state==='Connected'?'Verified':state==='Waiting'?'Paired':'Check required';
     const labels=[state,trust,quality];
     root.querySelectorAll('.mt-quality b').forEach((el,i)=>{
@@ -120,7 +133,7 @@ export function telemetry(root,machine,revision) {
       current?'Sample '+time(current.at):last?'Last reading '+new Date(last.t).toLocaleString():''].filter(Boolean).join(' · ');
     note.textContent=[failed&&loaded?'History unavailable. Showing previous samples.':'',
       latest?.reason||sample?.error||(state==='Stale'?'No recent sample. Check the agent and clock.':''),
-      state==='Connected'&&(noMetrics?'Check the declared scope and available counters.':partial?'Check guest limits and sensor access.':
+      state==='Connected'&&(noMetrics?'Check the declared scope and available counters.':waiting?'Rates need two readings about 30 seconds apart.':partial?'Check guest limits and sensor access.':
         !ready?'Rates may need two consecutive readings about 30 seconds apart.':''),
       capacity,'A dash means no current value.'].filter(Boolean).join(' ');
     periods.forEach((b,i)=>b.setAttribute('aria-pressed',String(period*[1,4,96][i]===windowMs)));
@@ -135,6 +148,9 @@ export function telemetry(root,machine,revision) {
     const focused=slider && document.activeElement===slider;
     const selected=focused?slider.getAttribute('aria-valuetext'):null;
     if(!loaded)chart.textContent=failed?'History unavailable. Waiting to retry.':'Reading history…';
+    else if(waiting&&['cpu','rx','tx','write','read'].includes(metrics[index][0])&&!has(current[metrics[index][0]])&&
+      !samples.some(s=>s.t>=clock-windowMs&&s.scope===current.scope&&!s.error&&has(s[metrics[index][0]])))
+      chart.textContent='Waiting for second sample. Rates need two readings about 30 seconds apart.';
     else plot(chart,samples,clock,windowMs,metrics[index],machine.pair.scope);
     const next=chart.querySelector('input');
     if(focused&&next){
