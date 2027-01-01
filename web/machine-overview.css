@@ -203,6 +203,11 @@ dialog:has(.cert-center),dialog:has(.setup-plan){width:min(810px,calc(100vw - 24
 .setup-plan summary{display:list-item;cursor:pointer;font-weight:600;line-height:1.55;padding:10px 0}
 .setup-plan details{border-top:1px solid var(--line);margin-top:12px}
 .setup-plan p,.setup-plan details>div,.setup-plan .acts{margin-top:10px}
+.svc{display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.svc .join-package{min-width:0}
+.svc code,.svc [data-plan] code,.ag-print{display:block;padding:10px;border-radius:8px;overflow-wrap:anywhere;background:var(--bg);user-select:all;white-space:pre-wrap}
+.svc [data-plan] p{margin:12px 0 6px}
+.svc [hidden]{display:none}
 .join-package>code,.setup-plan code,.join code.ag-print{display:block;background:var(--bg);border-radius:8px;padding:10px;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;min-width:0}
 .setup-plan p code{display:inline;padding:0;user-select:text;background:transparent}
 .join [data-file]{justify-self:start}

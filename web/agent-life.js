@@ -20,11 +20,13 @@ function expiry(t) {
 }
 const versions=(a,b,c)=>`<div class="ag-versions">${[['Approved',a],['Observed',b],['Available',c]].map(([k,v])=>
   `<div><small>${k}</small><strong>${esc(v||'Unknown')}</strong></div>`).join('')}</div>`;
+import {localStatus,signature} from './agent-service.js';
+
 export function lifecyclePanel(m,data,instances) {
   const n=target(m,instances), p=m.pair, [pkg,old]=data.packages;
   const linux=n&&m.os==='Linux'&&pkg;
   if (!p) return linux?`<div class="mc-row"><h3>Inventory agent</h3>${button('package','Prepare install',true)}</div>
-    <p class="sub">Linux x64 · Node.js 24 · Manual installation · Unsigned lab package</p>`:
+    <p class="sub">Linux x64 · Node.js 24 · Manual installation · ${pkg?.detached?'Signed archive':'Unsigned lab package'}</p>`:
     n?note('Package delivery currently targets Linux x64. Validate the platform and service account locally.'):'';
   const {observation:o,tls,configured,blocked}=data.status[m.id];
   const server=o?.expires??p.expires, client=tls?.clientExpires??p.clientExpires;
@@ -132,6 +134,18 @@ export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clea
     saved=true;
     d.close(); save(result);
   };
+  if(op==='service'){
+    show('Import local status',`<p>Run locally on this machine with the trusted helper.</p>
+      ${code('node agent-service.ts status > service.json')}
+      <label>Service report<input type="file" accept=".json,application/json"></label>
+      <p>Use a report less than five minutes old. Only the local service state is recorded.</p>
+      ${ack('I checked the machine identity and local status. No permissions will change.')}`,button('import','Record status',true));
+    bind('import',async()=>{
+      const report=await localStatus(box.querySelector('input[type=file]').files[0],m);
+      if(d.open)await commit('serviceReport',{report});
+    },true);
+    return;
+  }
   async function review(){
     clear();
     d.addEventListener('close',()=>{if (!saved) void refresh();},{once:true});
@@ -158,7 +172,7 @@ export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clea
       <p>Observed ${kind} SHA-256</p>${code(fp)}
       <label>Independent SHA-256<input name="fingerprint" maxlength="95" autocomplete="off"></label>
       ${note('Only this certificate will be approved. Review any remaining changes separately.')}`:
-      allowed?`<p>Expected archive SHA-256</p>${code(pkg.sha256)}${note('Unsigned lab package. Verify the installed archive independently. Agent version alone does not establish provenance.')}`:
+      allowed?`<p>Expected archive SHA-256</p>${code(pkg.sha256)}${signature(pkg)}${note('Verify the installed archive independently. Agent version alone does not establish provenance.')}`:
       note('No eligible verified package for this version. Restore the approved build locally and check again.');
     show('Review '+kind,versions(m.pair.version,p.version,data.packages[0]?.version)+approval+reason+
       (allowed?ack((cert?'I compared the certificate independently':historical?'I independently verified this historical archive for first approval':'I verified the installed package and its digest')+' and approve read-only reporting.'):'')+
@@ -176,7 +190,7 @@ export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clea
     const secure=window.isSecureContext&&crypto.subtle;
     const next=m.pair&&!m.pair.suspended&&data.status[m.id].configured;
     show(title,`<p>${esc(pkg.filename)} · ${pkg.size} bytes</p>
-      ${note('Unsigned lab package · Linux x64 · Node.js 24 · Read only')}
+      ${signature(pkg)}${note('Linux x64 · Node.js 24 · Read only')}
       <p>SHA-256</p>${code(pkg.sha256)}
       <ol><li>Compare the digest with a trusted source. Check SHA256SUMS after extraction in a fresh directory.</li>
       <li>Preserve the current archive, machine ID, certificates and models. Install manually as a dedicated service with read-only mounts.</li>

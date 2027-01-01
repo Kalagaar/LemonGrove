@@ -1,3 +1,4 @@
+import {servicePanel,wireService} from './agent-service.js';
 import { lifecyclePanel, lifecycleAction, activity } from './agent-life.js';
 import { send } from './login.js';
 import { machineHref, syncMachine } from './machine-checks.js';
@@ -183,6 +184,7 @@ export async function machinesView(root,dialog,initialId='',onSelection=()=>{}) 
     }
     panel.innerHTML=`<div class="mc-banner">${equipment()}<div>${icon(active.kind||'system')}<h2>${esc(active.name)}</h2></div><p>${active.unassigned?'Unassigned Lemonade instance':esc(active.os+' · '+kinds[active.kind]+' · '+active.id)} · ${state(active)}</p></div>
     <div class="mc-tabs">${['Overview','Agent','Resources','Activity'].map(t=>`<button aria-pressed="${tab===t}" data-tab="${t}">${t}</button>`).join('')}</div><div class="mc-content">${content(active)}</div>`;
+    wireService(panel,data.packages?.[0]);
     if (tab==='Activity'&&!active.unassigned) void activity(panel.querySelector('[data-events]'),active,call,data.revision);
   }
   function content(m) {
@@ -201,7 +203,7 @@ export async function machinesView(root,dialog,initialId='',onSelection=()=>{}) 
         ${hint('Session snapshot. One report per registered bare metal identity. Guest limits are excluded. Host identity is declared by the administrator. Check inventory under Agent.')}
         <h3>Selected machine</h3>${agents(m).map(n=>lineReport(n)).join('')||'<p>No linked instance.</p>'}<p><a href="#settings-storage">Storage registry</a></p>`;
     }
-    if(tab==='Agent'&&m.pair?.node==='@machine')return lifecyclePanel(m,data,agents(m))+
+    if(tab==='Agent'&&m.pair?.node==='@machine')return lifecyclePanel(m,data,agents(m))+servicePanel(m,data)+
       hint('Read-only machine telemetry. No storage or service permissions.')+
       `<div class="acts"><a class="btn" href="${machineHref(m.id)}">View telemetry</a>`+action('unpair','Forget pairing')+'</div>';
     if (tab==='Agent') return `${lifecyclePanel(m,data,agents(m))}

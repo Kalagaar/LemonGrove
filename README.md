@@ -2,11 +2,13 @@
 
 Monitor [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one console. See which models are answering, where memory is running low and which services need attention.
 
-**0.17.1** · Use **Machines → Manage** to manage the selected machine and return to its telemetry. [Set up a Linux machine](docs/machine-telemetry.md) with a guided local installation or adopt its existing agent. Choose [dedicated issuers or enterprise PKI](docs/agent-setup.md), check both fingerprints and track renewals under Machines → Certificates. Private keys stay on their respective systems.
+**0.18.0** · [Run a permanent machine agent on Debian or Ubuntu](docs/agent-service.md) with a signed archive, local systemd controls and read-only reporting. Check service status and boot changes separately from authenticated telemetry.
+
+Use **Machines → Manage** to manage the selected machine and return to its telemetry. [Set up a Linux machine](docs/machine-telemetry.md) with a guided local installation or adopt its existing agent. Choose [dedicated issuers or enterprise PKI](docs/agent-setup.md), check both fingerprints and track renewals under Machines → Certificates. Private keys stay on their respective systems.
 
 ![Fleet showing a missing required model, live resource usage and request progress](docs/fleet.png)
 
-*All screenshots show the 0.16.1 interface with simulated machines and workloads.*
+*All screenshots show the 0.18.0 interface with simulated machines and workloads.*
 
 ## Install
 
@@ -88,7 +90,7 @@ The standalone agent currently targets Linux x64 with Node.js 24.2 or newer in t
 
 ## Roadmap
 
-The next priorities are assisted agent and Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
+The next priorities are agent lifecycle validation, evaluation of a Windows telemetry agent, assisted Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
 
 [Operator guide](docs/guide.md) · [HTTP API](docs/api.md) · [Development](docs/guide.md#development) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 

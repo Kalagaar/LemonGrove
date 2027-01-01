@@ -90,6 +90,27 @@ function fixture(store:Store) {
   return {api,run,proof,candidate,fleet,pair,series,calls:()=>calls};
 }
 
+test('service reports preserve trust, telemetry and session boundaries and clear on forget',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,pair,calls,series}=fixture(store);
+  await pair();
+  const report={schema:1,machine,agentId,distro:'debian',arch:'x64',bootId:agentId,phase:'installed',
+    at:Date.now(),active:true,enabled:false,version:'0.18.0',digest:'1'.repeat(64),previous:null,staged:null};
+  const action={...req('serviceReport',2),report};
+  await assert.rejects(run(action,()=>false),/session/);
+  await assert.rejects(run({...action,report:{...report,extra:'unknown'}}),/report/);
+  const updated=await run(action);
+  assert('rows' in updated && updated.rows[0]?.service?.enabled===false);
+  assert.equal(updated.rows[0].pair?.version,'0.15.0');
+  assert.equal(updated.rows[0].pair?.digest,undefined);
+  await assert.rejects(run(action),/changed/);
+  assert.equal((await series(3)).length,1);
+  assert.equal(calls(),2);
+  const end=await run(req('unpair',3));
+  assert('rows' in end && !end.rows[0]?.service);
+});
+
 test('standalone survives reopen with no servers, records gaps, pauses, forgets and isolates administrator history',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'grove-telemetry-'));
   const file=join(dir,'history.db');

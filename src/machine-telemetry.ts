@@ -36,6 +36,8 @@ export function record(store:Store,id:string,pair:Pair,proof?:Proof,error:string
   const t=Date.now(), h=Math.floor(t/hour), key=bucket(id,h);
   const sample:Sample={...(proof?.metrics??emptyMetrics()),source:'agent',scope:pair.scope,t,at:proof?.at??null,error};
   const rows=(store.setting<Sample[]>(key)??[]).filter(s=>Math.floor(s.t/hour)===h && s.t<=t);
+  const last=latest(store,id);
+  const previousAt=last && !last.error && !error && t-last.t>=20000 && t-last.t<90000?last.t:null;
   rows.push(sample);
-  return {...(proof?{[watermark(id)]:proof.at}:{}),[latestKey(id)]:sample,[key]:rows.slice(-120)};
+  return {...(proof?{[watermark(id)]:proof.at}:{}),[latestKey(id)]:{...sample,previousAt},[key]:rows.slice(-120)};
 }

@@ -2,6 +2,7 @@ import { diagnostics } from './agent-diagnostics.ts';
 import { randomUUID } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectAgent, type Binding } from './agent-client.ts';
+import { confirmDigest, readReport, type ServiceReport } from './service-report.ts';
 import type { AgentPackage } from './agent-package.ts';
 import { AgentLog, matchesFingerprint, approve, change, checkProof, evidenceMatches, matchDigest, metadata, type Proof, type Pair } from './agent-lifecycle.ts';
 import { forget, history, intervalMs, lastObservation, latest, record } from './machine-telemetry.ts';
@@ -13,7 +14,7 @@ type Input = Record<string, unknown>;
 type Link = { node: string; endpoint: string };
 type Machine = {
   id: string; name: string; kind: string; os: string; parent: string;
-  links: Link[]; pair?: Pair;
+  links: Link[]; pair?: Pair; service?: ServiceReport;
 };
 type Registry = { revision: number; rows: Machine[] };
 type Review = { pairing:boolean; id: string; machine: string; revision: number; node: string; proof: Proof; until: number };
@@ -291,7 +292,14 @@ export class Machines {
     const before=pair?.version??'';
     const save=(label:string,result:string,version:string,values:Record<string,unknown>={})=>
       this.#save(state,label+' '+row.id,who,{...log.event(row.id,who,label,result,before,version,reason),...values});
+    if (action==='serviceReport') {
+      if (!pair?.agentId || pair.node!==standaloneNode || row.os!=='Linux') throw new Refused('Select a paired Linux machine');
+      this.#protect(row);
+      row.service=readReport(input.report,row.id,pair.agentId,row.service);
+      return save('local service report',row.service.phase,pair.version);
+    }
     if (action==='unpair' && pair) {
+      delete row.service;
       delete row.pair;
       return save('forget pairing','removed','',{['agentCheck:'+row.id]:null,...(pair.node===standaloneNode?forget(row.id):{})});
     }
@@ -408,7 +416,8 @@ export class Machines {
         if (standalone && (!matchesFingerprint(input.fingerprint,proof.fingerprint) ||
             !matchesFingerprint(input.clientFingerprint,proof.clientFingerprint)))
           throw new Refused('Confirm both certificate fingerprints from independent sources');
-        row.pair={...(standalone?{agentId:proof.agentId,scope:proof.scope}:{}),node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now(),
+        const archive=standalone && input.packageDigest!==undefined ? confirmDigest(input.packageDigest,proof.version,this.#packages) : {};
+        row.pair={...archive,...(standalone?{agentId:proof.agentId,scope:proof.scope}:{}),node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now(),
           expires:proof.expires,clientExpires:proof.clientExpires,clientFingerprint:proof.clientFingerprint,checkedAt:Date.now()};
         return save('pair','inventory only',proof.version,observed());
       } catch (error) {

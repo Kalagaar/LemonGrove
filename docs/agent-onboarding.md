@@ -137,7 +137,7 @@ future checks through that candidate. Revoke compromised credentials separately.
 ## Agent lifecycle
 
 Open **Machines → Manage → Agent** as an administrator. The console builds an
-[unsigned lab archive](agent-package.md) for Linux x64. New installations require
+[agent archive](agent-package.md) for Linux x64. New installations require
 an eligible linked instance and manual configuration. Static and production links
 exclude the machine from package delivery and enrollment. Verify the service identity,
 platform, volume permissions and read-only mounts before installing.

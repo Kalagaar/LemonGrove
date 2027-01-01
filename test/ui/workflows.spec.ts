@@ -333,7 +333,16 @@ test.describe('Empty fleet',()=>{
     await modal.getByLabel('Machine name').fill('Studio');
     await modal.getByLabel('Machine ID').fill('studio');
     await modal.getByRole('button',{name:'Register machine'}).click();
-    const archive=modal.locator('details.join-package');
+    const service=modal.locator('details.svc');
+    await service.locator('summary').click();
+    await service.getByLabel('Target platform').selectOption('other');
+    await expect(service).toContainText('Unsupported');
+    for(const label of ['Ubuntu · x64','Debian · x64']){
+      await service.getByLabel('Target platform').selectOption({label});
+      await expect(service).toContainText('Installation blocked');
+      await expect(service.locator('[data-plan]')).toBeHidden();
+    }
+    const archive=modal.locator('details.join-package:not(.svc)');
     await expect(archive).toHaveJSProperty('open',true);
     await archive.locator('summary').click();
     await expect(archive).toHaveJSProperty('open',false);

@@ -1,3 +1,4 @@
+import {serviceSteps,signature,wireService} from './agent-service.js';
 import { saveTemplates } from './agent-setup.js';
 import { download } from './agent-life.js';
 import { icon } from './icons.js';
@@ -30,7 +31,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     d.scrollTop=0;
     get('h2').focus();
     if(action('cancel')) action('cancel').onclick=()=>d.close();
-    for(const a of box.querySelectorAll('a')) a.onclick=()=>d.close();
+    for(const a of box.querySelectorAll('a:not([download])')) a.onclick=()=>d.close();
   }
   async function run(fn) {
     if(busy) return;
@@ -113,18 +114,19 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
         <li>${adopt?'Check the installed package and service account. Keep the existing UUID.':'Verify the package digest independently and install with an unprivileged account.'}</li>
         <li>Configure protocol 2, a unique agent UUID and mutual TLS. Use the local preflight with version 0.16.0 or later.</li>
       </ol>
-      ${pkg?`<details class="join-package" ${adopt?'':'open'}><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
+      ${pkg?`<details class="join-package" ${adopt?'':'open'}><summary>Linux x64 package</summary><p>${esc(pkg.filename)}</p>${signature(pkg)}<p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
       ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}
       <p class="sub">Compare SHA-256 with a trusted release operator before extraction. On each host use a fresh directory, separate from credentials.</p>
       <code>sha256sum ${esc(pkg.filename)}</code>
       <code>mkdir -m 750 agent-${esc(pkg.version)} &amp;&amp; tar --no-same-owner -xf ${esc(pkg.filename)} -C agent-${esc(pkg.version)} &amp;&amp; cd agent-${esc(pkg.version)} &amp;&amp; sha256sum --check SHA256SUMS</code>
-      </details>`:''}
+      </details>${!adopt?serviceSteps(pkg):''}`:''}
       <div class="setup-choice">${button('switch',adopt?'Install a new agent':'Use an existing agent')}${button('report','Review preflight')}</div>
       <p class="${available?'sub':'warn'}">${available?'Enrollment found. Run a one-time check or verify the existing agent.':esc(issue)}</p>`:
       '<p>The standalone agent currently requires Linux x64. You can still link a Lemonade service.</p>'}
       </div>${summary(machine)}</div>`,
       button('cancel','Finish later')+(linux?button('config','Configure agent',!available):'')+
       (available?button('diagnose','Diagnostics')+button('verify','Verify agent',true):''));
+    wireService(box,pkg);
     if(action('download'))action('download').onclick=()=>run(async()=>{
       await download({id:machine.id,revision:registry.revision,node:standalone},pkg);
       action('download').textContent='Digest checked · Download again';
@@ -174,7 +176,8 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     action('preview').onclick=()=>{
       clear();
       try{
-        out.innerHTML=templates(machine,registry,fields())+button('return','Return to prerequisites');
+        out.innerHTML=templates(machine,registry,fields())+(!saved.adopt?serviceSteps(registry.packages?.[0]):'')+button('return','Return to prerequisites');
+        wireService(out,registry.packages?.[0]);
         saveTemplates(out);
         localReport(out);
         action('return').onclick=back;
@@ -225,6 +228,8 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       <p>Confirm by ${esc(date(until))}. The console checks again before collecting telemetry.</p>
       <p>Obtain each public fingerprint independently from its owner. Use the local setup status or your PKI. Never paste a private key.</p>
       <div class="join-config">${['agent','console'].map(side=>`<label>Independent ${side} SHA-256<input name="${side}" maxlength="95" spellcheck="false" autocomplete="off"></label>`).join('')}</div>
+      <label>Independently verified archive SHA-256 (optional)<input name="packageDigest" maxlength="64" spellcheck="false" autocomplete="off"></label>
+      <p class="sub">Leave blank for an unknown archive. A certificate does not identify a build.</p>
       <p role="status" data-comparison></p>
       <label class="inline"><input type="checkbox"> I checked both identities and approve read-only telemetry.</label>`,
       button('cancel','Cancel')+button('back','Back')+button('confirm','Confirm pairing',true));
@@ -236,16 +241,18 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     function compare(){
       const agent=read('agent'),client=read('console');
       const matched=matches(agent,proof.fingerprint)&&matches(client,proof.clientFingerprint);
-      accept.disabled=!matched||!get('[type=checkbox]').checked;
+      const digest=read('packageDigest'),pkg=registry.packages?.find(x=>x.version===proof.version);
+      const invalid=digest&&(!/^[a-f0-9]{64}$/.test(digest)||(pkg&&pkg.sha256!==digest));
+      accept.disabled=!!invalid||!matched||!get('[type=checkbox]').checked;
       const status=get('[data-comparison]');
-      status.textContent=matched?'Both fingerprints match.':agent&&client?'Fingerprint mismatch. Stop and check both sources.':'';
-      status.className=matched?'sub':'warn';
+      status.textContent=invalid?'Check the archive SHA-256.':matched?'Both fingerprints match.':agent&&client?'Fingerprint mismatch. Stop and check both sources.':'';
+      status.className=matched&&!invalid?'sub':'warn';
     }
     for(const input of box.querySelectorAll('input'))input.oninput=compare;
     accept.onclick=()=>run(async()=>{
       try {
         const next=await request({action:'confirm',revision:registry.revision,id:machine.id,node:standalone,ticket,inventoryOnly:true,
-          fingerprint:read('agent'),clientFingerprint:read('console')});
+          fingerprint:read('agent'),clientFingerprint:read('console'),packageDigest:read('packageDigest')||undefined});
         if(draft?.id===machine.id)draft=undefined;
         d.close();done(next,machine.id,'Machine paired. Allow two readings about 30 seconds apart for rates.');
       } catch(error) {prepare();throw error;}

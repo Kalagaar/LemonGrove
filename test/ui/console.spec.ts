@@ -1,7 +1,8 @@
 import { test as base, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { readFileSync } from 'node:fs';
+import { generateKeyPairSync, sign, verify } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { FakeLemonade, model } from '../fake-lemonade.ts';
 import { parseConfig } from '../../src/config.ts';
 import { Fleet } from '../../src/collector.ts';
@@ -12,7 +13,8 @@ import { createApp } from '../../src/http.ts';
 import { agentPackage } from '../../src/agent-package.ts';
 import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ multiLab: boolean; peer: FakeLemonade | null; hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
+const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemonade | null; hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
+  signedLab: [false,{option:true}],
   enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
@@ -22,7 +24,7 @@ const test = base.extend<{ multiLab: boolean; peer: FakeLemonade | null; hardwar
     const peer = multiLab ? new FakeLemonade() : null;
     try { await use(peer); } finally { await peer?.stop(); }
   },
-  page: async ({ page, peer, backendLab, resourceLab, hardwareLab, enrollmentLab }, use, info) => {
+  page: async ({ page, peer, backendLab, resourceLab, hardwareLab, enrollmentLab, signedLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -65,7 +67,21 @@ const test = base.extend<{ multiLab: boolean; peer: FakeLemonade | null; hardwar
     const previous = process.env.LEMON_GROVE_ENROLLMENT;
     if (lab) process.env.LEMON_GROVE_ENROLLMENT = lab.file;
     else delete process.env.LEMON_GROVE_ENROLLMENT;
+    const releaseEnv={...process.env};
+    delete process.env.LEMON_GROVE_AGENT_SIGNER;
+    delete process.env.LEMON_GROVE_AGENT_SIGNATURE;
+    if(signedLab){
+      const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+      writeFileSync(info.outputPath('signer.pem'),publicKey.export({type:'spki',format:'pem'}));
+      writeFileSync(info.outputPath('archive.sig'),sign('sha256',agentPackage().bytes,privateKey));
+      process.env.LEMON_GROVE_AGENT_SIGNER=info.outputPath('signer.pem');
+      process.env.LEMON_GROVE_AGENT_SIGNATURE=info.outputPath('archive.sig');
+    }
     const app = createApp(fleet, [], settings, access);
+    for(const key of ['LEMON_GROVE_AGENT_SIGNER','LEMON_GROVE_AGENT_SIGNATURE']){
+      if(releaseEnv[key]===undefined)delete process.env[key];
+      else process.env[key]=releaseEnv[key];
+    }
     if (previous === undefined) delete process.env.LEMON_GROVE_ENROLLMENT;
     else process.env.LEMON_GROVE_ENROLLMENT = previous;
     const errors: string[] = [];
@@ -1091,6 +1107,7 @@ test.describe('Machine agent',()=>{
     await modal.getByRole('button',{name:'Verify agent'}).click();
     await expect(modal).toContainText('Certificate SHA-256');
     const pins=modal.locator('dd[data-pin]');
+    await modal.getByLabel('Independently verified archive').fill('a'.repeat(64));
     await modal.getByLabel('Independent agent SHA-256').fill(await pins.first().innerText());
     await modal.getByLabel('Independent console SHA-256').fill(await pins.last().innerText());
     await modal.getByRole('checkbox').check();
@@ -1118,6 +1135,19 @@ test.describe('Machine agent',()=>{
     await page.locator('[data-select="studio"]').click();
     await page.locator('[data-tab="Agent"]').click();
     await expect(page.locator('.mc-content')).toContainText('Protocol 2');
+    await page.getByRole('button',{name:'Import status'}).click();
+    const status={schema:1,machine:'studio',agentId:'1c810765-85d5-45a8-8462-d1dced91b45a',arch:'x64',distro:'debian',
+      bootId:'1c810765-85d5-45a8-8462-d1dced91b45b',phase:'absent',at:Date.now(),active:false,enabled:false,
+      digest:null,version:null,previous:null,staged:null};
+    const upload=(value:object)=>modal.getByLabel('Service report').setInputFiles({
+      name:'status.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});
+    await upload({...status,machine:'other'});
+    await modal.getByRole('checkbox').check();
+    await modal.getByRole('button',{name:'Record status'}).click();
+    await expect(modal.getByRole('alert')).toContainText('UUID');
+    await upload(status);
+    await modal.getByRole('button',{name:'Record status'}).click();
+    await expect(page.locator('.svc').first()).toContainText('absent · Operator report');
     await page.locator('[data-life="suspend"]').click();
     await modal.getByRole('checkbox').check();
     await modal.locator('.main').click();
@@ -1127,5 +1157,33 @@ test.describe('Machine agent',()=>{
     await expect(panel.locator('.mt-metrics')).not.toContainText('31%');
     await expect(panel.locator('.mt-plot')).toBeVisible();
     await expect(page.locator('.mo-instance:visible')).toContainText('Alpha');
+  });
+});
+test.describe('Permanent machine service',()=>{
+  test.use({signedLab:true});
+  test('signed installation plan and detached download work on mobile for Debian and Ubuntu only',async({page},info)=>{
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('#tomachines').click();
+    const modal=page.getByRole('dialog');
+    await page.getByRole('button',{name:'Add machine'}).click();
+    await modal.getByText('New machine',{exact:true}).click();
+    await modal.getByLabel('Machine name').fill('Studio');
+    await modal.getByLabel('Machine ID').fill('studio');
+    await modal.getByRole('button',{name:'Register machine'}).click();
+    const waiting=page.waitForEvent('download');
+    await modal.getByRole('link',{name:'Download signature'}).click();
+    const file=await waiting;
+    expect(file.suggestedFilename()).toBe(agentPackage().filename+'.sig');
+    expect(verify('sha256',agentPackage().bytes,readFileSync(info.outputPath('signer.pem')),readFileSync(await file.path()))).toBe(true);
+    await modal.locator('.svc summary').click();
+    const select=modal.getByLabel('Target platform');
+    for(const label of ['Ubuntu · x64','Debian · x64']){
+      await select.selectOption({label});
+      await expect(modal.locator('[data-plan]')).toBeVisible();
+      await expect(modal.locator('[data-plan]')).toContainText('activate --apply');
+      expect(await modal.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
+    }
+    await select.selectOption('other');
+    await expect(modal.locator('[data-plan]')).toBeHidden();
   });
 });

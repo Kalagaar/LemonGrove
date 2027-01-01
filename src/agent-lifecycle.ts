@@ -8,7 +8,7 @@ export type Pair = {
   agentId?:string; scope?:string;
   node:string; fingerprint:string; version:string; pairedAt:number;
   clientFingerprint?:string; expires?:number; clientExpires?:number; checkedAt?:number;
-  previous?:string; previousDigest?:string; suspended?:boolean; digest?:string;
+  previous?:string; previousDigest?:string; suspended?:boolean; digest?:string; source?:'signed'|'operator'; digestAt?:number;
 };
 type Input = Record<string,unknown>;
 export type Decision = 'server'|'client'|'update'|'rollback'|'unchanged';
@@ -17,7 +17,7 @@ type Observation = { checked:number; version?:string; expires?:number; error?:st
 
 export function metadata(pkg: AgentPackage) {
   const {filename,version,sha256,size,target,protocol,signed}=pkg;
-  return {filename,version,sha256,size,target,protocol,signed};
+  return {filename,version,sha256,size,target,protocol,signed,detached:pkg.detached};
 }
 
 export function evidenceMatches(a: Proof, b: Proof) {
@@ -72,6 +72,8 @@ export function approve(pair: Pair, proof: Proof, input: Input, packages: AgentP
     pair.previous=kind==='update'?pair.version:undefined;
     pair.version=proof.version;
     pair.digest=pkg.sha256;
+    pair.source=pkg.detached?'signed':'operator';
+    pair.digestAt=Date.now();
   }
   return kind;
 }

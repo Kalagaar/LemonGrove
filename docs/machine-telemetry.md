@@ -1,5 +1,7 @@
 # Monitor a machine before installing Lemonade
 
+For permanent installations use the [local systemd workflow](agent-service.md) on Debian or Ubuntu x64. Keep existing manual installations separate. A local status import never starts polling or approves a change.
+
 An administrator can pair a manually installed machine agent with an empty fleet.
 Neither a storage root nor a Lemonade instance is required. This channel cannot install
 software, browse files, manage models or execute jobs. An existing static binding or
@@ -10,7 +12,7 @@ No automatic upgrade, protocol fallback or conversion takes place.
 
 1. Register a Linux machine with a stable machine ID and its correct type. A parent
    host is optional. Leave the instance list empty until Lemonade is available.
-2. Obtain and [verify the unsigned lab archive](agent-package.md) for Linux x64 and
+2. Obtain and [verify the agent archive](agent-package.md) for Linux x64 and
    Node.js 24.2 or newer in the 24 series. Extract into a fresh administrator-owned
    directory. Use an unprivileged account and keep all credentials outside the package.
 3. Generate one lowercase UUIDv4 per installation, for example with

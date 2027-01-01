@@ -8,6 +8,7 @@ import { Commands } from './commands.ts';
 import { Management } from './management.ts';
 import { bindings } from './agent-client.ts';
 import { enrollments } from './enrollment.ts';
+import { signedPackage } from './service-report.ts';
 import { agentPackage, previousAgentPackage } from './agent-package.ts';
 import { Machines } from './machines.ts';
 import { Models } from './models.ts';
@@ -45,6 +46,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/nas-dashboard.js': ['nas-dashboard.js', 'text/javascript; charset=utf-8'],
   '/nas.js': ['nas.js', 'text/javascript; charset=utf-8'],
   '/planning.js': ['planning.js', 'text/javascript; charset=utf-8'],
+  '/agent-service.js': ['agent-service.js', 'text/javascript; charset=utf-8'],
   '/agent-life.js': ['agent-life.js', 'text/javascript; charset=utf-8'],
   '/machine-telemetry.js': ['machine-telemetry.js', 'text/javascript; charset=utf-8'],
   '/agent-setup.js': ['agent-setup.js', 'text/javascript; charset=utf-8'],
@@ -121,7 +123,7 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
     try { return enrollments(JSON.parse(readFileSync(enrollment, 'utf8'))); }
     catch { throw Error('Check LEMON_GROVE_ENROLLMENT and the enrollment TLS files'); }
   }
-  const packages = [agentPackage()];
+  const packages = [signedPackage(agentPackage(),process.env.LEMON_GROVE_AGENT_SIGNER,process.env.LEMON_GROVE_AGENT_SIGNATURE)];
   const previous = process.env.LEMON_GROVE_AGENT_PREVIOUS;
   const digest = process.env.LEMON_GROVE_AGENT_PREVIOUS_SHA256;
   if (previous || digest) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0
+
+- Prepare read-only protocol 2 machine services locally on Debian and Ubuntu x64 with systemd. Verify a detached release signature and use a separate trusted helper.
+- Stage, cancel, activate, recover, roll back and retire the service without removing the machine identity. Service controls stay on the host.
+- Record local service evidence under Machines → Manage → Agent. Distinguish runtime, automatic start, boot changes, approved archive hashes and subsequent authenticated samples.
+- Preserve manual installations, static bindings and SQLite schema 6. No automatic migration or new storage grants.
+
 ## 0.17.1
 
 - Keep management and telemetry together under Machines. Preserve the selected machine, respect searches and redirect older Settings links.

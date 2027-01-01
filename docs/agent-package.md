@@ -1,9 +1,9 @@
 # Manual inventory agent package
 
-**Unsigned · lab only.** The console builds an uncompressed tar archive for Linux x64 and
+**Unsigned by default · lab only.** The console builds an uncompressed tar archive for Linux x64 and
 Node.js 24 with TypeScript support and `import.meta.main` (24.2 or newer in the 24 series).
-Install Node separately. There is no package manager step, privileged installer, remote
-command runner or automatic update. Windows and ARM hosts cannot run this distribution.
+Install Node separately. The archive has no installer or command runner. Permanent installation on
+Debian or Ubuntu requires a [separately trusted local helper](agent-service.md) and a verified signature. Windows and ARM hosts cannot run this distribution.
 Existing static storage bindings remain separate. Leave their deployments unchanged.
 
 ## Verify the download offline
@@ -13,7 +13,7 @@ Download the package as an administrator in Machines → Connect agent or Machin
 lowercase SHA-256 digest independently from a trusted release operator. Comparing a file
 only to a hash from the same download page cannot authenticate the publisher.
 
-The 0.17 package contains six regular files. The console builds `package.json` from
+The current package contains six regular files. The console builds `package.json` from
 the release version, includes `LICENSE.md`, and ships the inventory module as
 `src/agent.ts`. An independent [setup helper](agent-setup.md) is shipped as
 `src/agent-setup.ts` for local use only. The service never loads the helper.
@@ -28,12 +28,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.17.1-linux-x64.tar
+archive=lemon-grove-agent-0.18.0-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.17.1
-tar --no-same-owner -xf "$archive" -C agent-0.17.1
-(cd agent-0.17.1 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.18.0
+tar --no-same-owner -xf "$archive" -C agent-0.18.0
+(cd agent-0.18.0 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 
@@ -46,9 +46,21 @@ archive hash check and before extraction.
 openssl dgst -sha256 -verify release-public.pem -signature "$archive.sig" "$archive"
 ```
 
-Keep all signing secrets outside the application. This optional external check does
-not change the unsigned status of the console artifact. The console does not distribute
-signatures or manage signing keys.
+Keep all signing secrets outside the application. Export the exact archive from a trusted release tree in a clean directory with Node.js 24.
+
+```sh
+node --input-type=module -e "import {agentPackage} from './src/agent-package.ts'; import {writeFileSync} from 'node:fs'; const p=agentPackage(); writeFileSync(p.filename,p.bytes,{flag:'wx'}); console.log(p.sha256)"
+```
+
+Sign these exact bytes offline using RSA PKCS#1 v1.5 with SHA-256. Set
+`LEMON_GROVE_AGENT_SIGNER` to the operator-pinned RSA public SPKI PEM file
+and `LEMON_GROVE_AGENT_SIGNATURE` to the binary signature file, both read-only.
+Restart the console to load the matching pair. A partial or invalid pair blocks startup.
+Leave both unset for manual lab use. The internal manifest remains unsigned.
+The console offers a separate .sig download after successful verification.
+Compare the SHA-256 fingerprint of the DER SPKI through an independent channel
+and provision the same public key separately on the host. A signature authenticates
+a release archive only. It cannot prove which code is currently running.
 
 ## Install and associate
 

@@ -144,7 +144,9 @@ preserves the server defaults.
 
 Open **Machines → Manage → Agent** to prepare a [manual Linux x64 installation](agent-package.md),
 review version and certificate changes, or suspend inventory requests. Only administrators
-can download the unsigned lab archive. Verify its digest independently. Node.js 24.2 or
+can download the archive. For a [permanent read-only service](agent-service.md) on Debian
+or Ubuntu use a signed release and an independently trusted helper. Import a fresh
+status report on the Agent tab after pairing. For manual lab use the archive may be unsigned. Verify its digest independently. Node.js 24.2 or
 newer in the 24 series is required on the target. No remote installation runs.
 
 Read the [lifecycle procedure](agent-onboarding.md#agent-lifecycle) before rotating

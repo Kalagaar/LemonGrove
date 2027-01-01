@@ -5,6 +5,7 @@ import { agentVersion } from './agent-inventory.ts';
 export type AgentPackage = {
   filename: string; version: string; target: 'linux-x64'; protocol: 1;
   sha256: string; size: number; signed: false; bytes: Buffer;
+  detached?: {signer:string; signature:string};
 };
 
 const limit = 1024 * 1024;

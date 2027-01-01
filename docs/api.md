@@ -1,5 +1,19 @@
 # Console HTTP API v1
 
+### Local machine service evidence
+
+The existing administrator-only `POST /api/settings/machines` accepts
+`action=serviceReport`, machine `id`, current `revision` and the exact
+[status object](agent-service.md#interpret-status) in `report` for paired Linux
+machine agents only. The timestamp must increase, be at most five minutes old and
+no more than 30 seconds ahead. The latest operator observation is kept in the registry
+until replaced or unpaired. Repeated observations of an enabled, active selection
+can record a changed boot ID. This neither grants trust nor writes telemetry.
+On initial standalone confirmation, optional `packageDigest` is an independently
+verified lowercase SHA-256. Known archives must match. Package metadata can
+include `detached` with `signature` (base64) and `signer` (SHA-256 of DER SPKI).
+The embedded manifest's `signed` flag remains false.
+
 Use the prefix `/api/v1/` for the endpoints below. The unversioned `/api/` prefix is an alias.
 Requests use the console session cookie. Changes require same-origin checks and JSON request bodies
 up to 64,000 bytes. Login sets an HTTP-only cookie. Successful responses are JSON except for
