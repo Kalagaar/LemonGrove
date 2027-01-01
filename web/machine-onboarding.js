@@ -3,7 +3,7 @@ import { download } from './agent-life.js';
 import { icon } from './icons.js';
 import { send } from './login.js';
 
-import { configuration, escapeText as esc, localInstructions, localReport, renderChecks, steps, summary, templates } from './machine-checks.js';
+import { machineHref, configuration, escapeText as esc, localInstructions, localReport, renderChecks, steps, summary, templates } from './machine-checks.js';
 const request=body=>send('POST','api/settings/machines',body);
 const button=(key,title,primary=false)=>`<button type="button" class="btn${primary?' main':''}" data-step="${key}">${title}</button>`;
 const option=(id,label,selected)=>`<option value="${esc(id)}" ${id===selected?'selected':''}>${esc(label)}</option>`;
@@ -20,7 +20,9 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   const d=dialog('<div class="mc-form fields join"></div>');
   const box=d.firstElementChild, get=s=>box.querySelector(s);
   d.setAttribute('aria-labelledby','join-heading');
-  let busy=false;
+  let busy=false, adopting=true;
+  // Keep the UUID only inside this open wizard. Installation and adoption use separate inputs.
+  const inputs=new Map();
   const action=id=>get('[data-step="'+id+'"]');
   function page(title,body,controls) {
     box.innerHTML=`<h2 tabindex="-1" id="join-heading">${esc(title)}</h2>${body}
@@ -57,12 +59,23 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
         <label>Machine ID<input name="id" required maxlength="64" value="${esc(values.id)}">
           <small class="sub">Use the same permanent ID in the agent configuration. Use a new ID for replacement hardware.</small></label>
         <label>Operating system<select name="os">${['Linux','Windows','Other'].map(s=>option(s,s,values.os)).join('')}</select></label>
-        <label>Machine type<select name="kind">${Object.entries(kinds).map(([k,t])=>option(k,t,values.kind)).join('')}</select></label>
+        <p data-platform class="warn" role="status" hidden>Standalone agent setup requires Linux x64. You can register this machine and link a Lemonade instance.</p>
+        <label>Machine type<select name="kind" required>${Object.entries(kinds).map(([k,t])=>option(k,t,values.kind)).join('')}</select></label>
         <label data-host>Parent host<select name="parent"><option value="">Unknown</option>${hosts.map(m=>option(m.id,m.name,values.parent)).join('')}</select></label>
       </form>`,button('back','Back')+button('draft','Save draft')+button('save','Register machine',true));
     const form=get('form'), kind=form.elements.kind;
+    const os=form.elements.os;
+    os.onchange=()=>{
+      const linux=os.value==='Linux';
+      get('[data-platform]').hidden=linux;
+      get('.join-progress').hidden=!linux;
+      const lxc=kind.querySelector('[value=lxc]');
+      lxc.disabled=!linux;
+      if(!linux&&kind.value==='lxc')kind.selectedIndex=-1;
+      kind.onchange();
+    };
     kind.onchange=()=>{get('[data-host]').hidden=kind.value==='bare-metal';};
-    kind.onchange();
+    os.onchange();
     const read=()=>({path:values.path,...Object.fromEntries(new FormData(form))});
     action('back').onclick=choose;
     action('draft').onclick=()=>{draft=read();d.close();done(registry,null,'Draft kept until this page is reloaded.');};
@@ -75,11 +88,13 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
         machine=registry.rows.find(r=>r.id===id.trim());
         if(values===draft||id.trim()===draft?.id?.trim()) draft=undefined;
         done(registry,machine.id,'Machine registered. No agent access granted.');
-        prepare(adopt);
+        if(os==='Linux')prepare(adopt);
+        else link(true);
       });
     };
   }
-  function prepare(adopt=true){
+  function prepare(adopt=adopting){
+    adopting=adopt;
     const info=registry.standalone?.[machine.id];
     const protectedLink=machine.links.some(link=>registry.instances.some(n=>n.node===link.node&&(n.reserved||n.production)));
     if(protectedLink||machine.pair){
@@ -90,7 +105,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     const available=linux&&info?.configured&&info.eligible&&!info.duplicate;
     const pkg=linux&&registry.packages?.[0];
     const issue=info?.duplicate?'Duplicate UUID. Check cloned installations.':info?.configured?
-      info.reason||'Check eligibility in Settings.':'No enrollment for this ID. Return here after provisioning.';
+      info.reason||'Check eligibility in Manage.':'No enrollment for this ID. Return here after provisioning.';
     page('Connect agent · '+machine.name,steps(2)+`<div class="join-layout"><div>
       <h3>${adopt?'Check the installed agent':'Assisted installation'}</h3>
       ${linux?`<ol class="join-list">
@@ -116,7 +131,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     });
     if(linux){
       action('switch').onclick=()=>prepare(!adopt);
-      action('config').onclick=()=>configure({mode:adopt?'existing':'guided',adopt});
+      action('config').onclick=()=>configure(inputs.get(adopt)??{mode:adopt?'existing':'guided',adopt});
       action('report').onclick=()=>{
         page('Local preflight · '+machine.name,steps(2)+localInstructions(),
           button('cancel','Finish later')+button('back','Back',true));
@@ -131,11 +146,12 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   }
 
   function configure(saved){
+    adopting=saved.adopt;
     const configured=registry.standalone?.[machine.id]?.agentId;
-    page('Configure agent · '+machine.name,steps(3)+configuration(machine,{...saved,agentId:configured}),
+    page('Configure agent · '+machine.name,steps(3)+configuration(machine,{...saved,agentId:configured??saved.agentId}),
       button('back','Back')+button('exit','Save and exit')+
       (!configured&&globalThis.crypto?.randomUUID?button('generate','Generate UUID'):'')+button('preview','Preview files',true));
-    const fields=()=>Object.fromEntries([...box.querySelectorAll('input[name],select[name]')].map(f=>[f.name,f.value.trim()]));
+    const fields=(trim=true)=>Object.fromEntries([...box.querySelectorAll('input[name],select[name]')].map(f=>[f.name,trim?f.value.trim():f.value]));
     const out=get('[data-preview]');
     function clear(){out.replaceChildren();get('[role=alert]').textContent='';}
     for(const f of box.querySelectorAll('input[name]'))f.oninput=clear;
@@ -144,7 +160,11 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     if(action('generate'))action('generate').onclick=()=>{
       clear();get('[name=agentId]').value=crypto.randomUUID();
     };
-    action('back').onclick=()=>prepare(saved.adopt);
+    const back=()=>{
+      inputs.set(adopting,{...fields(false),adopt:adopting});
+      prepare();
+    };
+    action('back').onclick=back;
     action('exit').onclick=()=>{
       const values={...fields(),adopt:saved.adopt};
       delete values.agentId;
@@ -157,7 +177,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
         out.innerHTML=templates(machine,registry,fields())+button('return','Return to prerequisites');
         saveTemplates(out);
         localReport(out);
-        action('return').onclick=()=>prepare();
+        action('return').onclick=back;
         out.scrollIntoView({block:'start'});
       }catch(error){get('[role=alert]').textContent=error.message;}
     };
@@ -168,9 +188,9 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     const info=registry.standalone?.[machine.id];
     const allowed=!machine.pair?.suspended&&info?.configured&&info.eligible&&!info.duplicate;
     page('Diagnostics · '+machine.name,`<p>Check this agent once using the configured enrollment. No changes to trust, polling or history.</p>
-      ${allowed?'':`<p class="warn">${machine.pair?.suspended?'Collection suspended. Check certificate revocation and use Verify & resume in Settings.':esc(info?.reason||'Review enrollment and identity in Settings.')}</p>`}
+      ${allowed?'':`<p class="warn">${machine.pair?.suspended?'Collection suspended. Check certificate revocation and use Verify & resume in Manage.':esc(info?.reason||'Review enrollment and identity in Manage.')}</p>`}
       <div role="status" data-checks></div>`,
-      button('cancel','Close')+(!paired?button('back','Back'):'<a class="btn" href="#settings-machines">Manage agent</a>')+
+      button('cancel','Close')+(!paired?button('back','Back'):`<a class="btn" href="${machineHref(machine.id,true)}">Manage agent</a>`)+
       (allowed?button('diagnose','Run diagnostics',true):''));
     if(!paired)action('back').onclick=()=>prepare();
     if(allowed)action('diagnose').onclick=()=>run(async()=>{
@@ -231,13 +251,13 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       } catch(error) {prepare();throw error;}
     });
   }
-  function link(){
+  function link(registered=false){
     const taken=registry.rows.flatMap(m=>m.links);
     const free=registry.instances.filter(n=>!(machine.pair&&(n.production||n.reserved))&&!taken.some(l=>l.node===n.node||l.endpoint===n.endpoint));
-    page('Link Lemonade · '+machine.name,`<p>Keep this machine ID and its telemetry. Service readings remain separate. Existing links are preserved.</p>
+    page('Link Lemonade · '+machine.name,`<p>${registered?'Machine registered. Link a service now or later.':'Keep this machine ID.'} Service readings remain separate. Existing links are preserved.</p>
       ${free.length?`<label>Instance<select>${free.map((n,i)=>option(i,n.name+' · '+n.node)).join('')}</select></label>`:'<p>No unassigned instances.</p>'}
       <a href="#setup-monitor">Monitor a new server</a>`,
-      button('cancel','Cancel')+(free.length?button('link','Link instance',true):''));
+      button('cancel',registered?'Done':'Cancel')+(free.length?button('link','Link instance',true):''));
     if(free.length) action('link').onclick=()=>run(async()=>{
       const {id,name,os,kind,parent,links}=machine;
       const {node,endpoint}=free[Number(get('select').value)];

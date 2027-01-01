@@ -8,27 +8,34 @@ const table = (heads, rows, empty) => `<div class="scroll"><table><thead><tr>${h
 const tabs = ['Library', 'Downloads', 'Storage', 'Hosts', 'Agents', 'Placement', 'Distribution', 'Benchmark'];
 const button = (text, action, i, enabled = true) => `<button class="btn" data-action="${action}" data-i="${i}" ${enabled ? '' : 'disabled'}>${text}</button>`;
 
-export async function modelTools(root, fleet) {
+export async function modelTools(root, fleet, selection = {}) {
   const $ = s => root.querySelector(s);
   let servers;
   try { ({ servers } = await send('GET', 'api/settings')); }
   catch (e) { root.textContent = e.message; return; }
-  if (!servers.length) return;
+  if (!root.isConnected || !servers.length) return;
   root.innerHTML = `<div class="history-tools"><div class="model-tabs">${tabs.map(t => `<button class="btn" data-tab="${t}">${t === 'Benchmark' ? 'Benchmark Lab' : t}</button>`).join('')}</div>
     <select aria-label="Model server" data-node>${servers.map((n,i) => `<option value="${i}">${esc(n.name)}</option>`).join('')}</select>
     <button class="btn" data-refresh>Refresh</button></div>
     <div class="card"><div data-panel></div><div role="status" class="said" data-status></div></div>`;
   let inference;
-  let tab = tabs[0], generation = 0, timer, profile = 'Default', picked = '', location = 'shared';
+  let tab = selection.tab ?? tabs[0], generation = 0, timer, profile = 'Default', picked = '', location = 'shared';
   const panel = $('[data-panel]'), status = $('[data-status]');
-  const current = () => servers[+$('[data-node]').value];
+  const server = $('[data-node]');
+  if (selection.id) {
+    const index = servers.findIndex(n => n.id === selection.id && n.url === selection.url);
+    if (index < 0) server.add(new Option('Select a server', '', false, true), 0);
+    else server.value = String(index);
+  }
+  const current = () => server.value === '' ? null : servers[+server.value];
   const choose = name => { picked = name; };
   function open(t, id) {
-    if (id && id !== current().id) {
+    if (id && id !== current()?.id) {
       const index = servers.findIndex(n => n.id === id);
       if (index < 0) { status.textContent = 'Refresh the server list.'; return; }
       inference = undefined;
-      $('[data-node]').value = index;
+      server.value = index;
+      selection.filters = null;
       picked = '';
     }
     status.textContent = '';
@@ -57,7 +64,7 @@ export async function modelTools(root, fleet) {
           action === 'read' ? answer.mbps.toFixed(1) + ' MB/s · random p95 ' + answer.p95ms.toFixed(2) + ' ms' :
           action === 'move' || action === 'switch' ? 'Checking files. Follow progress in Distribution.' : 'Server job · ' + answer.status;
         if (action === 'pull') {
-          tab = 'Downloads';
+          tab = selection.tab = 'Downloads';
           for (const b of root.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
         }
         dialog.close();
@@ -85,13 +92,22 @@ export async function modelTools(root, fleet) {
         servers.filter(v => v.modelVolume === s.modelVolume).map(v =>
           '<option value="' + esc(v.id) + '"' + (v === target ? ' selected' : '') + '>' + esc(v.name) + '</option>').join('') +
         '</select></label>' : ''}
+      <button class="btn" data-clear-filters>Clear filters</button>
       <span class="sub">${gb(free)} free · ${esc(s.modelVolume || 'Volume unspecified')}</span></div>
       ${target !== s ? '<p class="sub">Download compatibility for ' + esc(target.name) +
         '. Shared volume labels do not verify physical access. Installed inventory belongs to ' + esc(s.name) + '.</p>' : ''}
       <div data-rows></div><p class="sub">Registered models download into the server’s configured directory.
       ${s.modelDownloads ? '' : 'Enable model downloads in Settings → Servers.'}</p>`;
     const filter = $('input[type=search]'), state = $('[aria-label="Model state"]');
+    const kind = $('[data-function]');
+    if (selection.filters) {
+      filter.value = selection.filters.query;
+      state.value = selection.filters.state;
+      kind.value = selection.filters.kind;
+    }
     function paint() {
+      $('[data-clear-filters]').hidden = !filter.value && !kind.value && state.selectedIndex === 0;
+      selection.filters = { query: filter.value, state: state.value, kind: kind.value };
       const shown = items.map((item, i) => ({ ...item, i })).filter(m =>
         matchesFunction(m, $('[data-function]').value) &&
         (state.selectedIndex === 1 || state.selectedIndex === 3 || ['ready','install'].includes(m.hardware?.state)) &&
@@ -115,7 +131,13 @@ export async function modelTools(root, fleet) {
       picked = '';
       void refresh();
     };
-    filter.oninput = state.onchange = $('[data-function]').onchange = paint;
+    filter.oninput = state.onchange = kind.onchange = paint;
+    $('[data-clear-filters]').onclick = () => {
+      filter.value = '';
+      state.selectedIndex = kind.selectedIndex = 0;
+      paint();
+      filter.focus();
+    };
     paint();
     panel.onclick = e => {
       const b = e.target.closest('[data-action]');
@@ -266,6 +288,13 @@ export async function modelTools(root, fleet) {
     panel.onclick = null;
     panel.scrollTop = 0;
     panel.dataset.section = tab;
+    selection.tab = tab;
+    if (!s) {
+      panel.textContent = 'The previous server is no longer available. Select a server to continue.';
+      return;
+    }
+    selection.id = s.id;
+    selection.url = s.url;
     panel.textContent = 'Reading…';
     try {
       if (['Storage','Hosts','Agents','Placement'].includes(tab)) {
@@ -301,7 +330,7 @@ export async function modelTools(root, fleet) {
     void refresh();
   }
   for (const b of root.querySelectorAll('[data-tab]')) b.onclick = () => { status.textContent = ''; switchTab(b.dataset.tab); };
-  $('[data-node]').onchange = () => { inference = undefined; status.textContent = ''; picked = ''; location = 'shared'; profile = 'Default'; void refresh(); };
+  server.onchange = () => { selection.filters = null; inference = undefined; status.textContent = ''; picked = ''; location = 'shared'; profile = 'Default'; void refresh(); };
   $('[data-refresh]').onclick = () => { status.textContent = ''; void refresh(); };
   switchTab(tab);
 }

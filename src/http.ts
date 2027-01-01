@@ -314,12 +314,14 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
       switch (url.pathname) {
         case '/api/account': return v ? json(res, access.account(v)) : json(res, { error: 'Log in first' }, 401);
         case '/api/settings/profiles':
+        case '/api/settings/machine-types':
         case '/api/settings/setup-notice':
         case '/api/settings/management':
         case '/api/settings/backends':
         case '/api/settings/health': case '/api/settings/deliveries': case '/api/settings/backups': case '/api/settings/probes': {
           if (v?.role !== 'admin' || v.mustChange) return json(res, { error: 'Only administrators manage operations' }, v ? 403 : 401);
           if (url.pathname === '/api/settings/health') return json(res, diagnostics(fleet, snapshots));
+          if (url.pathname === '/api/settings/machine-types') return json(res, machines.linkedTypes());
           if (url.pathname === '/api/settings/setup-notice') {
             const {restored,duplicates}=settings.identityReview();
             return json(res,{restored,duplicates:duplicates.length});

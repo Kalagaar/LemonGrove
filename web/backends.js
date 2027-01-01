@@ -203,7 +203,12 @@ export async function backendView(box, ask, dialog, initial = '') {
     } catch (e) { status.textContent = e.message; }
     if (box.isConnected && current === request && data.active.length) timer = setTimeout(() => { if (box.isConnected) void refresh(); }, 2000);
   }
-  filter.onchange = () => { catalog(); if (filter.value) { testNode.value = filter.value; models(); } void refresh(); };
+  filter.onchange = () => {
+    window.history.replaceState(window.history.state, '', filter.value ? '#backends-' + encodeURIComponent(filter.value) : '#backends');
+    catalog();
+    if (filter.value) { testNode.value = filter.value; models(); }
+    void refresh();
+  };
   get('[data-refresh]').onclick = refresh;
   catalog();
   models();

@@ -48,7 +48,7 @@ export async function setupView(root, monitor=false) {
         <p>Restored ${esc(date(reviewState.restored))}. Check each server identity against your records.
         This checklist only records an administrator acknowledgement. It grants no permissions.</p>
         ${reviewState.servers.map(s=>`<label class="line"><input type="checkbox">${esc(s.name)} · ${esc(s.url)}</label>`).join('')}
-        <div class="acts"><a href="#settings-machines">Agents and certificates</a><a href="#settings-storage">Storage mappings</a></div>
+        <div class="acts"><a href="#machines/manage">Agents and certificates</a><a href="#settings-storage">Storage mappings</a></div>
         <label class="line"><input type="checkbox">I reviewed the applicable credentials, storage, notifications and automation settings.</label>
         <div><button class="btn" disabled data-ack>Complete review</button></div></div>`:''}
       ${draft?`<div class="card fields"><h2>${title(draft.mode)} · Saved draft</h2>
@@ -57,7 +57,7 @@ export async function setupView(root, monitor=false) {
       ${machines===null?'<p class="sub">Machine registry unavailable. Check Machines to see pending links.</p>':
         machines.length?`<div class="card fields"><h2>Machines without a current instance link</h2>
           ${machines.map(m=>`<div><b>${esc(m.name)}</b> · ${esc(m.os)} · ${esc(m.kind)} · ${m.links.length?'Review changed or missing endpoint':'No instance linked'}</div>`).join('')}
-          <a href="#settings-machines">Review machine links</a></div>`:''}
+          <a href="#machines/manage">Review machine links</a></div>`:''}
       <div class="setup-grid">
         <article class="card fields"><h2>Start with a machine</h2>
         <p>Register bare metal, a VM or a container before Lemonade is installed. In Machines, choose Add machine to register or connect an agent.</p>

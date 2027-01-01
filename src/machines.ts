@@ -83,6 +83,17 @@ export class Machines {
 
   #read(): Registry { return this.#fleet.store.setting<Registry>(key) ?? {revision:0, rows:[]}; }
 
+  // Admin-only display hints. Do not copy registry identities into the public fleet stream.
+  linkedTypes() {
+    const nodes = new Map(this.#fleet.nodes.map(n => [n.state.id,n]));
+    const types: Record<string,string> = Object.create(null);
+    for (const row of this.#read().rows) for (const link of row.links) {
+      const node = nodes.get(link.node);
+      if (node && current(node,link)) types[link.node] = row.kind;
+    }
+    return types;
+  }
+
   #standalone(row: Machine,rows:Machine[]) {
     const pair=row.pair, candidate=this.#candidates.find(c=>c.node===standaloneNode && c.machine===row.id);
     const agentId=candidate?.agentId??null;

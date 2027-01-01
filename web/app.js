@@ -7,6 +7,8 @@ import { comparison } from './comparison.js';
 import { historyView } from './history.js';
 import { icon } from './icons.js';
 import { gate } from './login.js';
+import { machinesView } from './machines.js';
+import { machineHref } from './machine-checks.js';
 import { machineOverview } from './machine-overview.js';
 import { storageView } from './storage-overview.js';
 import { nasDashboard } from './nas-dashboard.js';
@@ -33,6 +35,8 @@ let orders = { models: [], recent: [] }; // what can be loaded on the server sho
 let paused = false;
 let session = null; // who is looking
 let drawn = '';
+let linkedTypes = {};
+let typesReadAt = 0;
 let refreshHistory;
 const meters = new Map(); // node id -> [{ t, cpu, gpu, ... }]
 
@@ -128,8 +132,11 @@ function about(n, full) {
   const old = n.version && byVersion(n.version, newest) < 0;
   // In a card the software is on the left and the hardware on the right; the server's page has the hardware on its meters.
   const hardware = (key, label) => (full ? [] : [[key, label, part(n, key)]]);
+  const linked = linkedTypes[n.id];
+  const kind = linked || n.machine;
+  const instance = linked && n.machine && linked !== n.machine ? ' · Instance type: ' + MACHINE[n.machine] : '';
   const facts = [
-    [n.machine ?? 'unknown', 'Machine', MACHINE[n.machine] ?? 'not configured'],
+    [kind ?? 'unknown', linked ? 'Linked machine' : 'Instance type', kind ? MACHINE[kind] + instance : 'not set', instance && 'Check type mismatch'],
     ...hardware('cpu', 'CPU'),
     ['system', 'System', s && join(s.os, full && s.osDetail)],
     ...hardware('gpu', 'GPU'),
@@ -327,15 +334,20 @@ function paintNode(n) {
 }
 
 let paintComparison;
+let modelSelection = {};
 function modelsView() {
   $('#main').innerHTML = `<div class="head"><div><h1>Every model, on every server</h1><p class="sub">The models on disk, where they are loaded now, and the typical speed each one really reached.</p></div></div>
     ${session.user?.role === 'admin' ? '<section id="model-tools"></section><p><a class="btn" href="#settings-performance">Benchmarks and synthetic checks</a></p>' : ''}
     <div id="comparison"></div><div class="sh later"><h2>Model inventory</h2></div>
-    <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th>${esc(n.name)}${n.online ? '' : ' (offline)'}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
-  if ($('#model-tools')) modelTools($('#model-tools'), () => fleet);
+    <div class="card scroll"><table><thead><tr><th>Model</th><th>Type</th><th>Size</th>${fleet.nodes.map((n) => `<th data-matrix-node>${esc(n.name)}</th>`).join('')}</tr></thead><tbody id="matrix"></tbody></table></div>`;
+  if ($('#model-tools')) modelTools($('#model-tools'), () => fleet, modelSelection);
   paintComparison = comparison($('#comparison'));
 }
 function paintModels() {
+  document.querySelectorAll('[data-matrix-node]').forEach((el,i) => {
+    const n = fleet.nodes[i];
+    el.textContent = n.name + (n.online ? '' : ' (offline)');
+  });
   paintComparison(fleet, catalog, speeds);
   const top = Math.max(...speeds.map((s) => s.typical));
   $('#matrix').innerHTML = catalog.map((m) => `<tr><td>${esc(m.name)}</td><td>${icon(m.type)}${esc(TYPE[m.type] ?? m.type)}</td><td class="num">${m.sizeGb == null ? NONE : `${m.sizeGb.toFixed(1)} GB`}</td>${fleet.nodes.map((n) => {
@@ -347,10 +359,11 @@ function paintModels() {
 
 function current() {
   const h = location.hash.slice(1);
+  const machineRoute = /^machines(?:\/manage)?(?:\?|$)/.test(h) ? h.split('?')[0] : '';
   return {
     models: h === 'models',
     setup: session.user?.role === 'admin' && (h === 'setup' || h === 'setup-monitor' || h === 'nas-setup') ? h : '',
-    infrastructure: session.user?.role === 'admin' && /^(machines|storage|nas(?:\/[\w.-]+)?)$/.test(h) ? h : '',
+    infrastructure: session.user?.role === 'admin' && (machineRoute || /^(storage|nas(?:\/[\w.-]+)?)$/.test(h)) ? machineRoute || h : '',
     backends: /^backends(-|$)/.test(h) && session.user?.role === 'admin',
     settings: /^settings(-|$)/.test(h) ? h.slice(9) || 'servers' : undefined,
     node: h.startsWith('node-') ? fleet.nodes.find((n) => `node-${n.id}` === h) : undefined,
@@ -368,15 +381,24 @@ function render() {
   const { infrastructure } = current();
   if (infrastructure) {
     refreshHistory = undefined;
-    if (drawn !== location.hash) {
-      drawn = location.hash;
-      const machines = infrastructure === 'machines';
+    if (drawn !== infrastructure) {
+      drawn = infrastructure;
+      const machines = infrastructure === 'machines' || infrastructure === 'machines/manage';
       const box = document.createElement('div');
       $('#main').replaceChildren(box);
       updateMachines = undefined;
       if (machines) {
-        box.id = 'machine-overview';
-        updateMachines = machineOverview(box, fleet, dialog);
+        const id = new URLSearchParams(location.hash.split('?')[1]).get('id') || '';
+        if (infrastructure === 'machines/manage') {
+          box.id = 'machine-management';
+          box.innerHTML = '<div class="head"><h1>Manage machines</h1><a class="btn">Overview</a></div><div id="section"></div>';
+          const back = $('a', box);
+          back.href = machineHref(id);
+          void machinesView($('#section', box), dialog, id, selected => { back.href = machineHref(selected); });
+        } else {
+          box.id = 'machine-overview';
+          updateMachines = machineOverview(box, fleet, dialog, id);
+        }
       } else if (infrastructure === 'storage') {
         box.id = 'storage-overview';
         void storageView(box, () => fleet);
@@ -392,7 +414,7 @@ function render() {
   }
   updateMachines = undefined;
   if (/^#history(-|$)/.test(location.hash) || ['#availability', '#incidents'].includes(location.hash)) {
-    const shape = JSON.stringify([location.hash, fleet.historyDays, fleet.nodes.map((n) => [n.id, n.name])]);
+    const shape = JSON.stringify([location.hash.split('-')[0], fleet.historyDays, fleet.nodes.map((n) => [n.id, n.name])]);
     if (shape !== drawn) {
       drawn = shape;
       const page = location.hash.split('-')[0];
@@ -405,7 +427,7 @@ function render() {
   }
   refreshHistory = undefined;
   const { models, node, settings, backends, setup } = current();
-  const shape = setup || backends ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map((n) => [n.name, n.online]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
+  const shape = backends ? 'backends' : setup ? location.hash : settings ? `settings ${settings} ${location.hash}` : models ? `models ${JSON.stringify(fleet.nodes.map(n => [n.id, n.name]))}` : node ? `node ${node.id} ${node.name} ${node.production} ${fleet.historyDays} ${node.online} ${node.hasNpu && node.npuUsable} ${node.commands} ${node.models.map((m) => `${m.name} ${m.launch.join(' ')}`)}` : `fleet ${fleet.nodes.map((n) => [n.id, n.name, JSON.stringify([n.group, n.tags]), n.production, n.online, n.hasNpu && n.npuUsable, !!n.gpuMemTotal, !!n.ramTotal])}`;
   if (shape !== drawn) {
     if (setup) {
       const container = document.createElement('div');
@@ -444,8 +466,11 @@ async function refresh() {
     const details = models ? get('api/models') : node
       ? Promise.all(['requests', 'commands'].map((x) => get(`api/${x}?node=${encodeURIComponent(node.id)}`)))
       : get('api/history');
-    const [measurements, result] = await Promise.all([get('api/speeds'), details]);
+    const readTypes = !models && session.user?.role === 'admin' && Date.now() - typesReadAt > 30000;
+    const [measurements, result, types] = await Promise.all([get('api/speeds'), details,
+      readTypes ? get('api/settings/machine-types').catch(() => ({})) : null]);
     if (paused || refreshId !== id || node?.id !== current().node?.id) return;
+    if (types) { linkedTypes = types; typesReadAt = Date.now(); }
     speeds = measurements;
     if (models) catalog = result;
     else if (node) [requests, orders] = result;
@@ -481,12 +506,13 @@ function paintPause() {
   b.innerHTML = icon(paused ? 'play' : 'pause');
   b.title = paused ? 'Resume the figures' : 'Pause the figures';
   b.setAttribute('aria-label', b.title);
-  b.onclick = () => { paused = !paused; paintPause(); };
+  b.onclick = () => { paused = !paused; paintPause(); if (!paused) void refresh(); };
 }
 paintPause();
 
 /** The screen that stands before the console for this visitor, if any. */
 function barrier() {
+  if (location.hash === '#settings-machines') window.history.replaceState(window.history.state, '', '#machines/manage');
   if (location.hash === '#settings-backends') window.history.replaceState(window.history.state, '', '#backends');
   const { user, setup, openView } = session;
   if (setup) return 'setup';
@@ -497,6 +523,12 @@ async function start() {
   session = await get('api/session');
   const closed = barrier();
   addEventListener('hashchange', () => {
+    // A modal belongs to the view that opened it, even when mounted under body.
+    for (const modal of document.querySelectorAll('dialog[open]')) modal.close();
+    drawn = '';
+    modelSelection = {};
+    linkedTypes = {};
+    typesReadAt = 0;
     fetching = null;
     ++refreshId;
     if (barrier() !== closed) { location.reload(); return; }

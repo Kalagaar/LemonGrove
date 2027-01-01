@@ -13,7 +13,7 @@ const registry={instances:[link],rows:[
 ]};
 
 // Intercept every request, including the registry. Never start a server or contact a machine.
-async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.resolve(), samples?:unknown[]) {
+async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.resolve(), samples?:unknown[],initialId='') {
   const calls:unknown[]=[];
   await page.route('**/*',async route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -21,7 +21,7 @@ async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.reso
       <meta name="viewport" content="width=device-width,initial-scale=1">
       <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="machine-overview.css">
       <main></main><script type="module">import {machineOverview} from './machine-overview.js';
-      window.update=machineOverview(document.querySelector('main'),${JSON.stringify(initial)})</script>` });
+      window.update=machineOverview(document.querySelector('main'),${JSON.stringify(initial)},undefined,${JSON.stringify(initialId)})</script>` });
     if(path==='/api/settings/machines') {
       calls.push([req.method(),req.postDataJSON()]);
       await wait;
@@ -62,7 +62,7 @@ test('zero registrations and changed endpoints never hide unassigned instances',
   await page.setViewportSize({width:320,height:780});
   await open(page,fleet,{rows:[],instances:[link]});
   await expect(page.getByRole('heading',{name:'Unassigned instances'})).toBeVisible();
-  await expect(page.locator('a')).toHaveAttribute('href','#settings-machines');
+  await expect(page.locator('a')).toHaveAttribute('href','#machines/manage');
   expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(320);
   await page.evaluate('window.update({t:1,nodes:[]})');
   await expect(page.getByRole('status')).toContainText('No machines or servers yet');
@@ -161,4 +161,36 @@ for(const first of [true,false])test('missing guest rates '+(first?'wait for a s
   await expect(page.locator('.mt-note')).toContainText(first?'30 seconds':'sensor access');
   await expect(page.locator('.mt-metrics')).not.toContainText('0 B/s');
   await expect(page.locator('.mt-chart')).toContainText(first?'Waiting for second sample':'No CPU samples');
+});
+
+test('search stays applied to unassigned instances across live updates and clears a filtered selection',async({page})=>{
+  const data={...registry,instances:[],rows:registry.rows.map(row=>({...row,links:[]}))};
+  await open(page,fleet,data);
+  const picker=page.locator('.mo-picker');
+  await picker.locator('[data-id=":free"]').click();
+  const search=page.getByRole('searchbox');
+  await search.fill('Guest');
+  await expect(page.locator('.mo-group:visible h2')).toHaveText('Guest');
+  await expect(picker.locator('[aria-pressed=true][hidden]')).toHaveCount(0);
+  await page.evaluate('window.update('+JSON.stringify(fleet)+')');
+  await expect(picker.locator('[data-id=":free"]')).toBeHidden();
+  await expect(page.locator('.mo-group:visible h2')).toHaveText('Guest');
+  await picker.locator('[data-id=guest]').click();
+  await expect(page.getByRole('link',{name:'Manage'})).toHaveAttribute('href','#machines/manage?id=guest');
+  await search.fill('zzz');
+  await expect(page.locator('.mo-group:visible')).toHaveCount(0);
+  await expect(page.locator('.mo-message')).toContainText('No matching');
+  await expect(page.getByRole('link',{name:'Manage'})).toHaveAttribute('href','#machines/manage');
+  await search.fill('');
+  await expect(picker.locator('[data-id=":free"]')).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('');
+});
+
+test('missing requested ID never opens another machine or reads its telemetry',async({page})=>{
+  const data={...registry,rows:registry.rows.map(row=>({...row,pair:{node:'@machine',scope:'vm'}}))};
+  const calls=await open(page,fleet,data,Promise.resolve(),[],'retired');
+  await expect(page.locator('.mo-message')).toContainText('Requested machine unavailable');
+  await expect(page.locator('.mo-group:visible')).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'Manage'})).toHaveAttribute('href','#machines/manage?id=retired');
+  expect(calls).toEqual([['POST',{action:'list'}]]);
 });

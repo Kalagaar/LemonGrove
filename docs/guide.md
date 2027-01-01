@@ -142,7 +142,7 @@ preserves the server defaults.
 
 ## Upgrading to 0.11.0
 
-Open **Settings → Machines → Agent** to prepare a [manual Linux x64 installation](agent-package.md),
+Open **Machines → Manage → Agent** to prepare a [manual Linux x64 installation](agent-package.md),
 review version and certificate changes, or suspend inventory requests. Only administrators
 can download the unsigned lab archive. Verify its digest independently. Node.js 24.2 or
 newer in the 24 series is required on the target. No remote installation runs.
@@ -157,7 +157,7 @@ and reconcile trust before reverting the console.
 
 ## Upgrading to 0.10.0
 
-Open **Settings → Machines** as an administrator. Register a durable ID, choose the
+Open **Machines → Manage** as an administrator. Register a durable ID, choose the
 operating system and machine type, then link existing Lemonade instances. Add new
 Lemonade endpoints under **Servers**. Each instance belongs to at most one machine.
 Group guests under a registered physical host. These declarations do not install
@@ -176,7 +176,7 @@ Open **Machines → Add machine** as an administrator. A first sample establishe
 adopt an existing agent or start with a running Lemonade server. Save an unfinished
 identity on the current page or finish registration and return later to connect the
 agent. Trust decisions are never saved in a draft. Link eligible Lemonade instances
-without replacing the machine ID. Use **Settings → Machines** for certificates,
+without replacing the machine ID. Use **Machines → Manage** for certificates,
 suspension and revocation. Viewer and public access remain unchanged.
 
 The optional [read-only machine agent](machine-telemetry.md) runs on Linux x64
@@ -195,7 +195,7 @@ suspends standalone collection until an administrator verifies and resumes it.
 No database migration or new runtime dependency is needed. Agents remain optional.
 Existing agent trust and download permissions are unchanged. Keep your private binding file mounted read-only across upgrades.
 
-- **Machines** shows instance telemetry grouped by machine, including unassigned servers. **Settings → Machines** manages registrations and agent associations.
+- **Machines** shows instance telemetry grouped by machine, including unassigned servers. **Machines → Manage** manages registrations and agent associations.
 - **Storage** shows available local cache observations, declared disks, NFS and SMB shares, mounted LUN declarations and configured appliances. Open an appliance to inspect its NAS dashboard. Mapped nodes reflect registry links to a unique reporting pool. See [storage evidence](onboarding.md#daily-operation) for the limits of these observations.
 - **Settings → Storage** records model folders in the console. Reuse a volume ID for a physical capacity pool, a root ID for the same cache, and give each server its own absolute path and access mode. Use distinct IDs for independent disks. Review the draft, then save. Removing an entry forgets the declaration only. Backups include these paths, so keep them private.
 - A server's existing model volume ID remains an independent declaration. The registry does not change it, select a download target, create directories or grant access. Even a matching agent volume cannot verify a typed path. Filtered and mixed views can expose different repositories. Conflicting capacities are withheld.

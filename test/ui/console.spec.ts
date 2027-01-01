@@ -12,12 +12,17 @@ import { createApp } from '../../src/http.ts';
 import { agentPackage } from '../../src/agent-package.ts';
 import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
+const test = base.extend<{ multiLab: boolean; peer: FakeLemonade | null; hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
   enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
   resourceLab: [false, { option: true }],
   backendLab: [false, { option: true }],
-  page: async ({ page, backendLab, resourceLab, hardwareLab, enrollmentLab }, use, info) => {
+  multiLab: [false, { option: true }],
+  peer: async ({ multiLab }, use) => {
+    const peer = multiLab ? new FakeLemonade() : null;
+    try { await use(peer); } finally { await peer?.stop(); }
+  },
+  page: async ({ page, peer, backendLab, resourceLab, hardwareLab, enrollmentLab }, use, info) => {
     const fake = new FakeLemonade();
     let attempts = 0;
     const receiver = createServer((req, res) => {
@@ -25,7 +30,9 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
       res.writeHead(++attempts === 1 ? 503 : 204).end();
     });
     await new Promise<void>((done) => receiver.listen(0, '127.0.0.1', done));
-    const config = parseConfig({ servers: [{ id: 'alpha', name: 'Alpha', url: await fake.start(), requiredModels: ['chat'] }] });
+    const config = parseConfig({ servers: [
+      ...(peer ? [{ id: 'peer', name: 'Peer', url: await peer.start() }] : []),
+      { id: 'alpha', name: 'Alpha', url: await fake.start(), requiredModels: ['chat'] }] });
     fake.models = [model('assistant', { pinned: true })];
     if (resourceLab) {
       const path = '/private/cache/models--demo--story/snapshots/' + 'a'.repeat(40) + '/story.gguf';
@@ -87,6 +94,108 @@ const test = base.extend<{ hardwareLab: boolean; backendLab: boolean; resourceLa
       store.close();
     }
   },
+});
+
+test.describe('Multiple servers', () => {
+  test.use({ multiLab: true });
+  test('another server going offline does not redirect model actions', async ({ page, peer }) => {
+    await page.locator('header a[href="#models"]').click();
+    const target = page.getByLabel('Model server');
+    await target.selectOption({ label: 'Alpha' });
+    const placement = page.locator('[data-tab="Placement"]');
+    await placement.click();
+    const first = page.locator('[data-matrix-node]').first();
+    await expect(first).toHaveText('Peer');
+    await peer!.stop();
+    await expect(first).toHaveText('Peer (offline)', { timeout: 16000 });
+    await expect(target.locator('option:checked')).toHaveText('Alpha');
+    await expect(placement).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+test('navigation keeps machine management in Machines and closes editors on Back', async ({page}) => {
+  await page.locator('#tomachines').click();
+  await page.getByRole('link',{name:'Manage',exact:true}).click();
+  await expect(page).toHaveURL(/#machines\/manage/);
+  await expect(page.locator('#tomachines')).toHaveAttribute('aria-current','page');
+  await expect(page.locator('.settings')).toHaveCount(0);
+  await page.getByRole('button',{name:'Register machine'}).click();
+  await page.getByLabel('Machine type').selectOption('vm');
+  await page.getByRole('button',{name:'Save machine'}).click();
+  await expect(page.locator('.mc-banner')).toContainText('Virtual machine');
+  await page.locator('header a[href="#fleet"]').click();
+  await expect(page.locator('[data-about]').first()).toContainText('VM');
+  await page.locator('#tosettings').click();
+  await page.getByRole('button',{name:'Add a server'}).click();
+  await page.goBack();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await page.goto(new URL('/#settings-machines',page.url()).href);
+  await expect(page.locator('.mc-banner')).toContainText('Virtual machine');
+  await expect(page).toHaveURL(/#machines\/manage/);
+});
+
+test('server filters update the address in History and Backends',async({page})=>{
+  await page.locator('header a[href="#history"]').click();
+  await page.getByLabel('Server',{exact:true}).selectOption('alpha');
+  await expect(page).toHaveURL(/#history-alpha$/);
+  await page.locator('#tobackends').click();
+  await page.locator('[data-node-filter]').selectOption('alpha');
+  await expect(page).toHaveURL(/#backends-alpha$/);
+  await page.reload();
+  await expect(page.locator('[data-node-filter]')).toHaveValue('alpha');
+  await page.locator('[data-node-filter]').selectOption('');
+  await expect(page).toHaveURL(/#backends$/);
+});
+
+test('Library refresh retains filters and mobile actions are in view',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('header a[href="#models"]').click();
+  const search=page.getByLabel('Search models');
+  await expect(search).toBeVisible();
+  expect(await page.locator('.model-tabs button').evaluateAll(buttons =>
+    new Set(buttons.map(b=>b.getBoundingClientRect().top)).size)).toBeLessThanOrEqual(2);
+  await search.fill('chat');
+  await page.getByLabel('Model state').selectOption({label:'Installed'});
+  await page.locator('#model-tools [data-refresh]').click();
+  await expect(search).toHaveValue('chat');
+  await expect(page.getByLabel('Model state')).toHaveValue('Installed');
+  const box=page.locator('[data-rows] .scroll');
+  await expect.poll(()=>box.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('button',{name:'Clear filters'}).click();
+  await expect(search).toHaveValue('');
+  await expect(page.getByLabel('Model state')).toHaveValue('Compatible');
+});
+
+test('short observation windows distinguish small coverage from zero', async ({ page }) => {
+  await page.route('**/api/availability?days=7', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    Object.assign(data.rows[0], { up: 1000, down: 0, maintenance: 0 });
+    await route.fulfill({ json: data });
+  });
+  await page.locator('header a[href="#availability"]').click();
+  await expect(page.locator('.availability .kpi').nth(1)).toContainText('<0.01%');
+  await expect(page.locator('.availability')).toContainText('Limited coverage');
+});
+
+test('a failed filter change cannot leave previous incidents or uptime under new filters',async({page})=>{
+  await page.locator('header a[href="#incidents"]').click();
+  await expect(page.locator('.issues [data-id]').first()).toBeVisible();
+  const reject = (r: import('@playwright/test').Route)=>r.fulfill({status:503,json:{error:'Temporarily unavailable'}});
+  await page.route('**/api/incidents?**',reject);
+  await page.getByLabel('Status',{exact:true}).selectOption('closed');
+  await expect(page.locator('#main [role=status]')).toContainText('Temporarily unavailable');
+  await expect(page.locator('.issues [data-id]')).toHaveCount(0);
+  await page.locator('header a[href="#availability"]').click();
+  await expect(page.locator('.availability .kpi').first()).toBeVisible();
+  await page.route('**/api/availability?days=1',reject);
+  await page.getByText('1d',{exact:true}).click();
+  await expect(page.locator('#main [role=status]')).toContainText('Temporarily unavailable');
+  await expect(page.locator('.availability .kpi')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Export CSV'})).toBeDisabled();
+  await page.unroute('**/api/availability?days=1');
+  await page.getByRole('button',{name:'Refresh'}).click();
+  await expect(page.locator('.availability .kpi').first()).toBeVisible();
 });
 
 test('schedule survives reload and manual restore creates a separate copy', async ({ page }) => {
@@ -351,14 +460,14 @@ test.describe('Backend lab', () => {
     await expect(page.locator('[data-node-filter]')).toHaveCount(0);
     await page.goForward();
     await expect(page.locator('main h1')).toHaveText('Backends');
-    await expect(page.locator('[data-node-filter]')).toHaveValue('');
+    await expect(page.locator('[data-node-filter]')).toHaveValue('alpha');
     await expect(page.locator('.top nav [aria-current]')).toHaveText(['Backends']);
   });
 
   test('viewer and open sessions cannot load the manager through direct or legacy links', async ({ page }) => {
     const requests: string[] = [];
     page.on('request', request => {
-      if (/\/api\/settings\/(backends|nas)/.test(request.url())) requests.push(request.url());
+      if (/\/api\/settings\/(backends|nas|machines|machine-types)/.test(request.url())) requests.push(request.url());
     });
     for (const user of [{ name: 'reader', role: 'viewer' }, null]) {
       await page.route('**/api/session', route => route.fulfill({ json: { user, openView: true, setup: false } }));
@@ -366,9 +475,9 @@ test.describe('Backend lab', () => {
       await expect(page.locator('#me')).toBeVisible();
       await expect(page.locator('#tobackends')).toBeHidden();
       await expect(page.locator('#tonas')).toBeHidden();
-      for (const hash of ['#backends', '#backends-alpha', '#settings-backends', '#nas', '#machines', '#storage']) {
+      for (const hash of ['#backends', '#backends-alpha', '#settings-backends', '#nas', '#machines', '#machines/manage', '#settings-machines', '#storage']) {
         await page.goto(new URL('/' + hash, page.url()).href);
-        await expect(page).toHaveURL(new URL('/' + (hash === '#settings-backends' ? '#backends' : hash), page.url()).href);
+        await expect(page).toHaveURL(new URL('/' + (hash === '#settings-backends' ? '#backends' : hash === '#settings-machines' ? '#machines/manage' : hash), page.url()).href);
         await expect(page.locator('.top nav [aria-current]')).toHaveText(['Fleet']);
         await expect(page.locator('[data-node-filter]')).toHaveCount(0);
       }
@@ -690,8 +799,8 @@ test('Configuration profiles compare launch values locally without issuing order
 });
 
 test('Machines register and group instances without an agent, retain metadata and remove safely', async ({page})=>{
-  await page.getByRole('link',{name:'Settings'}).click();
-  await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
+  await page.locator('#tomachines').click();
+  await page.getByRole('link',{name:'Manage',exact:true}).click();
   const box=page.locator('#section');
   await box.getByText('Register machine',{exact:true}).click();
   const dialog=page.getByRole('dialog');
@@ -718,8 +827,8 @@ test('Machines register and group instances without an agent, retain metadata an
 test.describe('Inventory enrollment',()=>{
   test.use({enrollmentLab:true});
   test('Machines pair an inventory-only agent over mTLS and recheck before saving', async ({page})=>{
-    await page.getByRole('link',{name:'Settings'}).click();
-    await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
+    await page.locator('#tomachines').click();
+    await page.getByRole('link',{name:'Manage',exact:true}).click();
     const box=page.locator('#section'), d=page.getByRole('dialog');
     await box.getByText('Register machine',{exact:true}).click();
     await d.getByRole('button',{name:'Save machine'}).click();
@@ -755,8 +864,8 @@ test.describe('Inventory enrollment',()=>{
 });
 
 test('Linux inventory package is admin-served, checked and downloadable without enrollment', async ({page})=>{
-  await page.getByRole('link',{name:'Settings'}).click();
-  await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
+  await page.locator('#tomachines').click();
+  await page.getByRole('link',{name:'Manage',exact:true}).click();
   const box=page.locator('#section'), d=page.getByRole('dialog');
   await box.getByText('Register machine',{exact:true}).click();
   await d.getByRole('button',{name:'Save machine'}).click();
@@ -778,8 +887,8 @@ test('Linux inventory package is admin-served, checked and downloadable without 
 test.describe('Agent lifecycle',()=>{
   test.use({enrollmentLab:'upgrade'});
   test('Agent update waits for approval and suspension persists across reload',async ({page})=>{
-    await page.getByRole('link',{name:'Settings'}).click();
-    await page.locator('main').getByRole('link',{name:'Machines',exact:true}).click();
+    await page.locator('#tomachines').click();
+    await page.getByRole('link',{name:'Manage',exact:true}).click();
     const box=page.locator('#section'), d=page.getByRole('dialog');
     await box.getByText('Register machine',{exact:true}).click();
     await d.getByRole('button',{name:'Save machine'}).click();

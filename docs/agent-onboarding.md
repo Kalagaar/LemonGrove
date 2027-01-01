@@ -93,7 +93,7 @@ changing the candidate file or rotating credentials.
 
 ## 3. Verify before associating
 
-As an administrator open **Settings → Machines**. Use **Register machine** on
+As an administrator open **Machines → Manage**. Use **Register machine** on
 an unassigned instance or **Add machine** to create a record first. The ID is
 permanent. Use **Edit machine** to link additional instances. An instance whose
 address changed must be reviewed again. Unlink it explicitly before assigning
@@ -136,7 +136,7 @@ future checks through that candidate. Revoke compromised credentials separately.
 
 ## Agent lifecycle
 
-Open **Settings → Machines → Agent** as an administrator. The console builds an
+Open **Machines → Manage → Agent** as an administrator. The console builds an
 [unsigned lab archive](agent-package.md) for Linux x64. New installations require
 an eligible linked instance and manual configuration. Static and production links
 exclude the machine from package delivery and enrollment. Verify the service identity,

@@ -377,6 +377,11 @@ test('guided machine setup builds local templates and never submits device or cr
   await expect(d.getByRole('alert')).toContainText('UUID');
   const uuid='c8831551-b27a-4518-8fb2-6af663d59024';
   await d.getByLabel('Agent UUID').fill(uuid);
+  const host=d.getByLabel('Agent hostname or IPv4');
+  await expect(host).toHaveValue('');
+  await step('Preview files').click();
+  await expect(d.getByRole('alert')).toContainText('hostname');
+  await host.fill('atlas.example');
   await step('Preview files').click();
   const pre=d.locator('pre');
   const agent=JSON.parse(await pre.first().innerText());
@@ -454,6 +459,7 @@ test('suspended machine keeps diagnostics local and cannot be probed',async({pag
   await page.getByRole('button',{name:'Diagnostics'}).click();
   const d=page.getByRole('dialog');
   await expect(d).toContainText('Verify & resume');
+  await expect(d.getByRole('link',{name:'Manage agent'})).toHaveAttribute('href','#machines/manage?id=saved');
   await expect(d.getByRole('button',{name:'Run diagnostics'})).toHaveCount(0);
   expect(other).toEqual([]);
 });
@@ -472,6 +478,8 @@ test('assisted installation keeps local stages separate and builds both enrollme
   await step('Configure agent').click();
   await step('Generate UUID').click();
   const host=d.getByLabel('Agent hostname or IPv4');
+  const uuid=await d.getByLabel('Agent UUID').inputValue();
+  expect(uuid).toMatch(/^[a-f0-9-]{36}$/);
   await host.fill('bad;name');
   await step('Preview files').click();
   await expect(d.getByRole('alert')).toContainText('hostname');
@@ -491,10 +499,20 @@ test('assisted installation keeps local stages separate and builds both enrollme
   await step('Preview files').click();
   await expect(d).toContainText('request.csr');
   await expect(d).toContainText('agent enterprise guest.example');
+  for(const back of ['Return to prerequisites','Back']){
+    await step(back).click();
+    await expect(d).toContainText('Assisted installation');
+    await step('Configure agent').click();
+    await expect(d.getByLabel('Agent UUID')).toHaveValue(uuid);
+    await expect(host).toHaveValue('guest.example');
+    await expect(d.getByLabel('Agent port')).toHaveValue('9555');
+    await expect(d.getByLabel('Certificate source')).toHaveValue('enterprise');
+  }
   expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
   await step('Save and exit').click();
   await page.getByRole('button',{name:'Resume draft'}).click();
   await expect(host).toHaveValue('guest.example');
+  await expect(d.getByLabel('Agent UUID')).toHaveValue('');
   await expect(d.getByLabel('Certificate source')).toHaveValue('enterprise');
   expect(sent.join('')).not.toContain('guest.example');
 });
@@ -531,4 +549,84 @@ test('certificate center separates approved pins from replacements and protects 
   expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
   await d.getByRole('button',{name:'Cancel'}).click();
   expect(calls.every(a=>a==='list'||a==='telemetry')).toBe(true);
+});
+
+test('machine management keeps the chosen ID, supports the same wizard and refuses missing targets',async({page})=>{
+  const rows=['first','second'].map(id=>({id,name:id.toUpperCase(),kind:'vm',os:'Linux',parent:'',links:[]}));
+  await page.route('**/api/settings/machines',route=>{
+    expect(route.request().postDataJSON().action).toBe('list');
+    return route.fulfill({json:{revision:1,rows,instances:[],changes:[],status:{},standalone:{}}});
+  });
+  await page.goto(new URL('/#machines?id=second',page.url()).href);
+  await expect(page.locator('.mo-group:visible h2')).toHaveText('SECOND');
+  const manage=page.getByRole('link',{name:'Manage',exact:true});
+  await expect(manage).toHaveAttribute('href','#machines/manage?id=second');
+  await manage.click();
+  await expect(page.locator('.mc-banner h2')).toHaveText('SECOND');
+  await page.locator('.mc [data-select=first]').click();
+  await expect(page).toHaveURL(/#machines\/manage\?id=first$/);
+  await page.getByRole('button',{name:'Add machine',exact:true}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByText('Existing agent',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  const view=page.locator('.mc-content').getByRole('link',{name:'View telemetry'});
+  await expect(view).toHaveAttribute('href','#machines?id=first');
+  await view.click();
+  await expect(page.locator('.mo-group:visible h2')).toHaveText('FIRST');
+  await page.setViewportSize({width:390,height:844});
+  await page.getByLabel('Select machine').selectOption('second');
+  await expect(page).toHaveURL(/#machines\?id=second$/);
+  await expect(manage).toHaveAttribute('href','#machines/manage?id=second');
+  await page.goto(new URL('/#machines/manage?id=missing',page.url()).href);
+  await expect(page.locator('.mc-panel')).toContainText('Requested machine unavailable');
+  await expect(page.locator('.mc [data-select][aria-pressed=true]')).toHaveCount(0);
+  await expect(page.locator('.mc [data-mc=edit]')).toHaveCount(0);
+});
+
+for (const os of ['Windows','Other']) test(os+' registration offers linking without Linux prerequisites',async({page})=>{
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Add machine'}).click();
+  const d=page.getByRole('dialog');
+  await d.getByText('New machine',{exact:true}).click();
+  await d.getByLabel('Machine name').fill('Desktop');
+  await d.getByLabel('Machine ID').fill('desktop');
+  await d.getByLabel('Operating system').selectOption(os);
+  await expect(d.locator('[data-platform]')).toBeVisible();
+  await expect(d.locator('.join-progress')).toBeHidden();
+  await d.getByRole('button',{name:'Register machine'}).click();
+  await expect(d.getByRole('heading')).toContainText('Link Lemonade');
+  await expect(d.getByRole('button',{name:'Configure agent'})).toHaveCount(0);
+  await d.getByRole('button',{name:'Link instance'}).click();
+  await expect(page.locator('.mo-group:visible .mo-instance')).toContainText('Alpha');
+});
+
+test('return from diagnostics preserves adoption path, certificate choice and local inputs',async({page})=>{
+  const data={revision:1,rows:[{id:'unit',name:'Unit',kind:'vm',os:'Linux',parent:'',links:[]}],
+    instances:[],standalone:{unit:{eligible:true,configured:true}}};
+  await page.route('**/api/settings/machines',route=>{
+    expect(route.request().postDataJSON()).toEqual({action:'list'});
+    return route.fulfill({json:data});
+  });
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Connect agent'}).click();
+  const d=page.getByRole('dialog'),step=(name:string)=>d.getByRole('button',{name,exact:true});
+  for(const install of [false,true]){
+    if(install)await step('Install a new agent').click();
+    await step('Configure agent').click();
+    const host=install?'fresh.example':'adopt.example';
+    await d.getByLabel('Agent hostname or IPv4').fill(host);
+    await d.getByLabel('Certificate source').selectOption('enterprise');
+    const uuid='c8831551-b27a-4518-8fb2-6af663d59024';
+    await d.getByLabel('Agent UUID').fill(uuid);
+    await step('Preview files').click();
+    await step('Return to prerequisites').click();
+    await step('Diagnostics').click();
+    await step('Back').click();
+    await expect(d).toContainText(install?'Assisted installation':'Check the installed agent');
+    await step('Configure agent').click();
+    await expect(d.getByLabel('Agent hostname or IPv4')).toHaveValue(host);
+    await expect(d.getByLabel('Agent UUID')).toHaveValue(uuid);
+    await expect(d.getByLabel('Certificate source')).toHaveValue('enterprise');
+    await step('Back').click();
+  }
 });

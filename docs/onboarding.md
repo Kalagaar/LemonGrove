@@ -23,7 +23,7 @@ The console saves one server draft and one NAS bookmark per administrator for 24
 
 ## Daily operation
 
-**Machines** groups per-instance readings by registered machine. An instance without a current link remains visible under Unassigned instances. Use **Settings → Machines** for registration, linking and agent lifecycle. A guest reading cannot establish the host total.
+**Machines** groups per-instance readings by registered machine. An instance without a current link remains visible under Unassigned instances. Use **Machines → Manage** for registration, linking and agent lifecycle. A guest reading cannot establish the host total.
 
 **Storage** takes a snapshot on entry and refresh. It reads the registry, requests metadata from configured storage agents and uses existing appliance telemetry. Open **NAS dashboard** on an appliance for metrics and explicit inventory checks. A node appears under a pool only when its registry endpoint is current and the reporting pool is unambiguous. Check the share status for evidence. A declared link cannot prove that a share is mounted.
 

@@ -173,7 +173,7 @@ the local sample slots. Neither action revokes a certificate or stops the servic
 Disable access externally when retiring an agent. Backups can contain old pins,
 history and approvals. A restore through the console backup tool suspends machine
 telemetry and retains its history. Review each identity and its CA revocation status
-before choosing **Verify & resume** in Settings → Machines → Agent. Before starting a restored console isolate outbound access
+before choosing **Verify & resume** in Machines → Manage → Agent. Before starting a restored console isolate outbound access
 or omit the enrollment file until you have reconciled trust and revocations.
 
 ## Certificate review

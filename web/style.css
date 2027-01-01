@@ -186,6 +186,23 @@ body[data-gate] :is(.top nav,#pause,#me){display:none}
 #model-tools progress{display:block;accent-color:var(--prog)}
 #model-tools h3{margin:18px 0 6px}
 #model-tools input{max-width:100%}
+#model-tools [data-section=Library] .history-tools label{display:flex;align-items:center;gap:8px;max-width:100%}
+#model-tools input[type=search]{font:inherit;color:var(--ink);background:var(--s1);border:1px solid var(--ink3);border-radius:10px;padding:9px 12px;min-height:42px}
+@media(max-width:680px){
+  #model-tools .model-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));width:100%;gap:5px}
+  #model-tools .model-tabs .btn{font-size:13px;padding:4px 2px;white-space:normal;line-height:1.2;justify-content:center}
+  #model-tools [data-panel][data-section=Library]{max-height:none;overflow:visible}
+  #model-tools [data-section=Library] .history-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  #model-tools [data-section=Library] label{justify-content:space-between}
+  #model-tools [data-section=Library] label select{min-width:0}
+  #model-tools [data-rows] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #model-tools [data-rows] :is(table,tbody){display:block}
+  #model-tools [data-rows] tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:14px 0;border-top:1px solid var(--line)}
+  #model-tools [data-rows] td{padding:0;white-space:normal;min-width:0;border:0;overflow-wrap:anywhere}
+  #model-tools [data-rows] td:first-child{grid-column:1/-1}
+  #model-tools [data-rows] td:nth-child(2),#model-tools [data-rows] td:nth-child(3){font-size:13px;color:var(--ink2)}
+  #model-tools [data-rows] td:last-child:not(:first-child){display:flex;flex-wrap:wrap;justify-content:end;gap:6px;max-width:42vw}
+}
 #model-tools [data-panel]:not([data-section=Library],[data-section=Downloads]){max-height:none;overflow:visible}
 #model-tools [aria-pressed=true]:is(.btn){color:black;background:var(--acc);border-color:transparent;font-weight:600}
 #model-tools .model-name{display:inline;padding:0;border:0;background:none;text-align:left;color:var(--accink);font-weight:650;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}

@@ -153,7 +153,10 @@ export function historyView(root, fleet, selected) {
       if (request === mine) status.textContent = 'Could not refresh history. ' + e.message;
     }
   }
-  server.onchange = () => load(true);
+  server.onchange = () => {
+    history.replaceState(history.state, '', '#history-' + encodeURIComponent(server.value));
+    void load(true);
+  };
   for (const radio of panel.querySelectorAll('[name=range]')) radio.onchange = () => load(true);
   draw();
   void load(true);

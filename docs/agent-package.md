@@ -9,7 +9,7 @@ Existing static storage bindings remain separate. Leave their deployments unchan
 ## Verify the download offline
 
 Use HTTPS or a trusted loopback context for the browser digest check.
-Download the package as an administrator in Machines → Connect agent or Settings → Machines. Obtain the expected
+Download the package as an administrator in Machines → Connect agent or Machines → Manage. Obtain the expected
 lowercase SHA-256 digest independently from a trusted release operator. Comparing a file
 only to a hash from the same download page cannot authenticate the publisher.
 
@@ -28,12 +28,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.17.0-linux-x64.tar
+archive=lemon-grove-agent-0.17.1-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.17.0
-tar --no-same-owner -xf "$archive" -C agent-0.17.0
-(cd agent-0.17.0 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.17.1
+tar --no-same-owner -xf "$archive" -C agent-0.17.1
+(cd agent-0.17.1 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 

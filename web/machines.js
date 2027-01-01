@@ -1,6 +1,7 @@
 import { lifecyclePanel, lifecycleAction, activity } from './agent-life.js';
 import { send } from './login.js';
-import { onboard } from './machine-onboarding.js';
+import { machineHref, syncMachine } from './machine-checks.js';
+import { onboard, hasDraft } from './machine-onboarding.js';
 import { icon } from './icons.js';
 
 const esc = v => String(v).replace(/[&<>"']/g,c => `&#${c.charCodeAt(0)};`);
@@ -39,6 +40,7 @@ function editor(dialog, data, m, saved) {
     <label>Machine ID<input name="machineId" maxlength="64" required ${m?'readonly':''} value="${esc(m?.id||'')}">
     <span class="sub">Permanent ID. Letters, digits, underscores, dots and hyphens. Match the agent configuration.</span></label>
     <label>Operating system<select name="os" ${m?.pair?'disabled':''}>${['Linux','Windows','Other'].map(k=>option(k,k,m?.os)).join('')}</select></label>
+    <p class="warn" data-platform hidden>Standalone agent setup requires Linux x64. You can register this machine and link a Lemonade instance.</p>
     <label>Machine type<select name="kind" ${m?.pair?'disabled':''}>${Object.entries(kinds).map(([id,k])=>option(id,k,m?.kind)).join('')}</select></label>
     <label data-parent>Parent host<select name="parent"><option value="">Unknown</option>${hosts.map(h=>option(h.id,h.name,m?.parent)).join('')}</select></label>
     <fieldset><legend>Lemonade instances</legend>
@@ -48,6 +50,8 @@ function editor(dialog, data, m, saved) {
     <p role="alert" class="bad"></p><div class="acts"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn main">Save machine</button></div></form>`);
   const f = d.querySelector('form');
   const update = () => { d.querySelector('[data-parent]').hidden = f.elements.kind.value==='bare-metal'; };
+  f.elements.os.onchange=()=>{d.querySelector('[data-platform]').hidden=f.elements.os.value==='Linux';};
+  f.elements.os.onchange();
   f.elements.kind.onchange = update;
   update();
   f.onsubmit = async e => {
@@ -118,10 +122,10 @@ function pair(dialog,data,m,target,saved) {
   show(0);
 }
 
-export async function machinesView(root,dialog) {
+export async function machinesView(root,dialog,initialId='',onSelection=()=>{}) {
   root.innerHTML = '<div class="mc"><p role="status">Reading machines…</p></div>';
   const box = root.firstElementChild;
-  let data, selected, query='', filter='all', tab='Overview';
+  let data, selected=initialId||undefined, query='', filter='all', tab='Overview';
   const reports = new Map();
   const status = () => box.querySelector('[role=status]');
   const choices = () => {
@@ -134,9 +138,15 @@ export async function machinesView(root,dialog) {
   const lookup = (link) => data.instances.find(n=>n.node===link.node && n.endpoint===link.endpoint);
   const agents = m => m.links.map(lookup).filter(Boolean);
   const state = m => m.pair?.suspended?'Suspended':m.pair?'Paired':agents(m).some(n=>n.legacy)?'Existing binding':m.unassigned?'Unassigned':'Not paired';
-  function saved(result,id) {
-    data=result; selected=id; query=''; filter='all'; tab='Overview'; reports.clear(); render();
-    status().innerHTML='Machine registry saved. Server settings unchanged. <a href="#setup">Continue fleet setup</a>';
+  function saved(result,id,msg) {
+    if(!box.isConnected)return;
+    data=result;
+    if(id)selected=id;
+    else if(!msg)selected=undefined;
+    query=''; filter='all'; tab='Overview'; reports.clear(); render();
+    if(id||!msg)syncMachine(selected,true);
+    if(msg)status().textContent=msg;
+    else status().innerHTML='Machine registry saved. Server settings unchanged. <a href="#setup">Continue fleet setup</a>';
   }
   async function refresh() {
     try {
@@ -147,8 +157,8 @@ export async function machinesView(root,dialog) {
   }
   function render() {
     const count=data.rows.length;
-    box.innerHTML=`<div class="mc-row"><div><h2>Machines</h2><span class="sub">${count} registered · ${quantity(data.instances.length,'instance','instances')} · Revision ${data.revision}</span></div>
-      <div class="acts">${action('refresh','Refresh')}${action('add','Add machine',true)}</div></div>
+    box.innerHTML=`<div class="mc-row"><div><h2>Machine registry</h2><span class="sub">${count} registered · ${quantity(data.instances.length,'instance','instances')} · Revision ${data.revision}</span></div>
+      <div class="acts">${action('refresh','Refresh')}${hasDraft()?action('resume','Resume draft'):''}${action('add','Add machine',true)}</div></div>
       <p role="status"></p><div class="mc-layout"><div><div class="fields"><input type="search" aria-label="Search machines" placeholder="Search machines" value="${esc(query)}">
       <select aria-label="Filter machines">${Object.entries({all:'All entries',paired:'With agent',free:'Unassigned instances'}).map(([v,t])=>option(v,t,filter)).join('')}</select></div>
       <div class="mc-list"></div></div><div class="mc-panel"></div></div>`;
@@ -157,13 +167,20 @@ export async function machinesView(root,dialog) {
     list();
   }
   function list() {
-    const matches=choices().filter(m=>(filter==='all'||(filter==='free'?m.unassigned:m.pair||agents(m).some(n=>n.legacy))) &&
+    const entries=choices();
+    const matches=entries.filter(m=>(filter==='all'||(filter==='free'?m.unassigned:m.pair||agents(m).some(n=>n.legacy))) &&
       [m.id,m.name,m.os,...agents(m).map(n=>n.name)].some(t=>t?.toLowerCase().includes(query.trim().toLowerCase())));
-    const active=matches.find(m=>m.id===selected)||matches[0];
-    selected=active?.id;
+    const missing=selected!==undefined&&!entries.some(m=>m.id===selected);
+    const active=selected===undefined?matches[0]:matches.find(m=>m.id===selected);
+    if(active)selected=active.id;
+    onSelection(selected);
     box.querySelector('.mc-list').innerHTML=matches.map(m=>`<button data-select="${esc(m.id)}" aria-pressed="${m===active}">${icon(m.kind||'system')}<span>${esc(m.name)}<small>${state(m)}</small></span></button>`).join('');
     const panel=box.querySelector('.mc-panel');
-    if (!active) {panel.innerHTML='<p>No matching entries. Clear filters or add a machine.</p>';return;}
+    if (!active) {
+      panel.textContent=missing?'Requested machine unavailable. Select another machine or add one.':
+        matches.length?'Selection hidden by filters. Select a matching entry or clear filters.':'No matching entries. Clear filters or add a machine.';
+      return;
+    }
     panel.innerHTML=`<div class="mc-banner">${equipment()}<div>${icon(active.kind||'system')}<h2>${esc(active.name)}</h2></div><p>${active.unassigned?'Unassigned Lemonade instance':esc(active.os+' · '+kinds[active.kind]+' · '+active.id)} · ${state(active)}</p></div>
     <div class="mc-tabs">${['Overview','Agent','Resources','Activity'].map(t=>`<button aria-pressed="${tab===t}" data-tab="${t}">${t}</button>`).join('')}</div><div class="mc-content">${content(active)}</div>`;
     if (tab==='Activity'&&!active.unassigned) void activity(panel.querySelector('[data-events]'),active,call,data.revision);
@@ -186,7 +203,7 @@ export async function machinesView(root,dialog) {
     }
     if(tab==='Agent'&&m.pair?.node==='@machine')return lifecyclePanel(m,data,agents(m))+
       hint('Read-only machine telemetry. No storage or service permissions.')+
-      '<div class="acts"><a class="btn" href="#machines">View telemetry</a>'+action('unpair','Forget pairing')+'</div>';
+      `<div class="acts"><a class="btn" href="${machineHref(m.id)}">View telemetry</a>`+action('unpair','Forget pairing')+'</div>';
     if (tab==='Agent') return `${lifecyclePanel(m,data,agents(m))}
       ${m.pair?action('unpair','Forget pairing'):!m.unassigned&&m.os==='Linux'&&!agents(m).some(n=>n.production||n.reserved)?action('connect','Connect machine agent'):''}
       ${agents(m).map(n=>agent(m,n)).join('')||'<p>Instance inventory is optional. Standalone telemetry requires Linux x64 and a machine enrollment.</p>'}
@@ -198,7 +215,7 @@ export async function machinesView(root,dialog) {
         return `<p class="mc-row"><b>${esc(n?.name||l.node)}</b><span class="sub">${!n?'Detached · endpoint changed or missing':(n.online?'Online':'No fresh data')+(n.production?' · Production':'')}</span></p>`;
       }).join('')||'<p>No instances linked. Edit this machine to link a configured server.</p>'}
       <div class="acts">${m.unassigned?action('register','Register machine'):m.pair?(m.pair.node==='@machine'?action('edit','Edit machine'):''):action('edit','Edit machine')+action('remove','Remove')}
-      ${action('agent','Agent details')}</div>`;
+      ${action('agent','Agent details')}${m.unassigned?'':`<a class="btn" href="${machineHref(m.id)}">View telemetry</a>`}</div>`;
   }
   function lineReport(n) {
     const p=reports.get(n.node);
@@ -243,13 +260,15 @@ export async function machinesView(root,dialog) {
     }
     if (select||next||mc==='agent') {
       selected=select||selected;
+      if(select)syncMachine(selected,true);
       tab=select?'Overview':next||'Agent';
       list();
       box.querySelector(select?'.mc-list [aria-pressed=true]':'.mc-tabs [aria-pressed=true]')?.focus({preventScroll:true});
       return;
     }
     if (mc==='refresh') {button.disabled=true;await refresh();button.disabled=false;return;}
-    if (mc==='add'||mc==='edit'||mc==='register') {
+    if(mc==='add'||mc==='resume')return onboard(dialog,data,saved,mc==='resume'?'resume':'choose');
+    if (mc==='edit'||mc==='register') {
       const form=editor(dialog,data,mc==='edit'?m:null,saved);
       if (mc==='register') {
         form.elements.label.value=m.name;
@@ -265,7 +284,7 @@ export async function machinesView(root,dialog) {
         <p>${mc==='unpair'&&m.pair?.node==='@machine'?'This also deletes the machine telemetry history.':'Only console metadata will change.'} Servers, agent certificates and models are untouched.</p>
         <p role="alert" class="bad"></p><div class="acts"><button class="btn" data-cancel>Cancel</button>${action('yes','Confirm',true)}</div>`);
       d.querySelector('.main').onclick=async()=>{
-        try { const result=await call({revision:data.revision,id:m.id,action:mc});d.close();saved(result,m.id); }
+        try { const result=await call({revision:data.revision,id:m.id,action:mc});d.close();saved(result,mc==='remove'?undefined:m.id); }
         catch(error){d.querySelector('[role=alert]').textContent=error.message;}
       };
     }

@@ -56,7 +56,7 @@ export async function nodeActivity(n,requests,orders) {
     const instance=instances.find(i=>i.node===n.id);
     const machine=instance && rows.find(m=>m.links.some(l=>l.node===n.id && l.endpoint===instance.endpoint));
     if (!machine) {
-      status.textContent=instance?.reserved?'External binding. No registry history linked.':'No matching machine link. Check Settings → Machines.';
+      status.textContent=instance?.reserved?'External binding. No registry history linked.':'No matching machine link. Check Machines → Manage.';
       return;
     }
     const result=await machineCall({action:'history',revision,id:machine.id});

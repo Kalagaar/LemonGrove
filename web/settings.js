@@ -1,5 +1,4 @@
 import { planningView } from './planning.js';
-import { machinesView } from './machines.js';
 import { managementView } from './management.js';
 import { channelList, editChannel } from './channels.js';
 import { operations } from './operations.js';
@@ -10,7 +9,7 @@ import { backupPanel, editPolicy, policyList } from './monitoring.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['machines', 'Machines', 'system'], ['management', 'Management', 'gpu'], ['storage', 'Storage', 'disk'], ['profiles', 'Profiles', 'ram'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
+const SECTIONS = [['servers', 'Servers', 'bare-metal'], ['management', 'Management', 'gpu'], ['storage', 'Storage', 'disk'], ['profiles', 'Profiles', 'ram'], ['maintenance', 'Maintenance', 'maintenance'], ['alerts', 'Alerts', 'alert'], ['performance', 'Performance', 'tps'], ['operations', 'Operations', 'cpu'], ['console', 'Console', 'engine'], ['users', 'Users', 'users'], ['account', 'Account', 'user']];
 const ROLES = [['admin', 'Administrator', 'production', 'Changes the settings and the users, gives commands to the servers'], ['viewer', 'Viewer', 'viewer', 'Looks at everything, changes nothing']];
 const MACHINES = [['', 'Not set', 'unknown'], ['bare-metal', 'Bare metal', 'bare-metal'], ['vm', 'VM', 'vm'], ['lxc', 'LXC', 'lxc'], ['container', 'Container', 'container']];
 const ALERTS = [['offline', 'Does not answer', 'The server does not answer'], ['unpinned', 'Not pinned', 'A loaded model is not pinned, so it unloads after a pause'], ['empty', 'Nothing loaded', 'No model is loaded, so the next request waits'], ['outdated', 'Older Lemonade', 'Another server has a newer Lemonade'], ['disk', 'Disk filling up', 'Less than 10% of the model disk is free']];
@@ -253,7 +252,6 @@ function draw() {
   if (!box) return;
   if (section === 'users') { box.innerHTML = usersSection(); drawUsers(box); return; }
   if (section === 'storage' || section === 'profiles') { void planningView(box, section); return; }
-  if (section === 'machines') { void machinesView(box, dialog); return; }
   if (section === 'maintenance') { drawMaintenance(box); return; }
   if (section === 'operations') { operations(box, data.notifications.channels, ask); return; }
   if (section === 'management') { void managementView(box, ask, dialog); return; }
@@ -395,7 +393,7 @@ function edit(s) {
     d.close();
     draw();
     say('Saved');
-    if (!s && $('#said')) $('#said').insertAdjacentHTML('beforeend', ' · <a href="#settings-machines">Link to a machine</a> · <a href="#setup">Continue setup</a>');
+    if (!s && $('#said')) $('#said').insertAdjacentHTML('beforeend', ' · <a href="#machines/manage">Link to a machine</a> · <a href="#setup">Continue setup</a>');
   };
 }
 

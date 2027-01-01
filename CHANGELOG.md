@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.1
+
+- Keep management and telemetry together under Machines. Preserve the selected machine, respect searches and redirect older Settings links.
+- Show the registered machine type for current links in administrator views. Use the same onboarding flow from both entry points, preserve prerequisites when going back and explain Linux-only steps.
+- Keep the selected model server and tab when a peer disconnects. Retain Library filters on refresh and fit model actions on small screens.
+- Synchronize server filters with History and Backends URLs. Close dialogs when navigating away.
+- Clear stale incidents and availability results after failed filter changes, prevent stale exports and flag limited coverage.
+- Keep SQLite schema 6 and existing agent protocols unchanged.
+
 ## 0.17.0
 
 - Prepare Linux x64 machine agents from the console with endpoint checks, sensor choices and separate configuration downloads.

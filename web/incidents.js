@@ -17,9 +17,17 @@ export function incidentsView(root, fleet, admin, dialog) {
   const total = root.querySelector('[data-total]'), open = root.querySelector('[data-open]'), status = root.querySelector('[role=status]');
   const cursors = [Number.MAX_SAFE_INTEGER];
   let version = 0, last = '';
+  function clear(message) {
+    last = '';
+    panel.replaceChildren();
+    total.textContent = open.textContent = '—';
+    newer.disabled = older.disabled = true;
+    status.textContent = message;
+  }
   async function load(force = false) {
     if (!force && (panel.contains(document.activeElement) || document.querySelector('dialog'))) return;
     const id = ++version;
+    if (force) clear('Reading incidents…');
     try {
       const result = await send('GET', path + '?' + new URLSearchParams({ status: filter.value, node: node.value, before: cursors.at(-1) }));
       if (id !== version || !panel.isConnected) return;
@@ -41,12 +49,12 @@ export function incidentsView(root, fleet, admin, dialog) {
       for (const b of panel.querySelectorAll('button')) b.onclick = () => {
         void review(items.find((i) => i.id === Number(b.dataset.id)), dialog, () => load(true));
       };
-    } catch (e) { if (id === version) status.textContent = e.message; }
+    } catch (e) { if (id === version && panel.isConnected) clear(e.message); }
   }
   newer.onclick = () => { cursors.pop(); void load(true); };
   filter.onchange = node.onchange = () => { cursors.length = 1; void load(true); };
   root.querySelector('[data-refresh]').onclick = () => load(true);
-  void load();
+  void load(true);
   return () => load();
 }
 

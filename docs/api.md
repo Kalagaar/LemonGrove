@@ -241,6 +241,8 @@ Administrator access is required. All registry paths are private descriptive lab
 
 ## Inventory agent lifecycle
 
+Administrator-only `GET /api/settings/machine-types` maps instance IDs to registered machine types for current endpoint links. It omits unlinked or stale bindings and returns no agent configuration.
+
 Administrator-only `POST /api/settings/machines` also accepts the following JSON actions.
 Use `list` to obtain the registry revision, eligible instances, package metadata and
 per-machine status. Pass the current `revision`, registered `id` and linked `node`

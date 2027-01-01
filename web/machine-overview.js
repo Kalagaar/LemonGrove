@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { certificateCenter, certificateAlerts } from './agent-life.js';
+import { machineHref, syncMachine } from './machine-checks.js';
 import { onboard, hasDraft } from './machine-onboarding.js';
 import { machineState, telemetry } from './machine-telemetry.js';
 import { send } from './login.js';
@@ -115,13 +116,13 @@ function paint(group,nodes,kind,now,missing=0) {
 }
 
 /** The fleet stream can be silent before the first Lemonade server is installed. */
-export function machineOverview(container,fleet,dialog) {
+export function machineOverview(container,fleet,dialog,initialId='') {
   const root=document.createElement('div');
   root.className='machine-overview';
   container.replaceChildren(root);
   root.innerHTML=`<div class="head"><div><h1>Machines</h1>
     <p class="sub">Monitor hosts and guests independently of Lemonade.</p></div>
-    <div class="acts"><a class="btn" href="#settings-machines">Manage</a>
+    <div class="acts"><a class="btn" data-manage href="#machines/manage">Manage</a>
     <button class="btn" data-certs disabled>Certificates</button><button class="btn" data-refresh>Refresh</button><button class="btn main" data-add disabled>Add machine</button></div></div>
     <button class="btn" data-resume hidden>Resume draft</button>
     <div class="mo-summary"></div><p class="sub mo-message" role="status">Reading the machine registry…</p>
@@ -136,15 +137,17 @@ export function machineOverview(container,fleet,dialog) {
     add(box,'span','sub',label);
     return value;
   });
-  let registry, failed=false,selected='',notice='',clockAt=performance.now(),readingAt=0,requestId=0,pendingRead=false;
+  let registry, failed=false,selected=initialId,notice='',clockAt=performance.now(),readingAt=0,requestId=0,pendingRead=false;
   const index=root.querySelector('.mo-index'), picker=root.querySelector('.mo-picker');
+  const manage=root.querySelector('[data-manage]');
+  manage.href=machineHref(selected,true);
   const find=index.querySelector('input'),compact=index.querySelector('select');
-  compact.onchange=()=>choose(compact.value);
+  compact.onchange=()=>{find.value='';choose(compact.value);};
   const open=(mode,machine)=>onboard(dialog,registry,(result,id,msg)=>{
     if(!root.isConnected)return;
     ++requestId;pendingRead=false;
     notice=msg;
-    if(id){selected=id;find.value='';}
+    if(id){selected=id;find.value='';syncMachine(id);}
     accept(result);
     if(id)cards.get(id)?.card.scrollIntoView({block:'nearest'});
   },mode,machine);
@@ -154,20 +157,28 @@ export function machineOverview(container,fleet,dialog) {
   certs.onclick=()=>certificateCenter(registry,dialog,body=>send('POST','api/settings/machines',body),
     (data,id)=>{
       if(!root.isConnected)return;
-      ++requestId;pendingRead=false;selected=id;find.value='';
+      ++requestId;pendingRead=false;selected=id;find.value='';syncMachine(id);
       const last=data.rows.find(r=>r.id===id)?.pair;
       notice=last?.suspended?'Collection suspended. Verify and resume after checking both certificates.':'Certificate status updated. Check the latest reading.';
       accept(data,true);
     },()=>load(true));
   root.querySelector('[data-refresh]').onclick=()=>load(true);
-  function refreshIndex() {
-    const needle=find.value.toLowerCase().trim();
-    for(const b of picker.children)b.hidden=!!b.dataset.id&&!b.textContent.toLowerCase().includes(needle);
+  function matches(id,title) {
+    return !id || title.toLowerCase().includes(find.value.toLowerCase().trim());
   }
-  find.oninput=refreshIndex;
+  find.oninput=()=>{
+    const active=Array.from(picker.children).find(b=>b.dataset.id===selected);
+    if(active && !matches(selected,active.firstElementChild.textContent)) {
+      notice='';
+      selected='';
+      syncMachine('');
+    }
+    update(fleet);
+  };
   function choose(id){
-    if(id===selected)return;
+    if(!id) find.value='';
     selected=id;notice='';
+    syncMachine(id);
     update(fleet);
   }
   const cards=new Map();
@@ -180,10 +191,15 @@ export function machineOverview(container,fleet,dialog) {
     const rows=registry?.rows??[];
     const instances=new Map((registry?.instances??[]).map(n=>[n.node,n]));
     const now=fleet.t+Math.trunc(performance.now()-clockAt);
-    index.hidden=!rows.length;
+    const missing=registry && selected && selected!==':free' && !rows.some(m=>m.id===selected);
+    index.hidden=!rows.length&&!missing;
     compact.value=selected;
-    let connected=0;
-    for(const b of picker.children)b.setAttribute('aria-pressed',String(b.dataset.id===selected));
+    manage.href=machineHref(selected,true);
+    let connected=0,visible=0;
+    for(const b of picker.children){
+      b.hidden=!matches(b.dataset.id,b.firstElementChild.textContent);
+      b.setAttribute('aria-pressed',String(b.dataset.id===selected));
+    }
     for (const machine of rows) {
       const linked=machine.links.flatMap(link=>{
         const node=byId.get(link.node), current=instances.get(link.node);
@@ -218,7 +234,8 @@ export function machineOverview(container,fleet,dialog) {
       c.state.dataset.state=state==='Connected'?'Online':state;
       const item=c.item??=Array.from(picker.children).find(b=>b.dataset.id===machine.id);
       if(item)text(item.lastElementChild,state);
-      c.card.hidden=!!selected&&selected!==machine.id;
+      c.card.hidden=!!item?.hidden || (!!selected && selected!==machine.id);
+      if(!c.card.hidden)visible++;
       if(c.panel) {
         c.panel.hidden=machine.id!==selected;
         c.view.hidden=!c.panel.hidden;
@@ -230,18 +247,19 @@ export function machineOverview(container,fleet,dialog) {
     if (rest.length) {
       if (!cards.has(null)) cards.set(null,group(groups,registry?'Unassigned instances':'Lemonade instances',
         registry?'No current machine link':'Machine assignments unavailable'));
-      cards.get(null).card.hidden=!!selected&&selected!==':free';
+      cards.get(null).card.hidden=(!failed && !!selected && selected!==':free') || !matches(':free','Unassigned instances');
+      if(!cards.get(null).card.hidden)visible++;
       paint(cards.get(null),rest,null,now);
     } else if (cards.has(null)) {
       cards.get(null).card.remove();cards.delete(null);
     }
     const free=picker.querySelector('[data-id=":free"]');
     if(free){
-      free.hidden=!rest.length;
+      free.hidden=free.hidden||!rest.length;
       const option=compact.options[compact.options.length-1];
       option.hidden=option.disabled=!rest.length;
     }
-    if(!rest.length&&selected===':free'){selected='';return update(fleet);}
+    if(registry&&!rest.length&&selected===':free'){selected='';return update(fleet);}
     const online=nodes.filter(n=>reading(n,now).live).length;
     [registry?rows.length:'—',registry?connected:'—',online+' / '+nodes.length,registry?rest.length:'—'].forEach((value,i)=>text(counts[i],String(value)));
     certs.disabled=!registry||!dialog;
@@ -251,6 +269,8 @@ export function machineOverview(container,fleet,dialog) {
     root.querySelector('[data-add]').disabled=!registry||!dialog;
     root.querySelector('[data-resume]').hidden=!registry||!hasDraft()||!dialog;
     if (registry || failed) text(message,failed?'Machine registry unavailable. Instance readings are shown without assignments.':
+      missing?'Requested machine unavailable. Choose another machine or show all machines.':
+      !visible&&find.value.trim()?'No matching machines or unassigned instances. Clear the search to show all.':
       notice?notice:!rows.length && !nodes.length?'No machines or servers yet. You can register a machine before installing Lemonade.':'');
     message.hidden=!message.textContent;
   }
@@ -264,7 +284,6 @@ export function machineOverview(container,fleet,dialog) {
     if(!same){
       cards.clear();groups.replaceChildren();picker.replaceChildren();compact.replaceChildren();
       if(initial&&!selected&&!focus)selected=data.rows.find(m=>m.pair?.node==='@machine')?.id||'';
-      if(selected&&!data.rows.some(m=>m.id===selected))selected='';
       const item=(id,title,sub)=>{
         compact.add(new Option(title,id));
         const b=add(picker,'button','');
@@ -274,7 +293,6 @@ export function machineOverview(container,fleet,dialog) {
       item('','All machines',count(data.rows.length,'registered machine'));
       for(const row of data.rows)item(row.id,row.name+' · '+row.id,'');
       item(':free','Unassigned instances','Lemonade');
-      refreshIndex();
     }
     update(fleet,force);
     if(!same)for(const card of cards.values())for(const [id,row] of card.rows){
@@ -296,7 +314,7 @@ export function machineOverview(container,fleet,dialog) {
       accept(data,manual);
     } catch {
       if(id!==requestId||!root.isConnected)return;
-      registry=null;failed=true;selected='';cards.clear();groups.replaceChildren();picker.replaceChildren();compact.replaceChildren();update(fleet);
+      registry=null;failed=true;cards.clear();groups.replaceChildren();picker.replaceChildren();compact.replaceChildren();update(fleet);
     } finally {if(id===requestId)pendingRead=false;}
   }
   update(fleet);

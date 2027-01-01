@@ -2,7 +2,7 @@
 
 Monitor [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one console. See which models are answering, where memory is running low and which services need attention.
 
-**New in 0.17.0** · [Set up a Linux machine](docs/machine-telemetry.md) with a guided local installation or adopt its existing agent. Choose [dedicated issuers or enterprise PKI](docs/agent-setup.md), check both fingerprints and track renewals under Machines → Certificates. Private keys stay on their respective systems.
+**0.17.1** · Use **Machines → Manage** to manage the selected machine and return to its telemetry. [Set up a Linux machine](docs/machine-telemetry.md) with a guided local installation or adopt its existing agent. Choose [dedicated issuers or enterprise PKI](docs/agent-setup.md), check both fingerprints and track renewals under Machines → Certificates. Private keys stay on their respective systems.
 
 ![Fleet showing a missing required model, live resource usage and request progress](docs/fleet.png)
 

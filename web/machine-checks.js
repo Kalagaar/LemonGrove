@@ -4,6 +4,16 @@ import { icon } from './icons.js';
 
 export const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const esc=escapeText;
+
+export function machineHref(id,manage=false) {
+  const route=manage?'#machines/manage':'#machines';
+  return id&&!id.startsWith(':')?route+'?id='+encodeURIComponent(id):route;
+}
+export function syncMachine(id,manage=false) {
+  if(location.hash.split('?')[0]!==machineHref('',manage))return;
+  const href=machineHref(id,manage);
+  if(location.hash!==href)history.replaceState(history.state,'',href);
+}
 const label={platform:'Linux x64',runtime:'Node.js',config:'Configuration',enrollment:'Enrollment',
   identity:'Agent identity',connection:'Connection',tls:'Mutual TLS',protocol:'Protocol',grants:'Permissions',
   time:'Report time',scope:'Measurement scope',trust:'Approved identity',cpu:'CPU',ram:'RAM',gpu:'GPU',
@@ -70,9 +80,9 @@ export function summary(machine){
 
 export function configuration(machine,values){
   const input=(key,title,hint='')=>`<label>${title}<input autocomplete="off" name="${key}" maxlength="${key==='diskPath'?256:64}" value="${esc(values[key])}" placeholder="${hint}"></label>`;
-  return `<p>Use a unique UUIDv4 per installation. Keep the existing UUID when adopting an agent. Replace the example address with the exact name or IP in the server certificate.</p>
+  return `<p>Use a unique UUIDv4 per installation. Keep the existing UUID when adopting an agent. Enter the exact hostname or IPv4 address in the server certificate.</p>
     <div class="join-config">
-    <label>Agent hostname or IPv4<input name="host" autocomplete="off" maxlength="253" value="${esc(values.host??'192.0.2.10')}"></label>
+    <label>Agent hostname or IPv4<input name="host" autocomplete="off" maxlength="253" required value="${esc(values.host)}"></label>
     <label>Agent port<input name="port" inputmode="numeric" maxlength="5" value="${esc(values.port??'9443')}"></label>
     ${sourceField(values.mode)}${input('agentId','Agent UUID')}
     ${input('interface','Network interface','eth0')}${input('diskPath','Filesystem directory','/data')}
