@@ -1,3 +1,4 @@
+import { saveTemplates } from './agent-setup.js';
 import { download } from './agent-life.js';
 import { icon } from './icons.js';
 import { send } from './login.js';
@@ -80,21 +81,30 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
   }
   function prepare(adopt=true){
     const info=registry.standalone?.[machine.id];
+    const protectedLink=machine.links.some(link=>registry.instances.some(n=>n.node===link.node&&(n.reserved||n.production)));
+    if(protectedLink||machine.pair){
+      page('Protected connection',summary(machine)+'<p>This machine already has a managed or protected connection. No conversion or installation is available.</p>',button('cancel','Close'));
+      return;
+    }
     const linux=machine.os==='Linux';
     const available=linux&&info?.configured&&info.eligible&&!info.duplicate;
     const pkg=linux&&registry.packages?.[0];
     const issue=info?.duplicate?'Duplicate UUID. Check cloned installations.':info?.configured?
       info.reason||'Check eligibility in Settings.':'No enrollment for this ID. Return here after provisioning.';
     page('Connect agent · '+machine.name,steps(2)+`<div class="join-layout"><div>
-      <h3>${adopt?'Check the installed agent':'Manual installation'}</h3>
+      <h3>${adopt?'Check the installed agent':'Assisted installation'}</h3>
       ${linux?`<ol class="join-list">
         <li>Use Linux x64 and Node.js 24.2 or newer in the 24 series.</li>
         <li>${adopt?'Check the installed package and service account. Keep the existing UUID.':'Verify the package digest independently and install with an unprivileged account.'}</li>
         <li>Configure protocol 2, a unique agent UUID and mutual TLS. Use the local preflight with version 0.16.0 or later.</li>
       </ol>
-      ${pkg?`<details class="join-package"><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
-      ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}</details>`:''}
-      ${button('report','Review preflight')}
+      ${pkg?`<details class="join-package" ${adopt?'':'open'}><summary>Linux x64 package</summary><p>Unsigned · ${esc(pkg.filename)}</p><p>SHA-256 · <code>${esc(pkg.sha256)}</code></p>
+      ${window.isSecureContext&&crypto.subtle?button('download','Download archive'):'Open the console over HTTPS to verify the archive.'}
+      <p class="sub">Compare SHA-256 with a trusted release operator before extraction. On each host use a fresh directory, separate from credentials.</p>
+      <code>sha256sum ${esc(pkg.filename)}</code>
+      <code>mkdir -m 750 agent-${esc(pkg.version)} &amp;&amp; tar --no-same-owner -xf ${esc(pkg.filename)} -C agent-${esc(pkg.version)} &amp;&amp; cd agent-${esc(pkg.version)} &amp;&amp; sha256sum --check SHA256SUMS</code>
+      </details>`:''}
+      <div class="setup-choice">${button('switch',adopt?'Install a new agent':'Use an existing agent')}${button('report','Review preflight')}</div>
       <p class="${available?'sub':'warn'}">${available?'Enrollment found. Run a one-time check or verify the existing agent.':esc(issue)}</p>`:
       '<p>The standalone agent currently requires Linux x64. You can still link a Lemonade service.</p>'}
       </div>${summary(machine)}</div>`,
@@ -105,7 +115,8 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       action('download').textContent='Digest checked · Download again';
     });
     if(linux){
-      action('config').onclick=()=>configure({});
+      action('switch').onclick=()=>prepare(!adopt);
+      action('config').onclick=()=>configure({mode:adopt?'existing':'guided',adopt});
       action('report').onclick=()=>{
         page('Local preflight · '+machine.name,steps(2)+localInstructions(),
           button('cancel','Finish later')+button('back','Back',true));
@@ -124,17 +135,18 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     page('Configure agent · '+machine.name,steps(3)+configuration(machine,{...saved,agentId:configured}),
       button('back','Back')+button('exit','Save and exit')+
       (!configured&&globalThis.crypto?.randomUUID?button('generate','Generate UUID'):'')+button('preview','Preview files',true));
-    const fields=()=>Object.fromEntries([...box.querySelectorAll('input[name]')].map(f=>[f.name,f.value.trim()]));
+    const fields=()=>Object.fromEntries([...box.querySelectorAll('input[name],select[name]')].map(f=>[f.name,f.value.trim()]));
     const out=get('[data-preview]');
     function clear(){out.replaceChildren();get('[role=alert]').textContent='';}
     for(const f of box.querySelectorAll('input[name]'))f.oninput=clear;
+    get('[name=mode]').onchange=clear;
     if(configured)get('[name=agentId]').readOnly=true;
     if(action('generate'))action('generate').onclick=()=>{
       clear();get('[name=agentId]').value=crypto.randomUUID();
     };
-    action('back').onclick=()=>prepare();
+    action('back').onclick=()=>prepare(saved.adopt);
     action('exit').onclick=()=>{
-      const values=fields();
+      const values={...fields(),adopt:saved.adopt};
       delete values.agentId;
       draft={path:'config',id:machine.id,revision:registry.revision,values};
       d.close();done(registry,machine.id,'Sensor choices saved until reload. Enter any unregistered UUID again.');
@@ -143,6 +155,7 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
       clear();
       try{
         out.innerHTML=templates(machine,registry,fields())+button('return','Return to prerequisites');
+        saveTemplates(out);
         localReport(out);
         action('return').onclick=()=>prepare();
         out.scrollIntoView({block:'start'});
@@ -187,18 +200,32 @@ export function onboard(dialog,registry,done,mode='choose',machine) {
     page('Review identity',steps(4)+`<p class="sub"> ${esc(machine.name)} · ${esc(machine.id)}</p>
       <dl class="mc-facts">${[['Agent UUID',proof.agentId],['Version',proof.version],['Scope',proof.scope],
         ['Certificate expiry',date(proof.expires)],['Certificate SHA-256',proof.fingerprint],
-        ['Client SHA-256',proof.clientFingerprint||'Unknown']].map(([key,v])=>`<div><dt>${key}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+        ['Client SHA-256',proof.clientFingerprint||'Unknown'],['Client expiry',date(proof.clientExpires)]].map(([key,v])=>`<div><dt>${key}</dt><dd ${key.endsWith('SHA-256')?'data-pin':''}>${esc(v)}</dd></div>`).join('')}</dl>
       ${proof.scope==='unknown'?'<p class="warn">Unknown scope. The agent cannot report any machine metrics.</p>':''}
       <p>Confirm by ${esc(date(until))}. The console checks again before collecting telemetry.</p>
-      <label class="inline"><input type="checkbox"> I checked the fingerprint independently and approve read-only telemetry.</label>`,
+      <p>Obtain each public fingerprint independently from its owner. Use the local setup status or your PKI. Never paste a private key.</p>
+      <div class="join-config">${['agent','console'].map(side=>`<label>Independent ${side} SHA-256<input name="${side}" maxlength="95" spellcheck="false" autocomplete="off"></label>`).join('')}</div>
+      <p role="status" data-comparison></p>
+      <label class="inline"><input type="checkbox"> I checked both identities and approve read-only telemetry.</label>`,
       button('cancel','Cancel')+button('back','Back')+button('confirm','Confirm pairing',true));
     action('back').onclick=()=>prepare();
     const accept=action('confirm');
     accept.disabled=true;
-    get('input').onchange=e=>{accept.disabled=!e.target.checked;};
+    const read=side=>get('[name='+side+']').value.trim().toLowerCase();
+    const matches=(value,expected)=>/^(?:[a-f0-9]{64}|(?:[a-f0-9]{2}:){31}[a-f0-9]{2})$/.test(value)&&value.replaceAll(':','')===expected;
+    function compare(){
+      const agent=read('agent'),client=read('console');
+      const matched=matches(agent,proof.fingerprint)&&matches(client,proof.clientFingerprint);
+      accept.disabled=!matched||!get('[type=checkbox]').checked;
+      const status=get('[data-comparison]');
+      status.textContent=matched?'Both fingerprints match.':agent&&client?'Fingerprint mismatch. Stop and check both sources.':'';
+      status.className=matched?'sub':'warn';
+    }
+    for(const input of box.querySelectorAll('input'))input.oninput=compare;
     accept.onclick=()=>run(async()=>{
       try {
-        const next=await request({action:'confirm',revision:registry.revision,id:machine.id,node:standalone,ticket,inventoryOnly:true});
+        const next=await request({action:'confirm',revision:registry.revision,id:machine.id,node:standalone,ticket,inventoryOnly:true,
+          fingerprint:read('agent'),clientFingerprint:read('console')});
         if(draft?.id===machine.id)draft=undefined;
         d.close();done(next,machine.id,'Machine paired. Allow two readings about 30 seconds apart for rates.');
       } catch(error) {prepare();throw error;}

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0
+
+- Prepare Linux x64 machine agents from the console with endpoint checks, sensor choices and separate configuration downloads.
+- Stage agent and console credentials locally with dedicated issuance or enterprise requests. Keep existing files intact when renewing one identity.
+- Require independent SHA-256 confirmation of both identities for new machine telemetry pairs. Review approved certificates, expiry and loaded trust under Machines.
+- Preserve static inventory, previous archive support and SQLite schema 6. Services and configuration reloads remain operator-controlled.
+
 ## 0.16.1
 
 - Show small transfer rates in B/s or KiB/s and scale the chart axis to the selected period.

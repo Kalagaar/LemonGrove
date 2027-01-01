@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { certificateCenter, certificateAlerts } from './agent-life.js';
 import { onboard, hasDraft } from './machine-onboarding.js';
 import { machineState, telemetry } from './machine-telemetry.js';
 import { send } from './login.js';
@@ -121,7 +122,7 @@ export function machineOverview(container,fleet,dialog) {
   root.innerHTML=`<div class="head"><div><h1>Machines</h1>
     <p class="sub">Monitor hosts and guests independently of Lemonade.</p></div>
     <div class="acts"><a class="btn" href="#settings-machines">Manage</a>
-    <button class="btn" data-refresh>Refresh</button><button class="btn main" data-add disabled>Add machine</button></div></div>
+    <button class="btn" data-certs disabled>Certificates</button><button class="btn" data-refresh>Refresh</button><button class="btn main" data-add disabled>Add machine</button></div></div>
     <button class="btn" data-resume hidden>Resume draft</button>
     <div class="mo-summary"></div><p class="sub mo-message" role="status">Reading the machine registry…</p>
     <div class="mo-layout"><div class="mo-index" hidden><select aria-label="Select machine"></select><label>Find a machine<input type="search" placeholder="Name or ID"></label>
@@ -149,6 +150,15 @@ export function machineOverview(container,fleet,dialog) {
   },mode,machine);
   root.querySelector('[data-add]').onclick=()=>open('choose');
   root.querySelector('[data-resume]').onclick=()=>open('resume');
+  const certs=root.querySelector('[data-certs]');
+  certs.onclick=()=>certificateCenter(registry,dialog,body=>send('POST','api/settings/machines',body),
+    (data,id)=>{
+      if(!root.isConnected)return;
+      ++requestId;pendingRead=false;selected=id;find.value='';
+      const last=data.rows.find(r=>r.id===id)?.pair;
+      notice=last?.suspended?'Collection suspended. Verify and resume after checking both certificates.':'Certificate status updated. Check the latest reading.';
+      accept(data,true);
+    },()=>load(true));
   root.querySelector('[data-refresh]').onclick=()=>load(true);
   function refreshIndex() {
     const needle=find.value.toLowerCase().trim();
@@ -234,6 +244,10 @@ export function machineOverview(container,fleet,dialog) {
     if(!rest.length&&selected===':free'){selected='';return update(fleet);}
     const online=nodes.filter(n=>reading(n,now).live).length;
     [registry?rows.length:'—',registry?connected:'—',online+' / '+nodes.length,registry?rest.length:'—'].forEach((value,i)=>text(counts[i],String(value)));
+    certs.disabled=!registry||!dialog;
+    const alerts=certificateAlerts(registry);
+    text(certs,alerts?'Certificates · '+alerts:'Certificates');
+    certs.classList.toggle('warn',alerts>0);
     root.querySelector('[data-add]').disabled=!registry||!dialog;
     root.querySelector('[data-resume]').hidden=!registry||!hasDraft()||!dialog;
     if (registry || failed) text(message,failed?'Machine registry unavailable. Instance readings are shown without assignments.':

@@ -45,13 +45,19 @@ export function matchDigest(pair:Pair, pkg:AgentPackage) {
   if (digest && pkg.sha256!==digest) throw new Refused('Archive digest differs from the original approval');
 }
 
+export function matchesFingerprint(input:unknown,expected:string|undefined) {
+  if(typeof input!=='string'||!expected||!/^[a-f0-9]{64}$/.test(expected))return false;
+  const value=input.trim();
+  return /^(?:[a-f0-9]{64}|(?:[a-f0-9]{2}:){31}[a-f0-9]{2})$/i.test(value)&&
+    value.replaceAll(':','').toLowerCase()===expected;
+}
+
 export function approve(pair: Pair, proof: Proof, input: Input, packages: AgentPackage[]) {
   const kind=change(pair,proof);
   if (kind==='unchanged') throw new Refused('No change to approve');
   if (kind==='server'||kind==='client') {
     const expected=kind==='server'?proof.fingerprint:proof.clientFingerprint;
-    const value=typeof input.fingerprint==='string'?input.fingerprint.replaceAll(':','').trim().toLowerCase():'';
-    if (!expected || expected!==value) throw new Refused('Confirm the exact fingerprint from an independent source');
+    if (!expected || !matchesFingerprint(input.fingerprint,expected)) throw new Refused('Confirm the exact fingerprint from an independent source');
     if (kind==='server') { pair.fingerprint=expected; pair.expires=proof.expires; }
     else { pair.clientFingerprint=expected; pair.clientExpires=proof.clientExpires; }
   } else {

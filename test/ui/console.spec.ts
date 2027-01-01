@@ -981,6 +981,9 @@ test.describe('Machine agent',()=>{
     await modal.getByRole('button',{name:'Register machine'}).click();
     await modal.getByRole('button',{name:'Verify agent'}).click();
     await expect(modal).toContainText('Certificate SHA-256');
+    const pins=modal.locator('dd[data-pin]');
+    await modal.getByLabel('Independent agent SHA-256').fill(await pins.first().innerText());
+    await modal.getByLabel('Independent console SHA-256').fill(await pins.last().innerText());
     await modal.getByRole('checkbox').check();
     await modal.getByRole('button',{name:'Confirm pairing'}).click();
     const panel=page.locator('.mt-panel');

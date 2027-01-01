@@ -9,13 +9,16 @@ Existing static storage bindings remain separate. Leave their deployments unchan
 ## Verify the download offline
 
 Use HTTPS or a trusted loopback context for the browser digest check.
-Download the package as an administrator in Settings → Machines. Obtain the expected
+Download the package as an administrator in Machines → Connect agent or Settings → Machines. Obtain the expected
 lowercase SHA-256 digest independently from a trusted release operator. Comparing a file
 only to a hash from the same download page cannot authenticate the publisher.
 
-The package contains exactly five regular files. The console builds `package.json` from
+The 0.17 package contains six regular files. The console builds `package.json` from
 the release version, includes `LICENSE.md`, and ships the inventory module as
-`src/agent.ts`. The two remaining files are `manifest.json` (format 1, target, version,
+`src/agent.ts`. An independent [setup helper](agent-setup.md) is shipped as
+`src/agent-setup.ts` for local use only. The service never loads the helper.
+Historical five-file archives remain usable for a verified rollback.
+The two remaining files are `manifest.json` (format 1, target, version,
 protocol, inventory-only policy and payload sizes and hashes) and `SHA256SUMS` (payloads
 and manifest). Fixed order, permissions, timestamps and LF line endings make the same
 inputs reproducible. The archive digest covers the entire tar including its headers.
@@ -25,12 +28,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.16.1-linux-x64.tar
+archive=lemon-grove-agent-0.17.0-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.16.1
-tar --no-same-owner -xf "$archive" -C agent-0.16.1
-(cd agent-0.16.1 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.17.0
+tar --no-same-owner -xf "$archive" -C agent-0.17.0
+(cd agent-0.17.0 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 

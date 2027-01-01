@@ -11,7 +11,8 @@ const limit = 1024 * 1024;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const json = (value: unknown) => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const semver = /^(?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4})$/;
-const names = ['package.json','LICENSE.md','src/agent.ts','manifest.json','SHA256SUMS'] as const;
+const payload = ['package.json','LICENSE.md','src/agent.ts'] as const;
+const helper='src/agent-setup.ts';
 
 function read(path: URL | string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -50,12 +51,13 @@ function header(name: string, size: number) {
 }
 const padding = (size: number) => (512 - size % 512) % 512;
 
-function build(version: string, license: Buffer, source: Buffer): AgentPackage {
-  if (!semver.test(version) || !license.length || !source.length) throw Error();
+function build(version: string, license: Buffer, source: Buffer, setup?: Buffer): AgentPackage {
+  const names=[...payload,...(setup?[helper]:[]),'manifest.json','SHA256SUMS'];
+  if (!semver.test(version) || !license.length || !source.length || setup?.length===0) throw Error();
   const target = 'linux-x64', protocol = 1;
   const files = [
     json({ name: 'lemon-grove-agent', version, private: true, type: 'module', engines: { node: '24.x' } }),
-    license, source,
+    license, source, ...(setup?[setup]:[]),
   ];
   files.push(json({ format: 1, version, target, protocol, inventoryOnly: true, signed: false,
     distribution: 'Unsigned · lab only',
@@ -71,7 +73,7 @@ function build(version: string, license: Buffer, source: Buffer): AgentPackage {
 export function agentPackage(): AgentPackage {
   const text = (relative: string) => Buffer.from(read(new URL(relative, import.meta.url)).toString('utf8').replaceAll('\r\n','\n'));
   try {
-    return build(agentVersion(), text('../LICENSE.md'), text('./agent-inventory.ts'));
+    return build(agentVersion(), text('../LICENSE.md'), text('./agent-inventory.ts'), text('./agent-setup.ts'));
   } catch { throw Error('Cannot build inventory agent package'); }
 }
 
@@ -91,9 +93,12 @@ export function verifyAgentPackage(bytes: Buffer, sha256: string): AgentPackage 
       if (offset > bytes.length) throw Error();
       return bytes.subarray(start,start+size);
     };
-    const { version } = JSON.parse(take(names[0]).toString('utf8'));
+    const { version } = JSON.parse(take(payload[0]).toString('utf8'));
     if (typeof version !== 'string') throw Error();
-    const expected = build(version, take(names[1]), take(names[2]));
+    const license=take(payload[1]), source=take(payload[2]);
+    // Historical five-file packages predate the local-only setup CLI.
+    const setup=bytes.subarray(offset,offset+helper.length).equals(Buffer.from(helper))?take(helper):undefined;
+    const expected = build(version,license,source,setup);
     if (!bytes.equals(expected.bytes)) throw Error();
     return expected;
   } catch { throw Error('Agent package integrity or format check failed'); }

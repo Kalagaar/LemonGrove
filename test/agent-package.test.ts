@@ -28,12 +28,12 @@ test('reproducible inventory archive has a closed file list and independently ve
   writeFileSync(join(cwd,p.filename), p.bytes);
   execFileSync('tar', ['-xf',p.filename], { cwd, stdio: 'ignore' });
   assert.deepEqual(readdirSync(cwd).sort(), ['LICENSE.md','SHA256SUMS',p.filename,'manifest.json','package.json','src']);
-  assert.deepEqual(readdirSync(join(cwd,'src')), ['agent.ts']);
+  assert.deepEqual(readdirSync(join(cwd,'src')), ['agent-setup.ts','agent.ts']);
   const sums = readFileSync(join(cwd,'SHA256SUMS'),'utf8').trimEnd().split('\n');
-  assert.equal(sums.length,4);
+  assert.equal(sums.length,5);
   for (const line of sums) {
     const [sha, name] = line.split('  ');
-    assert(['package.json','LICENSE.md','src/agent.ts','manifest.json'].includes(name!));
+    assert(['package.json','LICENSE.md','src/agent.ts','src/agent-setup.ts','manifest.json'].includes(name!));
     assert.equal(digest(readFileSync(join(cwd,name!))),sha);
   }
   if (process.platform === 'linux') execFileSync('sha256sum', ['-c','SHA256SUMS'], { cwd, stdio: 'ignore' });
@@ -94,7 +94,7 @@ test('verification rejects changed payloads, malformed headers, extra data and i
   const { bytes, sha256 } = agentPackage();
   assert.throws(() => verifyAgentPackage(bytes, '0'.repeat(64)), /integrity/);
   assert.throws(() => verifyAgentPackage(bytes, sha256.toUpperCase()), /integrity/);
-  for (const index of [0, 156, bytes.indexOf('Inventory agent unavailable'), bytes.indexOf('lab only'), bytes.length-1]) {
+  for (const index of [0, 156, bytes.indexOf('Inventory agent unavailable'),bytes.indexOf('src/agent-setup.ts'), bytes.indexOf('lab only'), bytes.length-1]) {
     assert(index >= 0);
     const changed = Buffer.from(bytes);
     changed[index] = changed[index]! ^ 1;
@@ -119,6 +119,8 @@ test('manual rollback requires a strictly older compatible archive and an indepe
     copyFileSync(new URL('../' + name, import.meta.url),join(cwd,name));
   }
   writeFileSync(join(cwd,'package.json'),JSON.stringify({ type: 'module', version: '0.9.9' }));
+  const builder=join(cwd,'src/agent-package.ts');
+  writeFileSync(builder,readFileSync(builder,'utf8').replace(", text('./agent-setup.ts')",""));
   const build: typeof import('../src/agent-package.ts') = await import(pathToFileURL(join(cwd,'src/agent-package.ts')).href);
   const old = build.agentPackage();
   assert.throws(() => build.previousAgentPackage(file,p.sha256),/previous/);

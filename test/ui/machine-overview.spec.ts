@@ -28,7 +28,7 @@ async function open(page:Page, initial:unknown, reply:unknown, wait=Promise.reso
       if(req.postDataJSON().action==='telemetry')return samples?route.fulfill({json:{samples,intervalMs:30000}}):route.fulfill({status:503,json:{error:'No history'}});
       return route.fulfill({status:reply?200:503,json:reply??{error:'Unavailable'}});
     }
-    if(!['/style.css','/machine-overview.css','/machine-overview.js','/machine-checks.js','/machine-onboarding.js','/agent-life.js','/machine-telemetry.js','/icons.js','/login.js'].includes(path)) return route.abort();
+    if(!['/style.css','/machine-overview.css','/machine-overview.js','/agent-setup.js','/machine-checks.js','/machine-onboarding.js','/agent-life.js','/machine-telemetry.js','/icons.js','/login.js'].includes(path)) return route.abort();
     await route.fulfill({contentType:path.endsWith('css')?'text/css':'text/javascript',body:readFileSync('web'+path)});
   });
   await page.goto('https://console.example.org/');

@@ -1,4 +1,5 @@
 // Diagnostics are observations only. Never send local files or use them as a pairing ticket.
+import { credentials, destination, setupGuide, sourceField } from './agent-setup.js';
 import { icon } from './icons.js';
 
 export const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -69,8 +70,11 @@ export function summary(machine){
 
 export function configuration(machine,values){
   const input=(key,title,hint='')=>`<label>${title}<input autocomplete="off" name="${key}" maxlength="${key==='diskPath'?256:64}" value="${esc(values[key])}" placeholder="${hint}"></label>`;
-  return `<p>Use a unique UUIDv4 per installation. Keep the existing UUID when adopting an agent.</p>
-    <div class="join-config">${input('agentId','Agent UUID')}
+  return `<p>Use a unique UUIDv4 per installation. Keep the existing UUID when adopting an agent. Replace the example address with the exact name or IP in the server certificate.</p>
+    <div class="join-config">
+    <label>Agent hostname or IPv4<input name="host" autocomplete="off" maxlength="253" value="${esc(values.host??'192.0.2.10')}"></label>
+    <label>Agent port<input name="port" inputmode="numeric" maxlength="5" value="${esc(values.port??'9443')}"></label>
+    ${sourceField(values.mode)}${input('agentId','Agent UUID')}
     ${input('interface','Network interface','eth0')}${input('diskPath','Filesystem directory','/data')}
     ${scopeFor(machine.kind)==='container'?'':input('device','Block device','vda')+input('gpu','GPU device','card0')+input('npu','NPU device','accel0')}</div>
     <p class="sub">All sensors are optional. Use names from this machine. Check the mount separately and omit shared network interfaces. Disk rates use a block device, independently of the directory.</p>
@@ -91,18 +95,17 @@ export function templates(machine,registry,fields){
     throw Error('Use a device name such as vda, eth0, card0 or accel0.');
   if(diskPath&&diskPath!=='/'&&(!diskPath.startsWith('/')||diskPath.slice(1).split('/').some(s=>!s||s==='.'||s==='..')))
     throw Error('Use a canonical absolute directory without relative segments.');
+  const {host,port}=destination(fields);
   const common={machine:machine.id,agentId};
-  const agent={protocol:2,...common,scope:scopeFor(machine.kind),bind:'192.0.2.10',port:9443,
-    ca:'/etc/grove/console-ca.pem',cert:'/etc/grove/agent.pem',key:'/etc/grove/agent.key'};
+  const agent={protocol:2,...common,scope:scopeFor(machine.kind),bind:host,port,...credentials('agent',fields)};
   for(const key of ['interface','diskPath','device','gpu','npu'])if(fields[key])agent[key]=fields[key];
-  const entry={...common,endpoint:'https://192.0.2.10:9443',ca:'/etc/grove/agent-ca.pem',
-    cert:'/etc/grove/console.pem',key:'/etc/grove/console.key'};
-  const json=data=>`<pre>${esc(JSON.stringify(data,null,2))}</pre>`;
-  return `<p class="warn">Templates only. Replace the example address and paths locally. Use a matching certificate SAN and allow only the console.</p>
-    <h3>1 · Agent</h3><p>Save as <code>/etc/grove/machine.json</code> on the machine. Keep keys outside the package.</p>${json(agent)}
+  const entry={...common,endpoint:'https://'+host+':'+port,...credentials('console',fields)};
+  const json=(data,name)=>`<pre>${esc(JSON.stringify(data,null,2))}</pre><button type="button" class="btn" data-file="${name}">Save ${name}</button>`;
+  return `${setupGuide(fields,host)}<p class="warn">Templates only. Check the address and paths locally. Never share private keys.</p>
+    <h3>1 · Agent</h3><p>Save as <code>/etc/grove/machine.json</code> on the machine. Keep keys outside the package.</p>${json(agent,'machine.json')}
     ${localInstructions()}
     <p>Resolve blocking checks, then start the agent under its dedicated account.</p>
     <code>node src/agent.ts serve /etc/grove/machine.json</code>
     <h3>2 · Console</h3><p>Append only this entry to the private <code>LEMON_GROVE_ENROLLMENT</code> array. Keep other entries.</p>
-    ${json([entry])}<p>Restart the console after changing the file. Reopen Machines and choose Connect agent.</p>`;
+    ${json([entry],'enrollment-entry.json')}<p>Restart the console after changing the file. Reopen Machines and choose Connect agent.</p>`;
 }

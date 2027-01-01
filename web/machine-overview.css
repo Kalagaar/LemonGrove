@@ -190,3 +190,29 @@ dialog:has(.join-progress),dialog:has([data-checks]){width:min(810px,calc(100vw 
   .join .acts .btn{flex:1 1 auto}
   dialog:has(.join){padding:16px}
 }
+
+/* Assisted installation and independent machine identities. */
+dialog:has(.cert-center),dialog:has(.setup-plan){width:min(810px,calc(100vw - 24px));max-height:92dvh}
+.join-package[open]{background:var(--s2);border:1px solid var(--line);border-radius:12px;padding:12px}
+.join-package[open] .btn,.join-package[open] p{margin-top:10px}
+.join-package[open] summary{font-weight:600;min-height:28px;color:var(--ink)}
+.setup-choice{display:flex;flex-wrap:wrap;gap:8px}
+.setup-plan{background:var(--s2);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0;overflow-wrap:anywhere}
+.setup-plan h3{display:flex;align-items:center;gap:8px}
+.setup-plan h3 .ic{color:var(--accink)}
+.setup-plan summary{display:list-item;cursor:pointer;font-weight:600;line-height:1.55;padding:10px 0}
+.setup-plan details{border-top:1px solid var(--line);margin-top:12px}
+.setup-plan p,.setup-plan details>div,.setup-plan .acts{margin-top:10px}
+.join-package>code,.setup-plan code,.join code.ag-print{display:block;background:var(--bg);border-radius:8px;padding:10px;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;min-width:0}
+.setup-plan p code{display:inline;padding:0;user-select:text;background:transparent}
+.join [data-file]{justify-self:start}
+.join .cert-line{display:grid;grid-template-columns:1fr 1.8fr auto;align-items:center;border-top:1px solid var(--line);margin-top:12px;padding-top:12px;gap:10px}
+.cert-line small{display:block;color:var(--ink3)}
+.cert-center .acts:empty{display:none}
+.join [data-comparison]:empty{display:none}
+@media(max-width:540px){
+  .setup-plan{padding:12px}
+  .join .cert-line{grid-template-columns:minmax(0,1fr) minmax(0,1.7fr)}
+  .join .cert-line .btn{grid-column:1/-1}
+  .setup-choice>.btn{flex:1 1 100%}
+}

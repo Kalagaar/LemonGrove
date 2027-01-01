@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Fleet, NodeCollector } from './collector.ts';
 import { inspectAgent, type Binding } from './agent-client.ts';
 import type { AgentPackage } from './agent-package.ts';
-import { AgentLog, approve, change, checkProof, evidenceMatches, matchDigest, metadata, type Proof, type Pair } from './agent-lifecycle.ts';
+import { AgentLog, matchesFingerprint, approve, change, checkProof, evidenceMatches, matchDigest, metadata, type Proof, type Pair } from './agent-lifecycle.ts';
 import { forget, history, intervalMs, lastObservation, latest, record } from './machine-telemetry.ts';
 import { standaloneNode, type Candidate } from './enrollment.ts';
 import { timely } from './intelligence.ts';
@@ -384,11 +384,19 @@ export class Machines {
           throw new Refused('Evidence changed. Verify again');
         if (pair) {
           if (kind==='update'||kind==='rollback') this.#packageTarget(row,candidate.node);
+          const expired=standalone && Math.min(pair.expires??Infinity,pair.clientExpires??Infinity)<=Date.now();
           const label=approve(pair,proof,input,this.#packages);
+          if(expired && (label==='server'||label==='client')) {
+            pair.suspended=true;
+            return save('approve '+label,'resume required',pair.version,log.observe(row.id,proof,false));
+          }
           const accepted=change(pair,proof)==='unchanged';
           if (accepted) pair.checkedAt=Date.now();
           return save('approve '+label,accepted?'verified':'review required',pair.version,accepted?observed():log.observe(row.id,proof,false));
         }
+        if (standalone && (!matchesFingerprint(input.fingerprint,proof.fingerprint) ||
+            !matchesFingerprint(input.clientFingerprint,proof.clientFingerprint)))
+          throw new Refused('Confirm both certificate fingerprints from independent sources');
         row.pair={...(standalone?{agentId:proof.agentId,scope:proof.scope}:{}),node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now(),
           expires:proof.expires,clientExpires:proof.clientExpires,clientFingerprint:proof.clientFingerprint,checkedAt:Date.now()};
         return save('pair','inventory only',proof.version,observed());

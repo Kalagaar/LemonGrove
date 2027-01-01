@@ -239,7 +239,9 @@ test('machine-only mTLS binds the provisioned UUID and rejects extra rights, inv
   assert.equal(store.setting('machineLatest:'+machine),null);
   const check=await request('verify',1);
   assert('ticket' in check);
-  const paired=await request('confirm',1,{ticket:check.ticket,inventoryOnly:true});
+  const pin=(file:string)=>new X509Certificate(readFileSync(file)).fingerprint256;
+  const paired=await request('confirm',1,{ticket:check.ticket,inventoryOnly:true,
+    fingerprint:pin(peer.cert),clientFingerprint:pin(client.cert)});
   assert('rows' in paired && paired.rows[0]?.pair?.agentId===agentId);
   patch={metrics:{...emptyMetrics(),cpu:28},at:Date.now()+1000};
   await registry.poll();

@@ -294,7 +294,7 @@ test('standalone agent onboarding checks trust again after a failed confirmation
       verified++;
       return route.fulfill({json:{ticket:'ticket-'+verified,until:Date.now()+60000,proof:{
         agentId:'1d64f8db-c3f2-4c8f-a12e-8ee220314ea5',scope:'vm',protocol:2,
-        version:'0.15.0',expires:Date.now()+86400000,fingerprint:'ab'.repeat(32)
+        version:'0.15.0',expires:Date.now()+86400000,fingerprint:'ab'.repeat(32),clientFingerprint:'cd'.repeat(32)
       }}});
     }
     expect(body.action).toBe('confirm');
@@ -310,6 +310,10 @@ test('standalone agent onboarding checks trust again after a failed confirmation
   await expect(d).toContainText('ab'.repeat(32));
   await expect(d.getByRole('button',{name:'Confirm pairing'})).toBeDisabled();
   await d.getByRole('checkbox').check();
+  await d.getByLabel('Independent agent SHA-256').fill('ab'.repeat(32));
+  await d.getByLabel('Independent console SHA-256').fill('ee'.repeat(32));
+  await expect(d.getByRole('button',{name:'Confirm pairing'})).toBeDisabled();
+  await d.getByLabel('Independent console SHA-256').fill('cd'.repeat(32));
   await d.getByRole('button',{name:'Confirm pairing'}).click();
   await expect(d).toContainText('Identity changed');
   await d.getByRole('button',{name:'Verify agent'}).click();
@@ -329,7 +333,11 @@ test.describe('Empty fleet',()=>{
     await modal.getByLabel('Machine name').fill('Studio');
     await modal.getByLabel('Machine ID').fill('studio');
     await modal.getByRole('button',{name:'Register machine'}).click();
-    await modal.locator('summary').click();
+    const archive=modal.locator('details.join-package');
+    await expect(archive).toHaveJSProperty('open',true);
+    await archive.locator('summary').click();
+    await expect(archive).toHaveJSProperty('open',false);
+    await archive.locator('summary').click();
     const waiting=page.waitForEvent('download');
     await modal.getByRole('button',{name:'Download archive'}).click();
     expect((await waiting).suggestedFilename()).toMatch(/linux-x64\.tar$/);
@@ -448,4 +456,79 @@ test('suspended machine keeps diagnostics local and cannot be probed',async({pag
   await expect(d).toContainText('Verify & resume');
   await expect(d.getByRole('button',{name:'Run diagnostics'})).toHaveCount(0);
   expect(other).toEqual([]);
+});
+
+test('assisted installation keeps local stages separate and builds both enrollment files',async({page})=>{
+  const sent:string[]=[];
+  page.on('request',req=>{if(req.postData())sent.push(req.postData()!);});
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Add machine'}).click();
+  const d=page.getByRole('dialog'), step=(name:string)=>d.getByRole('button',{name,exact:true});
+  await d.getByText('New machine',{exact:true}).click();
+  await d.getByLabel('Machine name').fill('Satellite');
+  await d.getByLabel('Machine ID').fill('satellite');
+  await step('Register machine').click();
+  await step('Configure agent').click();
+  await step('Generate UUID').click();
+  const host=d.getByLabel('Agent hostname or IPv4');
+  await host.fill('bad;name');
+  await step('Preview files').click();
+  await expect(d.getByRole('alert')).toContainText('hostname');
+  await host.fill('guest.example');
+  await d.getByLabel('Agent port').fill('65536');
+  await step('Preview files').click();
+  await expect(d.getByRole('alert')).toContainText('port');
+  await d.getByLabel('Agent port').fill('9555');
+  await step('Preview files').click();
+  await expect(d).toContainText('agent guided guest.example');
+  await expect(d).toContainText('console guided guest.example');
+  const files=d.locator('pre');
+  expect(JSON.parse(await files.first().innerText())).toMatchObject({bind:'guest.example',port:9555,protocol:2});
+  expect(JSON.parse(await files.nth(1).innerText())[0]).toMatchObject({endpoint:'https://guest.example:9555'});
+  await d.getByLabel('Certificate source').selectOption('enterprise');
+  await expect(files).toHaveCount(0);
+  await step('Preview files').click();
+  await expect(d).toContainText('request.csr');
+  await expect(d).toContainText('agent enterprise guest.example');
+  expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
+  await step('Save and exit').click();
+  await page.getByRole('button',{name:'Resume draft'}).click();
+  await expect(host).toHaveValue('guest.example');
+  await expect(d.getByLabel('Certificate source')).toHaveValue('enterprise');
+  expect(sent.join('')).not.toContain('guest.example');
+});
+
+test('certificate center separates approved pins from replacements and protects static inventory',async({page})=>{
+  const day=86400000,now=Date.now();
+  const pair={node:'@machine',version:'0.16.1',scope:'vm',agentId:'1d64f8db-c3f2-4c8f-a12e-8ee220314ea5',
+    expires:now+5*day,clientExpires:now+70*day,fingerprint:'ab'.repeat(32),clientFingerprint:'cd'.repeat(32)};
+  const row={id:'unit',name:'Unit',kind:'vm',os:'Linux',parent:'',links:[],pair};
+  const data={revision:7,rows:[row,{...row,name:'Archive',id:'legacy',pair:{...pair,node:'alpha'}}],instances:[],
+    standalone:{unit:{eligible:true,configured:true}},status:{unit:{configured:true,tls:{
+      caExpires:now+365*day,clientExpires:now+80*day,clientFingerprint:'ee'.repeat(32)}}}};
+  const calls:string[]=[];
+  await page.route('**/api/settings/machines',route=>{
+    const action=route.request().postDataJSON().action;
+    calls.push(action);
+    return route.fulfill({json:action==='telemetry'?{samples:[],intervalMs:30000}:data});
+  });
+  await page.setViewportSize({width:320,height:780});
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:/^Certificates/}).click();
+  const d=page.getByRole('dialog');
+  await expect(d).toContainText('Unit');
+  await expect(d).not.toContainText('Archive');
+  await expect(d).toContainText('Client review required');
+  await expect(d).toContainText('5d left');
+  await expect(d).toContainText('70d left');
+  await d.getByText('Trust details').click();
+  await expect(d).toContainText(pair.clientFingerprint);
+  expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
+  await d.getByRole('button',{name:'Renew console'}).click();
+  await d.getByText(/Stage a replacement/).click();
+  await expect(d).toContainText('NEW_TRUST_DIR');
+  expect(await d.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
+  await d.getByRole('button',{name:'Cancel'}).click();
+  expect(calls.every(a=>a==='list'||a==='telemetry')).toBe(true);
 });

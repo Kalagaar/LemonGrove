@@ -1,3 +1,4 @@
+import { renewalGuide } from './agent-setup.js';
 import { icon } from './icons.js';
 
 const esc = v=>String(v).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
@@ -142,6 +143,10 @@ export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clea
       show('No changes',note('The approved identity and version match. Check the machine overview for readings.'));
       return;
     }
+    if((op==='server'||op==='client')&&kind!==op){
+      show('Unexpected change',note('The observed change does not match the selected certificate. Check both identities and review the change separately.'));
+      return;
+    }
     const cert=kind==='server'||kind==='client',rollback=kind==='rollback';
     const pkg=data.packages[rollback?1:0];
     const historical=rollback&&!m.pair.previousDigest;
@@ -189,9 +194,57 @@ export async function lifecycleAction(op,{m,instances,data,call,dialog,save,clea
   const [title,desc]=instructions[op];
   const guide=['removal','server','client'].includes(op);
   const next=guide&&op!=='removal'&&!m.pair.suspended&&data.status[m.id].configured;
-  show(title,note(desc)+(guide?'':reason+ack(op==='revoked'?'I verified the CA decision independently.':
+  const assisted=m.pair?.node==='@machine'&&(op==='server'||op==='client');
+  if(assisted)box.classList.add('join');
+  show(title,note(desc)+(assisted?renewalGuide(op):'')+(guide?'':reason+ack(op==='revoked'?'I verified the CA decision independently.':
     op==='revoke'?'I submitted the request to the CA and understand the local block.':'Confirm '+title.toLowerCase()+'.')),
     guide?next?button('review','Review certificate',true):'':button('confirm',title,true));
   bind('review',review);
   bind('confirm',()=>commit(op,{confirmed:true}),true);
+}
+
+function identities(data){
+  return (data?.rows??[]).filter(m=>m.pair?.node==='@machine').map(m=>{
+    const p=m.pair, status=data.status?.[m.id]??{};
+    const {configured,blocked,observation:o,tls}=status;
+    const end=Math.min(p.expires??Infinity,p.clientExpires??Infinity,tls?.caExpires??Infinity);
+    const warning=blocked?'Certificate blocked':!configured?'Enrollment unavailable':p.suspended?'Collection suspended':
+      tls&&p.clientFingerprint!==tls.clientFingerprint?'Client review required':
+      o&&!o.accepted?'Check identity':end<=Date.now()?'Expired':end<=Date.now()+14*86400000?'Renew soon':'';
+    return {m,p,status,end,warning};
+  });
+}
+export const certificateAlerts=data=>identities(data).filter(x=>x.warning).length;
+
+export function certificateCenter(data,dialog,call,save,refresh){
+  const entries=identities(data).sort((a,b)=>a.end-b.end);
+  const items=entries.map(({m,p,status,warning},index)=>{
+    const {configured,tls,observation}=status;
+    const canReview=configured&&!p.suspended;
+    return `<section class="setup-plan" data-cert="${index}">
+      <div class="mc-row"><h3>${esc(m.name)}</h3><span class="warn">${esc(warning)}</span></div>
+      <p class="sub">${esc(m.id)} · Approved identities · last check ${esc(date(observation?.checked??p.checkedAt))}</p>
+      ${[['Agent',p.expires,'server'],['Console',p.clientExpires,'client'],['CA bundle',tls?.caExpires]].map(([label,t,op])=>
+        `<div class="cert-line"><b>${label}</b><div>${expiry(t)}</div>${op&&canReview?button(op,'Renew '+label.toLowerCase(),t&&t-Date.now()<=14*86400000):''}</div>`).join('')}
+      <details><summary>Trust details</summary>
+      <p>Approved agent SHA-256</p>${code(p.fingerprint)}
+      <p>Approved console SHA-256</p>${code(p.clientFingerprint)}
+      <p>Loaded console SHA-256 · ${esc(date(tls?.clientExpires))}</p>${code(tls?.clientFingerprint)}
+      <p>Last observed agent expiry · ${esc(date(observation?.expires))}</p>
+      <p class="sub">CA bundle shows the earliest expiry in the console trust file. Verify the agent trust file locally.</p></details>
+      <div class="acts">${canReview?button('review','Review change')+button('suspend','Suspend'):
+        configured?button('resume','Verify & resume',true):''}</div></section>`;
+  }).join('');
+  const d=dialog(`<div class="fields mc-form join cert-center"><h2 id="cert-title">Certificates</h2>
+    <p>Machine telemetry only. Static inventory and instance connections are managed separately.</p>
+    ${items||'<p>No machine agents paired yet. Connect a Linux machine to track both certificates.</p>'}
+    <div class="acts"><button class="btn" data-close>Close</button></div></div>`);
+  d.setAttribute('aria-labelledby','cert-title');
+  d.querySelector('[data-close]').onclick=()=>d.close();
+  for(const b of d.querySelectorAll('[data-life]'))b.onclick=()=>{
+    const {m}=entries[Number(b.closest('[data-cert]').dataset.cert)];
+    d.close();
+    void lifecycleAction(b.dataset.life,{m,instances:data.instances,data,call,dialog,
+      save:next=>save(next,m.id),refresh,clear:()=>{}});
+  };
 }

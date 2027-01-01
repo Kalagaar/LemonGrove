@@ -18,7 +18,13 @@ No automatic upgrade, protocol fallback or conversion takes place.
    Clones need their own machine ID, UUID, key and certificate. The UUID is a label.
    The authenticated TLS peer and independent fingerprint check establish trust.
    They cannot attest the physical machine or detect a bit-for-bit clone.
-4. Issue separate server and client certificates with dedicated trust. The server
+4. Open **Configure agent**, set the endpoint and choose **Guided**, **Enterprise PKI** or
+   **Already provisioned**. Use **Preview files** for the [local setup steps](agent-setup.md)
+   and separate JSON downloads. The enrollment download contains one array entry.
+   Merge it into the existing file without replacing other entries. A saved draft
+   is page-local and omits the unregistered UUID. Keep your configuration files
+   to resume after a restart. The examples below use previously provisioned paths.
+   Issue separate server and client certificates with dedicated trust. The server
    certificate SAN must match the configured endpoint. Restrict the listener to the
    console by firewall and restrict client issuance to the console. Use the actual
    interface address on the machine. The listener defaults to loopback on port 9443.
@@ -120,7 +126,8 @@ polling job. For an approved agent they leave the existing schedule and trust in
 Like other telemetry requests, a check may advance the agent's in-memory rate baseline.
 
 Verify from the machine registry. Compare the ID, UUID, scope, version and SHA-256
-server leaf fingerprint through an independent channel. Confirm read-only access
+leaf fingerprints of **both** the agent and the console through independent channels.
+Enter each as 64 hex digits or colon-separated bytes. Confirm read-only access
 only after reviewing the evidence. Confirmation performs another mTLS check.
 A verification alone never starts polling. Each request sends only the machine ID
 and the telemetry action to the fixed agent route. The client rejects stale reports
@@ -168,3 +175,19 @@ history and approvals. A restore through the console backup tool suspends machin
 telemetry and retains its history. Review each identity and its CA revocation status
 before choosing **Verify & resume** in Settings → Machines → Agent. Before starting a restored console isolate outbound access
 or omit the enrollment file until you have reconciled trust and revocations.
+
+## Certificate review
+
+Machines → Certificates lists standalone pairs only. Dates refer to approved
+leaves. Trust details show the last observed agent expiry and loaded client
+identity separately. Review the earliest console CA expiry and check the agent
+trust store locally. Alerts count machines requiring attention or renewal
+within 14 days.
+
+Use the [local renewal procedure](agent-setup.md) for one side at a time.
+Review checks the configured endpoint again. Only the selected change may
+be approved, with a matching independent fingerprint and fresh evidence.
+After replacing an expired approved identity, use Verify & resume to restart
+collection. If another pin changed, complete that separate review as well.
+Cancelling does not roll back external files. Keep the previous configuration
+until the replacement has been verified.

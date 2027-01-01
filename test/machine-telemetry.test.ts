@@ -69,7 +69,7 @@ const req=(action:string,revision:number)=>({action,revision,id:machine,node});
 function fixture(store:Store) {
   const fleet=new Fleet(parseConfig({servers:[]}),store);
   const proof={ok:true as const,protocol:2 as const,agentId,scope:'vm',at:Date.now(),version:'0.15.0',
-    expires:Date.now()+3600000,volume:'',count:0,fingerprint:'b'.repeat(64),metrics:{...emptyMetrics(),cpu:12}};
+    expires:Date.now()+3600000,clientFingerprint:'cc'.repeat(32),clientExpires:Date.now()+86400000,volume:'',count:0,fingerprint:'b'.repeat(64),metrics:{...emptyMetrics(),cpu:12}};
   let calls=0;
   const candidate:Candidate={node,machine,agentId,url:'',verify:async()=>{calls++;return proof;}};
   const api=new Machines(fleet,[],[candidate]);
@@ -80,7 +80,7 @@ function fixture(store:Store) {
     assert.equal(calls,0);
     const check=await run(req('verify',1));
     assert('ticket' in check && check.proof.ok);
-    await run({...req('confirm',1),ticket:check.ticket,inventoryOnly:true});
+    await run({...req('confirm',1),ticket:check.ticket,inventoryOnly:true,fingerprint:proof.fingerprint,clientFingerprint:proof.clientFingerprint});
   }
   async function series(revision:number) {
     const data=await run(req('telemetry',revision));
@@ -267,7 +267,7 @@ test('one-shot diagnostics are admin-only, keep reviews and never change trust, 
   const review=await run(req('verify',1));
   assert('ticket' in review);
   await run(input);
-  await run({...req('confirm',1),ticket:review.ticket,inventoryOnly:true});
+  await run({...req('confirm',1),ticket:review.ticket,inventoryOnly:true,fingerprint:proof.fingerprint,clientFingerprint:proof.clientFingerprint});
   input.revision=2;
   const before=await run({action:'list'}), history=await run(req('history',2));
   const replay=await run(input);
@@ -415,4 +415,39 @@ test('protocol 2 one-shot checks distinguish rate warm-up, persistent gaps and v
   for(const id of ['cpu','network','gpu','npu']) assert.equal(third[id]?.state,'pass');
   assert.equal(store.setting('machineLatest:'+machine),null);
   assert.equal(calls(),4);
+});
+
+test('protocol 2 pairs only after both independent fingerprints match the fresh review',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,proof}=fixture(store);
+  await run(add);
+  for(const clientFingerprint of [undefined,'dd'.repeat(32)]){
+    const review=await run(req('verify',1));
+    assert('ticket' in review);
+    await assert.rejects(run({...req('confirm',1),ticket:review.ticket,inventoryOnly:true,
+      fingerprint:proof.fingerprint,clientFingerprint}),/independent/);
+    const list=await run({action:'list'});
+    assert('rows' in list&&!list.rows[0]?.pair);
+  }
+});
+
+test('renewal after an expired approved identity preserves history until explicit resume',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const {run,pair,proof,series}=fixture(store);
+  await pair();
+  const original=Date.now;
+  const after=original()+3700000;
+  t.mock.method(Date,'now',()=>after);
+  proof.at=after;
+  proof.expires=after+3600000;
+  proof.fingerprint='ef'.repeat(32);
+  const review=await run(req('review',2));
+  assert('ticket' in review);
+  const result=await run({...req('approve',2),ticket:review.ticket,inventoryOnly:true,fingerprint:proof.fingerprint});
+  assert('rows' in result&&result.rows[0]?.pair?.suspended);
+  assert.equal((await series(3)).length,1);
+  const resumed=await run(req('resume',3));
+  assert('rows' in resumed&&!resumed.rows[0]?.pair?.suspended);
 });
