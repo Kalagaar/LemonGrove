@@ -17,10 +17,12 @@ export function serviceSteps(pkg){
     </select></label>
     <p data-platform-note role="status">Requires systemd and Node.js 24.2 or later in the 24 series.</p>
     <div hidden data-plan><p>Use a trusted local copy of agent-service.ts as root. Provision the locked lemon-grove-agent account, machine.json and an independently trusted release-public.pem under /etc/grove.</p>
-      <p>1 · Check requirements, signature and service plan without applying changes.</p>${cmd('plan '+file)}
+      <p>1 · Check the resolved Node.js path. It must be /usr/bin/node, /usr/local/bin/node or /opt/node24/bin/node.</p>
+      <code>node -p "process.execPath"</code>
+      <p>Verify the signature and preview the service plan.</p>${cmd('plan '+file)}
       <p>2 · Preserve the original archive and credentials. Stop any previous manual instance before activation.</p>
       ${cmd('stage '+file+' --apply')}${cmd('activate --apply')}
-      <p>3 · Check locally. After pairing, import a fresh report in Manage → Agent.</p>${cmd('status > service.json')}
+      <p>3 · Check locally. If systemd is still settling, retry only the status check. After pairing, import a successful report in Manage → Agent.</p>${cmd('status > service.json')}
     </div></details>`;
 }
 

@@ -151,6 +151,8 @@ preserves the server defaults.
 
 ## Upgrading to 0.11.0
 
+For Windows 11 x64, follow the [signed manual startup procedure](windows-agent.md). Windows uses a separate catalog and does not support service reports.
+
 Open **Machines → Manage → Agent** to prepare a [manual Linux x64 installation](agent-package.md),
 review version and certificate changes, or suspend inventory requests. Only administrators
 can download the archive. For a [permanent read-only service](agent-service.md) on Debian
@@ -190,7 +192,7 @@ agent. Trust decisions are never saved in a draft. Link eligible Lemonade instan
 without replacing the machine ID. Use **Machines → Manage** for certificates,
 suspension and revocation. Viewer and public access remain unchanged.
 
-The optional [read-only machine agent](machine-telemetry.md) runs on Linux x64
+The optional [read-only machine agent](machine-telemetry.md) runs on Linux x64 and Windows 11 x64
 with Node.js 24.2+ in the 24 series. Verify the archive and provision mutual TLS
 outside the browser. Confirming a protocol 2 identity enables independent sampling
 every 30 seconds. No model storage or Lemonade server is required. Select a machine

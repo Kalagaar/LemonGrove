@@ -1,5 +1,7 @@
 # Manual inventory agent package
 
+For Windows 11 x64 use the [separate signed Windows agent](windows-agent.md). The installation steps below apply to Linux.
+
 **Unsigned by default · lab only.** The console builds an uncompressed tar archive for Linux x64 and
 Node.js 24 with TypeScript support and `import.meta.main` (24.2 or newer in the 24 series).
 Install Node separately. The archive has no installer or command runner. Permanent installation on
@@ -28,12 +30,12 @@ Use an empty, version-specific extraction directory. Stop on any failed step.
 
 ```sh
 set -eu
-archive=lemon-grove-agent-0.18.1-linux-x64.tar
+archive=lemon-grove-agent-0.19.0-linux-x64.tar
 printf '%s  %s\n' "${EXPECTED_SHA256:?Missing trusted digest}" "$archive" | sha256sum --check -
 tar -tf "$archive"
-mkdir -m 750 agent-0.18.1
-tar --no-same-owner -xf "$archive" -C agent-0.18.1
-(cd agent-0.18.1 && sha256sum --check SHA256SUMS && cat manifest.json)
+mkdir -m 750 agent-0.19.0
+tar --no-same-owner -xf "$archive" -C agent-0.19.0
+(cd agent-0.19.0 && sha256sum --check SHA256SUMS && cat manifest.json)
 node --version
 ```
 

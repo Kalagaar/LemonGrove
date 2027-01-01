@@ -18,7 +18,7 @@ export function forget(id:string) {
   return Object.fromEntries([latestKey(id),watermark(id),...Array.from({length:25},(_,i)=>bucket(id,i))].map(k=>[k,null]));
 }
 export function latest(store:Store,id:string) {
-  const sample=store.setting<Sample>(latestKey(id));
+  const sample=store.setting<Sample & {networkConfigured?:boolean}>(latestKey(id));
   return sample && sample.t>Date.now()-24*hour && sample.t<=Date.now() ? sample : null;
 }
 export function history(store:Store,id:string) {
@@ -39,5 +39,6 @@ export function record(store:Store,id:string,pair:Pair,proof?:Proof,error:string
   const last=latest(store,id);
   const previousAt=last && !last.error && !error && t-last.t>=20000 && t-last.t<90000?last.t:null;
   rows.push(sample);
-  return {...(proof?{[watermark(id)]:proof.at}:{}),[latestKey(id)]:{...sample,previousAt},[key]:rows.slice(-120)};
+  return {...(proof?{[watermark(id)]:proof.at}:{}),[latestKey(id)]:{...sample,previousAt,
+    ...(proof?.target==='win32-x64'?{networkConfigured:proof.networkConfigured}:{})},[key]:rows.slice(-120)};
 }

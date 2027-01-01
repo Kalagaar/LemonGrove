@@ -131,6 +131,24 @@ test('chart preserves reporting gaps, distinct units, scopes and keyboard access
   expect(calls).toEqual([['POST',{action:'list'}],['POST',{action:'telemetry',id:'guest',revision:7}]]);
 });
 
+for(const networkConfigured of [true,false])test('Windows telemetry with adapter '+(networkConfigured?'unavailable':'disabled'),async({page})=>{
+  const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:0,ramUsed:2**30,
+    ramTotal:2**34,diskUsed:2**31,diskTotal:2**34,tx:null,rx:null};
+  const data={...registry,revision:7,rows:[registry.rows[0],{...registry.rows[1],os:'Windows',
+    pair:{node:'@machine',version:'0.19.0',scope:'vm'}}],
+    standalone:{guest:{eligible:true,configured:true,networkConfigured,latest:sample}}};
+  await open(page,fleet,data,Promise.resolve(),[{...sample,t:sample.t-30000},sample]);
+  await expect(page.locator('.mt-quality')).toContainText(networkConfigured?'Partial':'Active');
+  await expect(page.locator('.mt-note')).toContainText(networkConfigured?'adapter':'Network collection disabled');
+  await expect(page.locator('.mt-note')).toContainText('RAM visible to Windows · 16 GiB');
+  await expect(page.locator('.mt-metrics button').filter({hasText:'RAM'})).toHaveAttribute('title','RAM visible to Windows · 16 GiB');
+  await expect(page.locator('.mt-source')).toContainText('Manual startup');
+  const visible=page.locator('.mt-metrics button:visible');
+  await expect(visible).toHaveCount(networkConfigured?5:3);
+  await expect(visible.filter({hasText:'CPU'})).toContainText('0%');
+  await expect(visible.filter({hasText:'GPU'})).toHaveCount(0);
+});
+
 test('small guest rates use adaptive units in tiles, axes and accessible chart values',async({page})=>{
   const sample={t:now-5000,at:now-5000,source:'agent',scope:'vm',error:null,cpu:0,ramUsed:2**30,
     rx:275,tx:1024,read:0,write:2**30};

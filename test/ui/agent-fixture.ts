@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { emptyMetrics } from '../../src/agent-inventory.ts';
 import { StorageAgent } from '../../src/agent.ts';
 import { parseAgent } from '../../src/agent-storage.ts';
+import { windowsAgentPackage } from '../../src/agent-package.ts';
 
 // Disposable certificates and a real loopback TLS listener, with no Lemonade workload.
-export async function machineLab(url: string, upgrade=false, standalone=false) {
+export async function machineLab(url: string, upgrade=false, standalone=false, windows=false) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(),'grove-ui-')));
   function identity(name: string) {
     const key = join(root,name+'.key'), cert = join(root,name+'.crt');
@@ -31,7 +32,10 @@ export async function machineLab(url: string, upgrade=false, standalone=false) {
     const input=JSON.parse(body);
     calls.push(input.action);
     const reply=standalone?{machine,agentId,protocol:2,scope:'vm',inventoryOnly:true,models:[],reads:false,moves:false,
-      at:Date.now(),version:'0.15.0',metrics:{...emptyMetrics(),cpu:31,ramUsed:4*2**30,ramTotal:8*2**30,rx:0}}:await agent.handle(input);
+      ...(windows?{target:'win32-x64',networkConfigured:false}:{}),
+      at:Date.now(),version:windows?windowsAgentPackage().version:'0.15.0',
+      metrics:{...emptyMetrics(),cpu:31,ramUsed:4*2**30,ramTotal:8*2**30,
+        ...(windows?{diskUsed:32*2**30,diskTotal:128*2**30}:{rx:0})}}:await agent.handle(input);
     res.end(JSON.stringify(upgrade&&calls.length<=2?{...reply,version:'0.10.0'}:reply));
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));

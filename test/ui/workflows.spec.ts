@@ -747,6 +747,124 @@ test('machine management keeps the chosen ID, supports the same wizard and refus
   await expect(page.locator('.mc [data-mc=edit]')).toHaveCount(0);
 });
 
+const desktopId='4c56e48b-06e1-4cc7-904d-10cfce9a008b';
+const winArchive={target:'win32-x64',version:'0.19.0',protocol:2,filename:'agent-win32-x64.tar',
+  sha256:'13'.repeat(32),size:30,detached:{signer:'15'.repeat(32),signature:'dGVzdA=='}};
+function desktopFixture(){
+  return {revision:1,rows:[{id:'desk',name:'Desktop',kind:'vm',os:'Windows',links:[]}],instances:[],
+    standalone:{desk:{configured:true,agentId:desktopId,eligible:true}},
+    packages:[{...winArchive,target:'linux-x64',sha256:'16'.repeat(32),filename:'agent-linux.tar'}],
+    windowsPackages:[winArchive]};
+}
+
+test('Windows wizard limits setup to a signed Windows build and fixed drive letters',async({page})=>{
+  const data=desktopFixture();
+  const calls:string[]=[];
+  await page.route('**/api/settings/machines',route=>{
+    const body=route.request().postDataJSON();
+    calls.push(body.action);
+    if(body.action==='package'){
+      expect(body.target).toBe('win32-x64');
+      expect(body.digest).toBe(winArchive.sha256);
+      return route.fulfill({body:'different archive'});
+    }
+    return route.fulfill({json:data});
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Connect agent'}).click({timeout:4000});
+  const d=page.getByRole('dialog'),step=(name:string)=>d.getByRole('button',{name,exact:true});
+  await expect(d).toContainText('Windows 11 x64');
+  await expect(d).not.toContainText('Linux');
+  await expect(d).not.toContainText('systemd');
+  await step('Install a new agent').click();
+  await step('Download archive').click();
+  await expect(d.getByRole('alert')).toContainText('integrity');
+  await step('Configure agent').click();
+  await expect(d.getByLabel('Agent UUID')).toHaveValue(desktopId);
+  await d.getByLabel('Agent hostname or IPv4').fill('desktop.example');
+  await d.getByLabel('Local IPv4').fill('192.0.2.43');
+  await d.getByLabel('Network adapter').fill('Ethernet 2');
+  await d.getByLabel('Fixed drive letter').fill('Z:');
+  await step('Preview files').click();
+  await expect(d.getByRole('alert')).toContainText('drive letter');
+  await d.getByLabel('Fixed drive letter').fill('D');
+  await step('Preview files').click();
+  await expect(d.locator('[data-preview]')).toContainText('preflight');
+  const files=(await d.locator('pre').allTextContents()).map(s=>JSON.parse(s));
+  expect(files[0]).toMatchObject({machine:'desk',agentId:desktopId,protocol:2,scope:'vm',bind:'192.0.2.43',volume:'D',interface:'Ethernet 2'});
+  expect(files[1][0].endpoint).toBe('https://desktop.example:9443');
+  await expect(d).not.toContainText('systemd');
+  expect(await d.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+  await step('Return to prerequisites').click();
+  await step('Configure agent').click();
+  await expect(d.getByLabel('Fixed drive letter')).toHaveValue('D');
+  expect(calls.every(s=>['list','package'].includes(s))).toBe(true);
+});
+
+test('Windows pairing refuses wrong targets and digests, expires and rechecks both pins',async({page})=>{
+  const data=desktopFixture();
+  let checks=0,confirmations=0;
+  await page.clock.install();
+  await page.route('**/api/settings/machines',async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==='list')return route.fulfill({json:data});
+    if(body.action==='verify'){
+      checks++;
+      const until=await page.evaluate(()=>Date.now()+120000);
+      return route.fulfill({json:{ticket:'pair-'+checks,until,proof:{
+        target:checks===1?'linux-x64':'win32-x64',scope:'vm',agentId:desktopId,protocol:2,version:winArchive.version,
+        fingerprint:'ab'.repeat(32),clientFingerprint:'cd'.repeat(32)
+      }}});
+    }
+    expect(body.action).toBe('confirm');
+    expect(body.ticket).toBe('pair-3');
+    expect(body.packageDigest).toBe(winArchive.sha256);
+    expect(body.inventoryOnly).toBe(true);
+    confirmations++;
+    return route.fulfill({status:409,json:{error:'Identity changed'}});
+  });
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Connect agent'}).click({timeout:4000});
+  const d=page.getByRole('dialog'),step=(name:string)=>d.getByRole('button',{name,exact:true});
+  await step('Verify agent').click();
+  await expect(d.getByRole('alert')).toContainText('Windows');
+  for(const retry of [false,true]){
+    await step('Verify agent').click();
+    await expect(d.getByRole('checkbox')).not.toBeChecked();
+    await d.getByLabel('Independent agent SHA-256').fill('ab'.repeat(32));
+    await d.getByLabel('Independent console SHA-256').fill('cd'.repeat(32));
+    await d.getByRole('checkbox').check();
+    const confirm=step('Confirm pairing');
+    await expect(confirm).toBeDisabled();
+    await d.locator('[name=packageDigest]').fill(data.packages[0]!.sha256);
+    await expect(confirm).toBeDisabled();
+    await d.locator('[name=packageDigest]').fill(winArchive.sha256);
+    await expect(confirm).toBeEnabled();
+    if(!retry){
+      await page.clock.fastForward(121000);
+      await expect(d).toContainText('Verification expired');
+    }else{
+      await confirm.click();
+      await expect(d).toContainText('Identity changed');
+    }
+  }
+  expect(confirmations).toBe(1);
+});
+
+test('Windows without a matching signed package keeps registration and linking only',async({page})=>{
+  const data=desktopFixture();
+  data.windowsPackages=data.packages;
+  await page.route('**/api/settings/machines',route=>route.fulfill({json:data}));
+  await page.locator('#tomachines').click();
+  await page.getByRole('button',{name:'Connect agent'}).click({timeout:4000});
+  const d=page.getByRole('dialog');
+  await expect(d).toContainText('No verified Windows package');
+  await expect(d.locator('[data-step=download],[data-step=verify],[data-step=config]')).toHaveCount(0);
+  await expect(d).not.toContainText('agent-linux.tar');
+  await expect(d.getByRole('button',{name:'Link Lemonade'})).toBeVisible();
+});
+
 for (const os of ['Windows','Other']) test(os+' registration offers linking without Linux prerequisites',async({page})=>{
   await page.locator('#tomachines').click();
   await page.getByRole('button',{name:'Add machine'}).click();

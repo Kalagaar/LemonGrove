@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, symlinkSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +12,9 @@ function fixture(t:TestContext) {
   const root=mkdtempSync(join(tmpdir(),'grove-service-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   for(const name of ['opt','etc/grove','etc/systemd/system']) mkdirSync(join(root,name),{recursive:true});
+  mkdirSync(join(root,'usr/bin'),{recursive:true});
+  writeFileSync(join(root,'usr/bin/node'),'fixture',{mode:0o755});
+  if(process.platform==='linux') chmodSync(join(root,'usr/bin/node'),0o755);
   const config=join(root,'etc/grove/machine.json');
   const unit=join(root,'etc/systemd/system/lemon-grove-agent.service');
   const identity={protocol:2,machine:'test-vm',agentId:randomUUID(),scope:'vm',key:'/key',cert:'/cert',ca:'/ca'};
@@ -215,4 +218,87 @@ test('rejects invalid distro and journal corruption, including an empty state',a
   delete state.staged;
   writeFileSync(file,JSON.stringify(state));
   assert.throws(()=>run('status'));
+});
+
+test('trusted Node 24 installation pins the real executable, never a launcher or arbitrary opt path',async t=>{
+  const {root,ops,archive,apply,unit,run}=fixture(t);
+  const target='/opt/node24/bin/node', alias='/usr/local/bin/node';
+  mkdirSync(join(root,'opt/node24/bin'),{recursive:true});
+  mkdirSync(join(root,'usr/local/bin'),{recursive:true});
+  writeFileSync(join(root,target),'fixture',{mode:0o755});
+  if(process.platform==='linux') chmodSync(join(root,target),0o755);
+  ops.node=target; // process.execPath normally supplies the resolved path.
+  apply('stage',...await archive('0.18.0'));
+  if(process.platform==='linux'){
+    symlinkSync(target,join(root,alias));
+    ops.node=alias;
+  }
+  apply('activate');
+  const text=readFileSync(unit,'utf8');
+  assert.match(text,/ExecStartPre=\/opt\/node24\/bin\/node /);
+  assert.match(text,/ExecStart=\/opt\/node24\/bin\/node /);
+  ops.node=target;
+  assert.equal(run('status').active,true);
+  if(process.platform==='linux'){
+    for(const entry of ['opt/node24','opt/node24/bin','opt/node24/bin/node']){
+      chmodSync(join(root,entry),0o777);
+      assert.throws(()=>run('status'),/ownership|permissions/);
+      chmodSync(join(root,entry),0o755);
+    }
+    rmSync(join(root,target));
+    symlinkSync('/usr/bin/node',join(root,target));
+    assert.throws(()=>run('status'));
+  }
+});
+
+test('rejects non-allowlisted executables and redirected Node ancestors before any service action',t=>{
+  const {ops,root,run,calls}=fixture(t);
+  for(const node of ['/tmp/node','/opt/node25/bin/node','/opt/node24/../node24/bin/node','/opt/node24/bin/node-other']){
+    ops.node=node;
+    assert.throws(()=>run('status'),/Unsupported|executable/);
+  }
+  if(process.platform==='linux'){
+    ops.node='/usr/local/bin/node';
+    mkdirSync(join(root,'usr/local/bin'),{recursive:true});
+    symlinkSync('/tmp/node',join(root,ops.node));
+    assert.throws(()=>run('status'));
+    ops.node='/opt/node24/bin/node';
+    symlinkSync('../usr',join(root,'opt/node24'));
+    assert.throws(()=>run('status'));
+  }
+  assert.deepEqual(calls,[]);
+});
+
+test('rechecks transient systemd snapshots after enable and during status without repeating commands',async t=>{
+  const {ops,apply,archive,calls,run,unit}=fixture(t);
+  apply('stage',...await archive('0.18.0'));
+  apply('activate');
+  apply('disable');
+  const inspect=ops.inspect;
+  let count=0;
+  ops.inspect=()=>({...inspect(),stale:++count===3});
+  const before=calls.length;
+  assert.equal(apply('enable').enabled,true);
+  assert.deepEqual(calls.slice(before),['enable']);
+  count=0;
+  ops.inspect=()=>++count===2?{active:false,enabled:false,loaded:false}:inspect();
+  assert.equal(run('status').active,true);
+  assert(count>2);
+  count=0;
+  ops.inspect=()=>({...inspect(),stale:++count>1});
+  assert.throws(()=>run('status'));
+  assert(count>2 && count<=5);
+  count=0;
+  ops.inspect=()=>({...inspect(),stale:++count===1,enabled:count===1});
+  assert.throws(()=>run('status'),/Service state changed/);
+  count=0;
+  ops.inspect=()=>({...inspect(),enabled:++count===1});
+  assert.throws(()=>run('status'));
+  count=0;
+  ops.inspect=()=>{
+    if(++count===2){writeFileSync(unit,'foreign');return {...inspect(),stale:true};}
+    return inspect();
+  };
+  assert.throws(()=>run('status'));
+  assert.deepEqual(calls.slice(before),['enable']);
 });

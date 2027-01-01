@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0
+
+- Register or adopt a manual Windows 11 x64 machine agent independently of Lemonade. Verify local permissions, TLS and a fixed volume before listening.
+- Separate Windows and Linux package approvals. Require a verified detached Windows signature, matching digest and two certificate fingerprints.
+- Collect read-only CPU, memory, fixed volume and optional adapter telemetry with gaps for unavailable readings. Preserve Linux workflows and SQLite schema 6.
+- Support a trusted Node.js 24 installation at `/opt/node24/bin/node` on Debian and Ubuntu. Recheck transient systemd state without repeating service commands.
+
 ## 0.18.1
 
 - Show the graphical topology on the main Storage page. Switch between share roots, local caches, declared disks and block storage. Open connected servers and the matching NAS dashboard.

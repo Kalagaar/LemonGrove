@@ -21,7 +21,7 @@ export function metadata(pkg: AgentPackage) {
 }
 
 export function evidenceMatches(a: Proof, b: Proof) {
-  return a.agentId===b.agentId && a.protocol===b.protocol && a.fingerprint===b.fingerprint && a.version===b.version && a.scope===b.scope &&
+  return a.target===b.target && a.networkConfigured===b.networkConfigured && a.agentId===b.agentId && a.protocol===b.protocol && a.fingerprint===b.fingerprint && a.version===b.version && a.scope===b.scope &&
     a.volume===b.volume && a.clientFingerprint===b.clientFingerprint && a.expires===b.expires &&
     a.clientExpires===b.clientExpires && a.caExpires===b.caExpires;
 }

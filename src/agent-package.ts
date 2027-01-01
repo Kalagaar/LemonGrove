@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { agentVersion } from './agent-inventory.ts';
 
 export type AgentPackage = {
-  filename: string; version: string; target: 'linux-x64'; protocol: 1;
+  filename: string; version: string; target: 'linux-x64'|'win32-x64'; protocol: 1|2;
   sha256: string; size: number; signed: false; bytes: Buffer;
   detached?: {signer:string; signature:string};
 };
@@ -52,16 +52,16 @@ function header(name: string, size: number) {
 }
 const padding = (size: number) => (512 - size % 512) % 512;
 
-function build(version: string, license: Buffer, source: Buffer, setup?: Buffer): AgentPackage {
+function build(version: string, license: Buffer, source: Buffer, setup?: Buffer, windows=false): AgentPackage {
   const names=[...payload,...(setup?[helper]:[]),'manifest.json','SHA256SUMS'];
   if (!semver.test(version) || !license.length || !source.length || setup?.length===0) throw Error();
-  const target = 'linux-x64', protocol = 1;
+  const target = windows?'win32-x64':'linux-x64', protocol = windows?2:1;
   const files = [
     json({ name: 'lemon-grove-agent', version, private: true, type: 'module', engines: { node: '24.x' } }),
     license, source, ...(setup?[setup]:[]),
   ];
   files.push(json({ format: 1, version, target, protocol, inventoryOnly: true, signed: false,
-    distribution: 'Unsigned · lab only',
+    distribution: windows?'Detached signature required':'Unsigned · lab only',
     files: files.map((bytes,i) => ({ name: names[i], size: bytes.length, sha256: hash(bytes) })) }));
   files.push(Buffer.from(files.map((bytes,i) => hash(bytes) + '  ' + names[i] + '\n').join('')));
   const blocks = files.flatMap((data,i) => [header(names[i]!,data.length), data, Buffer.alloc(padding(data.length))]);
@@ -76,6 +76,15 @@ export function agentPackage(): AgentPackage {
   try {
     return build(agentVersion(), text('../LICENSE.md'), text('./agent-inventory.ts'), text('./agent-setup.ts'));
   } catch { throw Error('Cannot build inventory agent package'); }
+}
+
+// Windows ships a single telemetry entry point. The Linux verifier always rebuilds
+// Linux metadata, so even a five-member Windows archive cannot be a legacy rollback.
+export function windowsAgentPackage(): AgentPackage {
+  const text=(relative:string)=>Buffer.from(read(new URL(relative,import.meta.url)).toString('utf8').replaceAll('\r\n','\n'));
+  try {
+    return build(agentVersion(),text('../LICENSE.md'),text('./agent-windows.ts'),undefined,true);
+  } catch { throw Error('Cannot build Windows machine agent package'); }
 }
 
 // Never extract or execute an input archive. Rebuild the complete expected byte stream,

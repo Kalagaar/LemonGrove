@@ -15,6 +15,7 @@ import { Store } from '../src/store.ts';
 import { parseConfig } from '../src/config.ts';
 import { StorageAgent } from '../src/agent.ts';
 import { parseAgent } from '../src/agent-storage.ts';
+import { windowsConfig, windowsServer } from '../src/agent-windows.ts';
 import { enrollments } from '../src/enrollment.ts';
 import { telemetryHandler, emptyMetrics } from '../src/agent-inventory.ts';
 
@@ -248,10 +249,42 @@ test('machine-only mTLS binds the provisioned UUID and rejects extra rights, inv
   const data=await request('telemetry',2);
   assert('samples' in data && data.samples.at(-1)?.cpu===28);
   assert.equal(store.setting('servers'),null);
-  for(patch of [{agentId:'unknown'},{machine:'wrong'},{protocol:1},{reads:true},{moves:true},{grants:{}},
+  patch={target:'win32-x64',networkConfigured:false};
+  const windows=await candidate.verify();
+  assert(windows.ok && windows.target==='win32-x64' && windows.networkConfigured===false);
+  await assert.rejects(request('inspect',2),/platform/);
+  const validWindows=patch;
+  for(patch of [{target:'linux-x64'},{target:'win32-x64'},{...validWindows,scope:'container'},
+    {...validWindows,networkConfigured:'false'},{...validWindows,metrics:{...emptyMetrics(),rx:1}},
+    {...validWindows,metrics:{...emptyMetrics(),read:1}},{...validWindows,extra:true},{agentId:'unknown'},{machine:'wrong'},{protocol:1},{reads:true},{moves:true},{grants:{}},
     {models:['other']},{at:Date.now()-91000},{at:Date.now()+60000},{metrics:{...emptyMetrics(),cpu:101}},
     {metrics:{...emptyMetrics(),gpuUsed:20,gpuTotal:10}},{metrics:{...emptyMetrics(),internal:'path'}},
     {scope:'container',metrics:{...emptyMetrics(),read:1}},{metrics:{}}]) {
     assert.equal((await candidate.verify()).ok,false,JSON.stringify(patch));
   }
+});
+
+test('Windows listener and console interoperate over in-memory mutual TLS with no network or disk sensors',async t=>{
+  const dir=folder(t),client=credentials(dir,'client'),peer=credentials(dir,'peer'),other=credentials(dir,'other');
+  const agentId='1c810765-85d5-45a8-8462-d1dced91b45a';
+  const config=windowsConfig({protocol:2,machine,agentId,scope:'host',volume:'D',bind:'127.0.0.1',port:9443,
+    ca:'C:\\Test\\ca.pem',cert:'C:\\Test\\server.pem',key:'C:\\Test\\key.pem'});
+  let samples=0;
+  const app=windowsServer(config,{ca:readFileSync(client.cert),cert:readFileSync(peer.cert),key:readFileSync(peer.key)},
+    async()=>({time:30000*++samples,cpu:{busy:5*samples,total:20*samples,cores:2},ramTotal:1024,free:256,
+      disk:{total:8192,free:1024},network:null}));
+  t.after(()=>app.closeAllConnections());
+  t.mock.method(https.Agent.prototype,'createConnection',(options:ConnectionOptions)=>{
+    const incoming=new PassThrough(),outgoing=new PassThrough();
+    app.emit('connection',Duplex.from({readable:outgoing,writable:incoming}));
+    return connect({...options,socket:Duplex.from({readable:incoming,writable:outgoing})});
+  });
+  const entry={machine,agentId,endpoint,...client,ca:peer.cert};
+  const candidate=enrollments([entry])[0]!;
+  const first=await candidate.verify();
+  assert(first.ok && first.target==='win32-x64' && first.metrics?.cpu===null && first.networkConfigured===false);
+  const next=await candidate.verify();
+  assert(next.ok && next.metrics?.cpu===25 && next.metrics?.diskUsed===7168 && next.scope==='host');
+  assert.equal((await enrollments([{...entry,...other}])[0]!.verify()).ok,false);
+  assert.equal(samples,2);
 });

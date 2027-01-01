@@ -2,7 +2,9 @@
 
 Monitor [Lemonade](https://github.com/lemonade-sdk/lemonade) servers from one console. See which models are answering, where memory is running low and which services need attention.
 
-**0.18.1** · Open **Storage** to see how agents report shared volumes and local caches. Select a share to inspect the mapped servers, then open a node or its NAS dashboard.
+**0.19.0** · [Monitor a Windows 11 x64 machine](docs/windows-agent.md) before installing Lemonade. Run a signed, read-only agent manually and inspect CPU, memory, a fixed local volume and an optional network adapter.
+
+Open **Storage** to see how agents report shared volumes and local caches. Select a share to inspect the mapped servers, then open a node or its NAS dashboard.
 
 [Run a permanent machine agent on Debian or Ubuntu](docs/agent-service.md) with a signed archive, local systemd controls and read-only reporting. Check service status and boot changes separately from authenticated telemetry.
 
@@ -67,7 +69,7 @@ Open **Fleet setup** or **+ Add**. Choose the starting point that matches your e
 
 ![Machines displaying a connected host with no linked Lemonade service and 15 minutes of CPU readings](docs/machines.png)
 
-The standalone agent currently targets Linux x64 with Node.js 24.2 or newer in the 24 series. Administrators install it manually and verify its identity over mutual TLS. A gap in the chart means a measurement is missing.
+The standalone agent targets Linux x64 and Windows 11 x64 with Node.js 24.2 or newer in the 24 series. Administrators install it manually and verify its identity over mutual TLS. A gap in the chart means a measurement is missing.
 
 <details>
 <summary>See all four setup paths</summary>
@@ -92,7 +94,7 @@ The standalone agent currently targets Linux x64 with Node.js 24.2 or newer in t
 
 ## Roadmap
 
-The next priorities are agent lifecycle validation, evaluation of a Windows telemetry agent, assisted Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
+The next priorities are agent lifecycle validation, assisted Lemonade installation and hardware-aware backend selection. Longer term, a scheduler could recommend where to run a model using available capacity and workload constraints. These are plans and may change.
 
 [Operator guide](docs/guide.md) · [HTTP API](docs/api.md) · [Development](docs/guide.md#development) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 

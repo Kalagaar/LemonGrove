@@ -1,5 +1,22 @@
 # Console HTTP API v1
 
+### Windows machine agents
+
+The administrator-only machines list keeps Linux `packages` separate from
+`windowsPackages`. The latter contains at most one signed Windows build.
+Download via the existing `package` action with `node` set to `@machine`,
+`target` set to `win32-x64`, machine ID, revision, version and digest.
+Windows standalone confirmation requires `packageDigest` and both certificate
+fingerprints. A ticket lasts at most 120 seconds. Approval rechecks the
+configured endpoint. No service reports are accepted for Windows.
+
+The [manual Windows agent](windows-agent.md) sends the protocol 2 response
+with exactly two additional fields, `target` set to `win32-x64` and
+`networkConfigured` set to a boolean. With network sampling disabled,
+`rx` and `tx` must be null. The registry exposes
+`standalone[id].networkConfigured` from the latest approved Windows sample
+or null when unknown. Linux response fields are unchanged.
+
 ### Local machine service evidence
 
 The existing administrator-only `POST /api/settings/machines` accepts
@@ -9,7 +26,7 @@ machine agents only. The timestamp must increase, be at most five minutes old an
 no more than 30 seconds ahead. The latest operator observation is kept in the registry
 until replaced or unpaired. Repeated observations of an enabled, active selection
 can record a changed boot ID. This neither grants trust nor writes telemetry.
-On initial standalone confirmation, optional `packageDigest` is an independently
+On initial Linux standalone confirmation, optional `packageDigest` is an independently
 verified lowercase SHA-256. Known archives must match. Package metadata can
 include `detached` with `signature` (base64) and `signer` (SHA-256 of DER SPKI).
 The embedded manifest's `signed` flag remains false.

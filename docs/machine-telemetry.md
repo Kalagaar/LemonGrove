@@ -1,5 +1,7 @@
 # Monitor a machine before installing Lemonade
 
+For Windows 11 x64 use the [separate signed Windows agent](windows-agent.md). The installation steps below apply to Linux.
+
 For permanent installations use the [local systemd workflow](agent-service.md) on Debian or Ubuntu x64. Keep existing manual installations separate. A local status import never starts polling or approves a change.
 
 An administrator can pair a manually installed machine agent with an empty fleet.

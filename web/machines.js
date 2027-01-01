@@ -1,7 +1,7 @@
 import {servicePanel,wireService} from './agent-service.js';
 import { lifecyclePanel, lifecycleAction, activity } from './agent-life.js';
 import { send } from './login.js';
-import { machineHref, syncMachine } from './machine-checks.js';
+import { machineHref, syncMachine, supportsAgent } from './machine-checks.js';
 import { onboard, hasDraft } from './machine-onboarding.js';
 import { icon } from './icons.js';
 
@@ -41,7 +41,7 @@ function editor(dialog, data, m, saved) {
     <label>Machine ID<input name="machineId" maxlength="64" required ${m?'readonly':''} value="${esc(m?.id||'')}">
     <span class="sub">Permanent ID. Letters, digits, underscores, dots and hyphens. Match the agent configuration.</span></label>
     <label>Operating system<select name="os" ${m?.pair?'disabled':''}>${['Linux','Windows','Other'].map(k=>option(k,k,m?.os)).join('')}</select></label>
-    <p class="warn" data-platform hidden>Standalone agent setup requires Linux x64. You can register this machine and link a Lemonade instance.</p>
+    <p class="sub" data-platform hidden>Standalone telemetry supports Linux x64 and Windows 11 x64 PCs or VMs. Registration and linking are independent.</p>
     <label>Machine type<select name="kind" ${m?.pair?'disabled':''}>${Object.entries(kinds).map(([id,k])=>option(id,k,m?.kind)).join('')}</select></label>
     <label data-parent>Parent host<select name="parent"><option value="">Unknown</option>${hosts.map(h=>option(h.id,h.name,m?.parent)).join('')}</select></label>
     <fieldset><legend>Lemonade instances</legend>
@@ -207,8 +207,9 @@ export async function machinesView(root,dialog,initialId='',onSelection=()=>{}) 
       hint('Read-only machine telemetry. No storage or service permissions.')+
       `<div class="acts"><a class="btn" href="${machineHref(m.id)}">View telemetry</a>`+action('unpair','Forget pairing')+'</div>';
     if (tab==='Agent') return `${lifecyclePanel(m,data,agents(m))}
-      ${m.pair?action('unpair','Forget pairing'):!m.unassigned&&m.os==='Linux'&&!agents(m).some(n=>n.production||n.reserved)?action('connect','Connect machine agent'):''}
-      ${agents(m).map(n=>agent(m,n)).join('')||'<p>Instance inventory is optional. Standalone telemetry requires Linux x64 and a machine enrollment.</p>'}
+      ${m.pair?action('unpair','Forget pairing'):!m.unassigned&&supportsAgent(m)&&!agents(m).some(n=>n.production||n.reserved)?action('connect','Connect machine agent'):''}
+      ${m.os==='Windows'&&!m.pair?'<p>Windows 11 x64 · Manual startup on a PC or VM. Machine telemetry is independent of Lemonade.</p>':
+        agents(m).map(n=>agent(m,n)).join('')||'<p>Instance inventory is optional. Standalone telemetry requires machine enrollment.</p>'}
       ${hint('This page can only request inventory metadata. Existing permissions elsewhere are unchanged.')}`;
     return `<div class="mc-summary"><div>Agent<b>${state(m)}</b></div><div>Inventory<b>${agents(m).some(n=>reports.has(n.node))?'Checked':'Not checked'}</b></div><div>New grants<b>None</b></div></div>
       ${m.unassigned?hint('Register a machine or edit an existing one to link this instance.'):facts([['Machine ID',m.id],['Parent host',data.rows.find(h=>h.id===m.parent)?.name || (m.kind==='bare-metal'?'Not applicable':'Unknown')]])}

@@ -2,7 +2,7 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
-  readdirSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+  readdirSync, readlinkSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,6 +28,26 @@ function directory(path:string){
   const stats=lstatSync(path);
   check(stats.isDirectory(),'Expected a real directory');
   owned(stats);
+}
+// Linux normally resolves process.execPath already. Also accept the one
+// supported direct launcher link and pin its real target in the unit.
+function trustedNode(root:string,node:string):string {
+  const local='/usr/local/bin/node',opt='/opt/node24/bin/node';
+  check(['/usr/bin/node',local,opt].includes(node),'Unsupported Node executable');
+  let parent=root;
+  for(const name of node.split('/').slice(1,-1)){
+    parent=join(parent,name);
+    directory(parent);
+  }
+  const file=join(root,node),stats=lstatSync(file);
+  if(node===local && stats.isSymbolicLink()){
+    check(stats.uid===process.getuid!() && readlinkSync(file)===opt,'Unsupported Node executable link');
+    return trustedNode(root,opt);
+  }
+  check(stats.isFile() && (process.platform==='win32' || (stats.mode&0o111)===0o111),
+    'Expected an executable Node binary');
+  owned(stats);
+  return node;
 }
 function read(path:string,max=1048576,trusted=true){
   check(lstatSync(path).isFile(),'Expected a regular file');
@@ -127,10 +147,10 @@ export function service(args:string[],p:Platform){
   const write=cmd!=='plan' && cmd!=='status';
   check(cmd && ['plan','stage','status','activate','unstage','rollback','recover','remove','start','stop','enable','disable'].includes(cmd)
     && args.length===(pkg?3:1)+Number(write) && (!write||args.at(-1)==='--apply'),'Check command and explicit --apply');
-  check(['debian','ubuntu'].includes(p.distro) && uuid.test(p.bootId) &&
-    /^\/usr\/(?:local\/)?bin\/node$/.test(p.node),'Unsupported host');
+  check(['debian','ubuntu'].includes(p.distro) && uuid.test(p.bootId),'Unsupported host');
   const path=(name:string)=>join(p.root,name);
   for(const name of ['/','/opt','/etc','/etc/grove','/etc/systemd','/etc/systemd/system']) directory(path(name));
+  const node=trustedNode(p.root,p.node);
   const home=path(base), journal=join(home,'state.json'), lock=join(home,'busy'), file=path(fragment);
   const c=JSON.parse(read(path(config),65536).toString());
   check(c.protocol===2 && typeof c.machine==='string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(c.machine)
@@ -174,14 +194,33 @@ export function service(args:string[],p:Platform){
     for(const r of [s.current,s.previous,s.staged]) if(r) verifyRelease(r);
     const target=s.pending?.phase==='rolling-back'?s.previous:s.staged;
     const text=exists(file)?read(file,8192).toString():null;
-    const matches=(r:Release|null)=>text===(r?unitText(p.node,r):null);
+    const matches=(r:Release|null)=>text===(r?unitText(node,r):null);
     check(matches(s.current) || (s.pending && matches(s.pending.phase==='removing'?null:target)),
       'Unit is missing, unmanaged or modified');
-    const live=p.inspect();
-    if(!s.pending) check(!live.stale && live.loaded===!!s.current && (live.loaded||(!live.enabled&&!live.active)),'System manager disagrees with disk');
+    // A managed fragment may briefly appear unloaded or awaiting reload.
+    // Retry only those reads, never a command, parser error or state change.
+    function settled(release:Release|null,expected?:Pick<Live,'enabled'|'active'>){
+      const wanted=release?unitText(node,release):null;
+      for(let attempt=0;;attempt++){
+        const snap=p.inspect();
+        check((exists(file)?read(file,8192).toString():null)===wanted,'Unit changed during inspection');
+        if(snap.loaded){
+          check(release && (!expected || (snap.active===expected.active && snap.enabled===expected.enabled)),
+            'Service state changed');
+          if(!snap.stale) return snap;
+          expected??=snap;
+        }else{
+          check(!snap.active && !snap.enabled,'Unexpected unloaded service state');
+          if(!release && !snap.stale) return snap;
+        }
+        check(release && attempt<2,'System manager disagrees with disk');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100*(attempt+1));
+      }
+    }
+    const live=s.pending?p.inspect():settled(s.current);
+    let observed=live;
     const report=()=>{
-      const snapshot=p.inspect();
-      check(s.pending || (!snapshot.stale && snapshot.loaded===!!s.current),'Service state changed');
+      const snapshot=s.pending?p.inspect():settled(s.current,observed);
       return {schema:1,machine:c.machine as string,agentId:c.agentId as string,distro:p.distro,arch:'x64',
         bootId:p.bootId,at:Date.now(),active:snapshot.active,enabled:snapshot.enabled,
         version:s.current?.version??null,digest:s.current?.digest??null,previous:s.previous?.version??null,
@@ -218,9 +257,8 @@ export function service(args:string[],p:Platform){
     }else if(cmd==='start'||cmd==='stop'||cmd==='disable'||cmd==='enable'){
       check(s.current,'No installed service');
       p.control(cmd);
-      const now=p.inspect();
-      check(now.loaded && !now.stale && (cmd==='enable'||cmd==='disable'?
-        now.enabled===(cmd==='enable'):now.active===(cmd==='start')),'Service state not confirmed');
+      observed=settled(s.current,cmd==='enable'||cmd==='disable'?
+        {...live,enabled:cmd==='enable'}:{...live,active:cmd==='start'});
     }else{
       const recovery=cmd==='recover';
       if(!recovery){
@@ -232,10 +270,9 @@ export function service(args:string[],p:Platform){
       const removing=phase==='removing';
       const next=removing?null:recovery?s.current:phase==='rolling-back'?s.previous:s.staged;
       if(next){
-        atomic(file,unitText(p.node,next));
+        atomic(file,unitText(node,next));
         p.control('daemon-reload');
-        const loaded=p.inspect();
-        check(loaded.loaded && !loaded.stale && read(file,8192).toString()===unitText(p.node,next),'Unit reload failed');
+        settled(next);
         verifyRelease(next);
         p.control(!recovery||before.enabled?'enable':'disable');
         p.control(!recovery||before.active?'restart':'stop');
@@ -245,7 +282,8 @@ export function service(args:string[],p:Platform){
         if(exists(file)){unlinkSync(file);syncDir(dirname(file));}
         p.control('daemon-reload');
       }
-      const now=p.inspect();
+      const now=settled(next);
+      observed=now;
       check(!now.stale && now.loaded===!!next && now.enabled===(!!next&&(!recovery||before.enabled)) &&
         now.active===(!!next&&(!recovery||before.active)),'Transition incomplete. Inspect and recover.');
       if(removing){
@@ -279,12 +317,10 @@ function localPlatform():Platform {
     groups.some(row=>row[0]===account && row[2]===user[3] && !row[3]) &&
     !groups.some(row=>row[3]?.split(',').includes(account)),'Provision the dedicated local system account first');
   const node=process.execPath;
-  for(let dir=dirname(node);dir!=='/';dir=dirname(dir)) directory(dir);
-  owned(lstatSync(node));
   const ctl=(cmd:Command|'show')=>{
     const args=cmd==='daemon-reload'?[cmd]:cmd==='show'?
       [cmd,'--property=LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,NeedDaemonReload',unit]:[cmd,unit];
-    const result=spawnSync('/usr/bin/systemctl',args,{encoding:'utf8',timeout:120000,maxBuffer:16384,
+    const result=spawnSync('/usr/bin/systemctl',args,{encoding:'utf8',timeout:cmd==='show'?3000:120000,maxBuffer:16384,
       env:{PATH:'/usr/sbin:/usr/bin',LANG:'C',SYSTEMD_PAGER:'cat'},stdio:['ignore','pipe','pipe']});
     check(!result.error && (result.status===0 || (cmd==='show' && result.status===4 &&
       /^LoadState=not-found$/m.test(result.stdout))),'systemd operation failed. Inspect local status and journal.');

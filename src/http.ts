@@ -9,7 +9,7 @@ import { Management } from './management.ts';
 import { bindings } from './agent-client.ts';
 import { enrollments } from './enrollment.ts';
 import { signedPackage } from './service-report.ts';
-import { agentPackage, previousAgentPackage } from './agent-package.ts';
+import { agentPackage, previousAgentPackage, windowsAgentPackage } from './agent-package.ts';
 import { Machines } from './machines.ts';
 import { Models } from './models.ts';
 import { NasDashboard } from './nas-dashboard.ts';
@@ -130,6 +130,12 @@ export function createApp(fleet: Fleet, allowedHosts: string[], settings: Settin
   if (previous || digest) {
     if (!previous || !digest) throw Error('Configure both the previous archive and its trusted SHA-256');
     packages.push(previousAgentPackage(previous,digest));
+  }
+  const winKey=process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNER;
+  const winSignature=process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNATURE;
+  if (winKey || winSignature) {
+    try { packages.push(signedPackage(windowsAgentPackage(),winKey,winSignature)); }
+    catch { console.warn('Windows agent catalog unavailable. Check Windows release key and signature.'); }
   }
   const providers = configuredNas();
   const dashboard = new NasDashboard(fleet, providers, bound);

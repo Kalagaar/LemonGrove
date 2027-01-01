@@ -283,9 +283,16 @@ test('the per-machine activity window is bounded and separate from generic audit
 
 test('Windows cannot approve a Linux archive but can rotate its TLS certificate',async t=>{
   const pkg=agentPackage();
-  const {request,candidate,proof,confirmation,row,base}=fixture(t,[],[pkg]);
-  await request({...row,os:'Windows'});
-  await request(await confirmation());
+  const {request,candidate,proof,store,row,base,verify}=fixture(t,[],[pkg]);
+  const registration=await request({...row,os:'Windows'});
+  assert('rows' in registration);
+  const oldVerify=t.mock.method(candidate,'verify');
+  await assert.rejects(request(verify),/standalone/i);
+  assert.equal(oldVerify.mock.callCount(),0);
+  // Restore an association created before Windows standalone support.
+  const pair={node:base.node,fingerprint:proof.fingerprint,pairedAt:Date.now(),version:proof.version};
+  store.saveSettings({machineRegistry:{revision:2,rows:[{...registration.rows[0],pair}]}},Date.now(),[]);
+  await request({...base,revision:2,action:'inspect'});
   const fingerprint='b'.repeat(64);
   candidate.verify=async()=>({...proof,version:pkg.version,fingerprint});
   for (const revision of [2,3]) {

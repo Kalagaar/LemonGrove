@@ -92,6 +92,7 @@ function plot(root,samples,now,windowMs,metric,scope) {
 
 /** Fetch persisted history only for the selected machine. Fleet ticks never contact agents. */
 export function telemetry(root,machine,revision) {
+  const windows=machine.os==='Windows';
   let index=0,windowMs=period,samples=[],lastRead=-Infinity,pending=false,latest,clock,failed=false,loaded=false;
   root.innerHTML=`<div class="mo-line"><h3>Machine telemetry</h3>
     <div class="mt-period">${['15 min','1 hour','24 hours'].map(t=>`<button type="button">${t}</button>`).join('')}</div></div>
@@ -115,7 +116,10 @@ export function telemetry(root,machine,revision) {
     const sample=latest?.latest;
     const current=state==='Connected'&&sample.scope!=='unknown'?sample:null;
     const noMetrics=!current||!metrics.some(([key])=>has(current[key]));
-    const partial=!has(current?.cpu)||!has(current?.ramUsed);
+    const network=windows&&latest?.networkConfigured;
+    const partial=!has(current?.cpu)||!has(current?.ramUsed)||(windows&&(
+      !has(current?.diskUsed)||!has(current?.diskTotal)||!has(current?.ramTotal)||
+      (network!==false&&(!has(current?.rx)||!has(current?.tx)))));
     const previous=current&&samples.findLast(s=>s.t<current.t);
     const ready=previous&&!previous.error&&previous.scope===current.scope&&previous.source==='agent'&&current.t-previous.t<=90000;
     const waiting=loaded&&!failed&&current&&!noMetrics&&!ready&&clock-current.t<60000&&
@@ -129,20 +133,26 @@ export function telemetry(root,machine,revision) {
     });
     const capacity=has(current?.diskTotal)?'Filesystem · '+show(current.diskUsed,'GiB')+' used of '+show(current.diskTotal,'GiB')+' · Mount unverified.':'';
     const last=samples.findLast(s=>!s.error&&s.scope===machine.pair.scope);
-    source.textContent=['Machine agent '+machine.pair.version,machine.pair.scope,state,
+    source.textContent=['Machine agent '+machine.pair.version,windows?'Manual startup':'',machine.pair.scope,state,
       current?'Sample '+time(current.at):last?'Last reading '+new Date(last.t).toLocaleString():''].filter(Boolean).join(' · ');
     note.textContent=[failed&&loaded?'History unavailable. Showing previous samples.':'',
       latest?.reason||sample?.error||(state==='Stale'?'No recent sample. Check the agent and clock.':''),
       state==='Connected'&&(noMetrics?'Check the declared scope and available counters.':waiting?'Rates need two readings about 30 seconds apart.':partial?'Check guest limits and sensor access.':
         !ready?'Rates may need two consecutive readings about 30 seconds apart.':''),
+      windows&&network===false?'Network collection disabled.':
+        windows&&current&&network&&!waiting&&(!has(current.rx)||!has(current.tx))?'Check the selected adapter and link state.':'',
+      windows&&has(current?.ramTotal)?'RAM visible to Windows · '+show(current.ramTotal,'GiB')+'.':'',
       capacity,'A dash means no current value.'].filter(Boolean).join(' ');
     periods.forEach((b,i)=>b.setAttribute('aria-pressed',String(period*[1,4,96][i]===windowMs)));
     tiles.forEach((b,i)=>{
       const [key,,,unit,total]=metrics[i];
-      b.hidden=i>5 && !has(current?.[key]) && !samples.some(s=>has(s[key]));
+      b.hidden=windows?!['cpu','ramUsed','diskUsed','rx','tx'].includes(key)||
+        (['rx','tx'].includes(key)&&network!==true&&!samples.some(s=>has(s[key]))):
+        i>5 && !has(current?.[key]) && !samples.some(s=>has(s[key]));
       b.setAttribute('aria-pressed',String(i===index));
       b.querySelector('b').textContent=show(current?.[key],unit);
-      b.title=has(current?.[total])?'Total '+show(current[total],unit):'';
+      const label=windows&&key==='ramUsed'?'RAM visible to Windows · ':'Total ';
+      b.title=has(current?.[total])?label+show(current[total],unit):'';
     });
     const slider=chart.querySelector('input');
     const focused=slider && document.activeElement===slider;

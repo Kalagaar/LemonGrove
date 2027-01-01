@@ -10,10 +10,10 @@ import { Settings } from '../../src/settings.ts';
 import { Access } from '../../src/access.ts';
 import { Store } from '../../src/store.ts';
 import { createApp } from '../../src/http.ts';
-import { agentPackage } from '../../src/agent-package.ts';
+import { agentPackage, windowsAgentPackage } from '../../src/agent-package.ts';
 import { machineLab } from './agent-fixture.ts';
 
-const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemonade | null; hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" }>({
+const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemonade | null; hardwareLab: boolean; backendLab: boolean; resourceLab: boolean; enrollmentLab: boolean | "upgrade" | "standalone" | "windows" }>({
   signedLab: [false,{option:true}],
   enrollmentLab: [false, { option: true }],
   hardwareLab: [false, { option: true }],
@@ -63,13 +63,23 @@ const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemon
     });
     const access = new Access(store);
     await access.setup({ code: access.setupCode, name: 'demo', password: 'testing-only' }, '', '');
-    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url,enrollmentLab==="upgrade",enrollmentLab==="standalone") : null;
+    const windows=enrollmentLab==='windows';
+    const lab = enrollmentLab ? await machineLab(config.servers[0]!.url,enrollmentLab==="upgrade",windows||enrollmentLab==="standalone",windows) : null;
     const previous = process.env.LEMON_GROVE_ENROLLMENT;
     if (lab) process.env.LEMON_GROVE_ENROLLMENT = lab.file;
     else delete process.env.LEMON_GROVE_ENROLLMENT;
     const releaseEnv={...process.env};
     delete process.env.LEMON_GROVE_AGENT_SIGNER;
     delete process.env.LEMON_GROVE_AGENT_SIGNATURE;
+    delete process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNER;
+    delete process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNATURE;
+    if(windows){
+      const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+      writeFileSync(info.outputPath('windows.pem'),publicKey.export({type:'spki',format:'pem'}));
+      writeFileSync(info.outputPath('windows.sig'),sign('sha256',windowsAgentPackage().bytes,privateKey));
+      process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNER=info.outputPath('windows.pem');
+      process.env.LEMON_GROVE_WINDOWS_AGENT_SIGNATURE=info.outputPath('windows.sig');
+    }
     if(signedLab){
       const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
       writeFileSync(info.outputPath('signer.pem'),publicKey.export({type:'spki',format:'pem'}));
@@ -78,7 +88,7 @@ const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemon
       process.env.LEMON_GROVE_AGENT_SIGNATURE=info.outputPath('archive.sig');
     }
     const app = createApp(fleet, [], settings, access);
-    for(const key of ['LEMON_GROVE_AGENT_SIGNER','LEMON_GROVE_AGENT_SIGNATURE']){
+    for(const key of ['LEMON_GROVE_AGENT_SIGNER','LEMON_GROVE_AGENT_SIGNATURE','LEMON_GROVE_WINDOWS_AGENT_SIGNER','LEMON_GROVE_WINDOWS_AGENT_SIGNATURE']){
       if(releaseEnv[key]===undefined)delete process.env[key];
       else process.env[key]=releaseEnv[key];
     }
@@ -96,7 +106,7 @@ const test = base.extend<{ signedLab:boolean; multiLab: boolean; peer: FakeLemon
       await expect(page.getByRole('link', { name: 'Availability' })).toBeVisible();
       await use(page);
       expect(errors).toEqual([]);
-      if(lab&&enrollmentLab==='standalone')expect(lab.calls).toEqual(['telemetry','telemetry']);
+      if(lab&&(windows||enrollmentLab==='standalone'))expect(lab.calls).toEqual(['telemetry','telemetry']);
       else if (lab) expect(lab.calls).toEqual(Array(enrollmentLab==='upgrade'?5:4).fill('inventory'));
     } finally {
       lab?.close();
@@ -1093,6 +1103,44 @@ test('NAS dashboard has a safe initial state with no providers',async ({page})=>
   await expect(page.locator('[data-nas]')).toContainText('No companions configured');
 });
 
+test.describe('Windows agent',()=>{
+  test.use({enrollmentLab:'windows'});
+  test('signed download, fresh mTLS enrollment and telemetry without a Lemonade link',async({page})=>{
+    const pkg=windowsAgentPackage();
+    await page.locator('#tomachines').click();
+    const modal=page.getByRole('dialog');
+    const button=(name:string)=>modal.getByRole('button',{name,exact:true});
+    await page.getByRole('button',{name:'Add machine'}).click();
+    await modal.getByText('New machine',{exact:true}).click();
+    await modal.getByLabel('Machine name').fill('Studio');
+    await modal.getByLabel('Machine ID').fill('studio');
+    await modal.getByLabel('Operating system').selectOption('Windows');
+    await modal.getByLabel('Machine type').selectOption('vm');
+    await modal.getByLabel('Agent platform').selectOption('other');
+    await expect(modal.locator('.join-progress')).toBeHidden();
+    await modal.getByLabel('Agent platform').selectOption('x64');
+    await expect(modal.locator('.join-progress')).toBeVisible();
+    await button('Register machine').click();
+    await expect(modal).toContainText('Manual startup');
+    await expect(modal).toContainText(pkg.filename);
+    await expect(modal).not.toContainText('systemd');
+    const download=page.waitForEvent('download');
+    await button('Download archive').click();
+    expect(readFileSync(await (await download).path()).equals(pkg.bytes)).toBe(true);
+    await button('Verify agent').click();
+    const pins=modal.locator('dd[data-pin]');
+    await modal.getByLabel('Independently verified archive').fill(pkg.sha256);
+    await modal.getByLabel('Independent agent SHA-256').fill(await pins.first().innerText());
+    await modal.getByLabel('Independent console SHA-256').fill(await pins.last().innerText());
+    await modal.getByRole('checkbox').check();
+    await button('Confirm pairing').click();
+    const panel=page.locator('.mt-panel');
+    await expect(panel).toContainText('32 GiB');
+    await expect(panel).toContainText('Network collection disabled');
+    await expect(page.locator('.mo-group:visible')).toContainText('No Lemonade instance linked');
+  });
+});
+
 test.describe('Machine agent',()=>{
   test.use({enrollmentLab:'standalone'});
   test('pair via mutual TLS, keep history on link, suspend without affecting the instance',async({page})=>{
@@ -1181,6 +1229,9 @@ test.describe('Permanent machine service',()=>{
       await select.selectOption({label});
       await expect(modal.locator('[data-plan]')).toBeVisible();
       await expect(modal.locator('[data-plan]')).toContainText('activate --apply');
+      await expect(modal.locator('[data-plan]')).toContainText('node -p "process.execPath"');
+      await expect(modal.locator('[data-plan]')).toContainText('/opt/node24/bin/node');
+      await expect(modal.locator('[data-plan]')).toContainText('retry only the status check');
       expect(await modal.evaluate(x=>x.scrollWidth<=x.clientWidth)).toBe(true);
     }
     await select.selectOption('other');

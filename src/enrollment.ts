@@ -10,7 +10,7 @@ export type LocalTLS = { clientExpires: number; clientFingerprint: string; caExp
 export type Evidence = { ok: false; reason: string } | {
   ok: true; fingerprint: string; version: string; expires: number; at: number;
   scope: string; volume: string; count: number; memoryTotal?: number;
-  protocol?:2; agentId?:string; metrics?:Metrics;
+  protocol?:2; target?:'win32-x64'; networkConfigured?:boolean; agentId?:string; metrics?:Metrics;
   clientExpires?: number; clientFingerprint?: string; caExpires?: number;
 };
 export type Candidate = {
@@ -167,7 +167,9 @@ function telemetry(raw:unknown,machine:string,id:string,leaf:X509Certificate):Ev
   if (r.inventoryOnly!==true || r.moves!==false || r.reads!==false || !Array.isArray(r.models) ||
       r.models.length || ['grants','downloads','repositories','modelDownloads','modelPlacement'].some(k=>Object.hasOwn(r,k)))
     return failed('Inventory-only permissions required');
-  if (Object.keys(r).length!==11) return failed(invalid);
+  const windows=r.target==='win32-x64';
+  if (Object.keys(r).length!==(windows?13:11) ||
+      (windows && (typeof r.networkConfigured!=='boolean' || !['vm','host'].includes(r.scope)))) return failed(invalid);
   if (typeof r.at!=='number'|| !Number.isSafeInteger(r.at)||now-r.at>90000||r.at-now>30000)
     return failed('Stale telemetry or clock skew');
   const data=r.metrics as Record<string,unknown>;
@@ -178,13 +180,14 @@ function telemetry(raw:unknown,machine:string,id:string,leaf:X509Certificate):Ev
     if (v===null) continue;
     if (r.scope==='unknown' || typeof v!=='number' || !Number.isFinite(v) || v<0 ||
         (['cpu','gpu','npu'].includes(k)?v>100:!Number.isSafeInteger(v)) ||
-        (r.scope==='container' && ['gpu','gpuUsed','gpuTotal','npu','read','write'].includes(k))) return failed(invalid);
+        ((windows || r.scope==='container') && ['gpu','gpuUsed','gpuTotal','npu','read','write'].includes(k))) return failed(invalid);
     values[k]=v;
   }
+  if (windows && !r.networkConfigured && (values.rx!==null || values.tx!==null)) return failed(invalid);
   for (const [u,t] of [['ramUsed','ramTotal'],['gpuUsed','gpuTotal'],['diskUsed','diskTotal']] as const) {
     const used=values[u], total=values[t];
     if (total===0 || (used!==null && (total===null || used>total))) return failed(invalid);
   }
-  return {ok:true,protocol:2,agentId:id,scope:r.scope,at:r.at,metrics:values,volume:'',count:0,
+  return {ok:true,protocol:2,...(windows?{target:'win32-x64' as const,networkConfigured:r.networkConfigured as boolean}:{}),agentId:id,scope:r.scope,at:r.at,metrics:values,volume:'',count:0,
     fingerprint:leaf.fingerprint256.replaceAll(':','').toLowerCase(),expires:leaf.validToDate.getTime(),version:r.version};
 }

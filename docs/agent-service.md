@@ -4,7 +4,14 @@ Use this optional, separately distributed helper for one read-only protocol 2
 machine agent per system. Reference targets are Debian 13 and Ubuntu 24.04 LTS
 on Linux x64 with systemd. The helper checks the exact distribution ID, not
 the release number. Install Node.js 24.2 or newer in 24.x with TypeScript
-enabled at a stable real path of `/usr/bin/node` or `/usr/local/bin/node`.
+enabled at a stable real path of `/usr/bin/node`, `/usr/local/bin/node` or
+`/opt/node24/bin/node`. A root-owned `/usr/local/bin/node` launcher may link
+directly to `/opt/node24/bin/node`. No hard link is needed. The unit pins the
+real executable path reported by Node. Keep the executable and all ancestors
+root-owned, with no group or other write access. Use a regular executable
+(mode 0755) and real directories traversable by the service account. Check
+the trusted runtime path before invoking the helper as root. An existing
+unit pinned to another location must still match its original executable.
 Use a trusted root environment without injected Node options. The commands
 below run locally as the operator with root privileges. The agent runs as an
 unprivileged user. No Lemonade service or model storage is required.
@@ -123,6 +130,16 @@ It contains schema 1, machine, agentId, distro, arch, bootId, at (epoch
 milliseconds), active, enabled, version, digest, previous, staged and phase.
 Versions and the committed SHA-256 digest are nullable. No paths, certificates
 or logs are included. Treat errors and transitional systemd states as unknown.
+
+After a boot policy change, systemd may briefly report that a managed unit
+needs a reload or is missing from memory. With an unchanged managed unit on
+disk the helper can repeat that read twice, waiting 100 ms and then 200 ms.
+Each systemctl show call has a three-second timeout. The helper never repeats
+a mutation. Conflicting active or enabled states, changed unit contents,
+unexpected overrides and failed commands stop verification. If the discrepancy
+persists, inspect the unit and outstanding jobs before requesting status again.
+A failed final read can follow a successful change. Check the actual state
+before issuing another control command.
 
 | Phase | Meaning |
 | --- | --- |

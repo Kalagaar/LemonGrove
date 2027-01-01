@@ -66,6 +66,7 @@ export class Machines {
   #fleet: Fleet;
   #log: AgentLog;
   #packages: AgentPackage[];
+  #windows: AgentPackage[];
   #static: Binding[];
   #candidates: Candidate[];
   #reviews = new Map<string, Review>();
@@ -77,7 +78,8 @@ export class Machines {
   constructor(fleet: Fleet, bindings: Binding[] = [], candidates: Candidate[] = [], packages: AgentPackage[] = []) {
     this.#fleet = fleet;
     this.#log = new AgentLog(fleet.store);
-    this.#packages = packages;
+    this.#packages = packages.filter(p=>p.target==='linux-x64');
+    this.#windows = packages.filter(p=>p.target==='win32-x64' && p.protocol===2 && p.detached);
     this.#static = bindings;
     this.#candidates = candidates;
   }
@@ -106,7 +108,9 @@ export class Machines {
       else if (pair?.suspended) reason='Agent suspended';
       else if (pair && this.#log.blocked(pair.fingerprint)) reason='Certificate revocation recorded';
     } catch (e) { reason=e instanceof Refused?e.message:'Agent unavailable'; }
-    return {configured:!!candidate,agentId,duplicate,eligible:!reason,reason,latest:pair?.node===standaloneNode?latest(this.#fleet.store,row.id):null};
+    const sample=pair?.node===standaloneNode?latest(this.#fleet.store,row.id):null;
+    return {configured:!!candidate,agentId,duplicate,eligible:!reason,reason,latest:sample,
+      ...(row.os==='Windows'?{networkConfigured:sample?.networkConfigured??null}:{})};
   }
 
   start() {
@@ -156,7 +160,7 @@ export class Machines {
       return [r.id,this.#log.status(r.id,r.pair!,target)];
     }));
     const standalone=Object.fromEntries(rows.map(row=>[row.id,this.#standalone(row,rows)]));
-    return {revision,rows,instances,changes,status,standalone,packages:this.#packages.map(metadata)};
+    return {revision,rows,instances,changes,status,standalone,packages:this.#packages.map(metadata),windowsPackages:this.#windows.map(metadata)};
   }
 
   #save(state: Registry, what: string, who: string, extra:Record<string,unknown>={}) {
@@ -178,6 +182,7 @@ export class Machines {
 
   #packageTarget(row:Machine,node:unknown) {
     this.#protect(row);
+    if (row.os==='Windows' && ['vm','bare-metal'].includes(row.kind) && node===standaloneNode && (!row.pair || row.pair.node===node)) return;
     if (row.os!=='Linux' || (row.pair && row.pair.node!==node)) throw new Refused('Select a Linux agent');
     if (node===standaloneNode) return;
     const link=row.links.find(l=>l.node===node);
@@ -189,13 +194,17 @@ export class Machines {
   #target(row: Machine, node: unknown) {
     if (node===standaloneNode) {
       this.#protect(row);
-      if (row.os!=='Linux') throw new Refused('Machine agent requires Linux');
+      if (row.os==='Windows') {
+        if (!['vm','bare-metal'].includes(row.kind)) throw new Refused('Select a Windows host or VM');
+      } else if (row.os!=='Linux') throw new Refused('Machine agent requires Linux or Windows');
       if (row.pair && row.pair.node!==node) throw new Refused('Existing instance agent paired');
       const candidate=this.#candidates.find(c=>c.node===node && c.machine===row.id);
       if (!candidate?.agentId) throw new Refused('Configure the machine agent and restart the console');
       if (row.pair && candidate.agentId!==row.pair.agentId) throw new Refused('Configured agent identity changed');
       return {candidate,n:undefined};
     }
+    if (row.os==='Windows' && (!row.pair || row.pair.node!==node))
+      throw new Refused('Use the standalone Windows machine agent');
     const link = row.links.find(l => l.node === node);
     const n = link && this.#fleet.nodes.find(n => current(n,link));
     if (!n) throw new Refused('Refresh the linked instance');
@@ -256,10 +265,12 @@ export class Machines {
     const row = requireRow(state.rows,input.id);
     const action=input.action, pair=row.pair, log=this.#log;
     const store=this.#fleet.store;
+    const windows=row.os==='Windows';
+    const catalog=windows?this.#windows:this.#packages;
     if (action==='diagnose') {
       if (Object.keys(input).some(k=>!['action','id','revision'].includes(k))) throw new Refused('Invalid diagnostic request');
       const status=this.#standalone(row,state.rows);
-      if (status.reason) return diagnostics(status.reason,status.duplicate);
+      if (status.reason) return diagnostics(status.reason,status.duplicate,windows);
       const {candidate}=this.#target(row,standaloneNode);
       return this.#exclusive(standaloneNode+':'+row.id,async()=>{
         const result=await candidate.verify().catch(()=>({ok:false as const,reason:'Agent unavailable'}));
@@ -268,7 +279,7 @@ export class Machines {
         const previous=this.#baselines.get(candidate);
         const baseline=result.ok && previous?.fingerprint===result.fingerprint && previous.scope===result.scope?
           previous.at:undefined;
-        const report=diagnostics(null,false,result,{
+        const report=diagnostics(null,false,windows,result,{
           baseline,
           pair,agentId:candidate.agentId!,scope:machineScope(row),last:lastObservation(store,row.id),
           blocked:result.ok && !!log.blocked(result.fingerprint),
@@ -305,8 +316,10 @@ export class Machines {
     }
     if (action==='package') {
       this.#packageTarget(row,input.node);
-      const pkg=this.#packages.find(p=>p.version===input.version);
-      if (!pkg || input.digest!==pkg.sha256 || (pkg!==this.#packages[0] &&
+      if (windows?input.target!=='win32-x64':input.target!==undefined && input.target!=='linux-x64')
+        throw new Refused('Check the package platform');
+      const pkg=catalog.find(p=>p.version===input.version);
+      if (!pkg || input.digest!==pkg.sha256 || (pkg!==catalog[0] &&
           (!pair || ![pair.previous,pair.version].includes(pkg.version)))) throw new Refused('Check the selected package');
       if (pair) matchDigest(pair,pkg);
       log.write(log.event(row.id,who,'package','served',before,pkg.version));
@@ -352,6 +365,9 @@ export class Machines {
         if (!result.ok) throw new Refused(result.reason);
         checkProof(result);
         if (standalone) {
+          if (windows!==(result.target==='win32-x64')) throw new Refused('Agent platform mismatch');
+          if (windows && pairing && !catalog.some(p=>p.version===result.version))
+            throw new Refused('Matching signed Windows package required');
           const scope=machineScope(row);
           if (result.protocol!==2 || !result.metrics || !result.agentId || result.agentId!==candidate.agentId ||
               (pair && pair.agentId!==result.agentId) || state.rows.some(r=>r!==row && r.pair?.agentId===result.agentId))
@@ -359,7 +375,7 @@ export class Machines {
           if ((result.scope!==scope && result.scope!=='unknown') || (pair && pair.scope!==result.scope))
             throw new Refused('Agent scope mismatch');
           if (result.at<Date.now()-90000) throw new Refused('Stale telemetry');
-          if (poll && result.at<=lastObservation(store,row.id)) throw new Refused('Repeated telemetry timestamp');
+          if ((poll || windows && pair) && result.at<=lastObservation(store,row.id)) throw new Refused('Repeated telemetry timestamp');
         } else if (result.protocol===2 || result.agentId) throw new Refused('Unexpected machine agent');
         proof=result;
         const observed=()=>({...log.observe(row.id,result,true),
@@ -386,7 +402,7 @@ export class Machines {
           return proof;
         }
         if (action==='verify'||action==='review') {
-          const until=Math.min(Date.now()+120000,proof.expires,proof.clientExpires??Infinity,proof.at+(standalone?90000:300000));
+          const until=Math.min(Date.now()+120000,proof.expires,proof.clientExpires??Infinity,proof.at+(standalone&&!windows?90000:300000));
           const ticket=randomUUID();
           for (const [k,v] of this.#reviews) if (v.until<=Date.now()) this.#reviews.delete(k);
           if (pair) log.write({...log.observe(row.id,proof,kind==='unchanged'),
@@ -395,16 +411,16 @@ export class Machines {
           if (pair) {
             const {fingerprint,clientFingerprint,version,expires,clientExpires,caExpires}=proof;
             return {ticket,until,kind,proof:{ok:true as const,fingerprint,clientFingerprint,version,expires,clientExpires,caExpires,
-              ...(standalone?{protocol:proof.protocol,agentId:proof.agentId,scope:proof.scope}:{})}};
+              ...(standalone?{protocol:proof.protocol,...(windows?{target:proof.target}:{}),agentId:proof.agentId,scope:proof.scope}:{})}};
           }
           return {ticket,until,proof};
         }
-        if (!review || review.until<=Date.now() || !evidenceMatches(review.proof,proof))
+        if (!review || review.until<=Date.now() || (windows && standalone && proof.at<=review.proof.at) || !evidenceMatches(review.proof,proof))
           throw new Refused('Evidence changed. Verify again');
         if (pair) {
           if (kind==='update'||kind==='rollback') this.#packageTarget(row,candidate.node);
           const expired=standalone && Math.min(pair.expires??Infinity,pair.clientExpires??Infinity)<=Date.now();
-          const label=approve(pair,proof,input,this.#packages);
+          const label=approve(pair,proof,input,catalog);
           if(expired && (label==='server'||label==='client')) {
             pair.suspended=true;
             return save('approve '+label,'resume required',pair.version,log.observe(row.id,proof,false));
@@ -416,7 +432,8 @@ export class Machines {
         if (standalone && (!matchesFingerprint(input.fingerprint,proof.fingerprint) ||
             !matchesFingerprint(input.clientFingerprint,proof.clientFingerprint)))
           throw new Refused('Confirm both certificate fingerprints from independent sources');
-        const archive=standalone && input.packageDigest!==undefined ? confirmDigest(input.packageDigest,proof.version,this.#packages) : {};
+        const archive=standalone && (windows || input.packageDigest!==undefined) ?
+          confirmDigest(input.packageDigest,proof.version,catalog) : {};
         row.pair={...archive,...(standalone?{agentId:proof.agentId,scope:proof.scope}:{}),node:candidate.node,fingerprint:proof.fingerprint,version:proof.version,pairedAt:Date.now(),
           expires:proof.expires,clientExpires:proof.clientExpires,clientFingerprint:proof.clientFingerprint,checkedAt:Date.now()};
         return save('pair','inventory only',proof.version,observed());

@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 import { certificateCenter, certificateAlerts } from './agent-life.js';
-import { machineHref, syncMachine } from './machine-checks.js';
+import { machineHref, syncMachine, supportsAgent } from './machine-checks.js';
 import { onboard, hasDraft } from './machine-onboarding.js';
 import { machineState, telemetry } from './machine-telemetry.js';
 import { send } from './login.js';
@@ -216,7 +216,7 @@ export function machineOverview(container,fleet,dialog,initialId='') {
         c.state=add(bar,'span','mo-agent');
         const controls=add(bar,'div','acts');
         const command=(name,fn)=>{add(controls,'button','btn',name).onclick=fn;};
-        if(!machine.pair && machine.os==='Linux' && !machine.links.some(l=>instances.get(l.node)?.reserved||instances.get(l.node)?.production)) command('Connect agent',()=>open('pair',machine));
+        if(!machine.pair && supportsAgent(machine) && !machine.links.some(l=>instances.get(l.node)?.reserved||instances.get(l.node)?.production)) command('Connect agent',()=>open('pair',machine));
         if(machine.pair?.node==='@machine')command('Diagnostics',()=>open('diagnostics',machine));
         if(!machine.pair||machine.pair.node==='@machine')command('Link Lemonade',()=>open('link',machine));
         if(machine.pair?.node==='@machine'){
